@@ -86,7 +86,7 @@ prepare() {
 build() {
   _root
   export CARGO_TARGET_DIR="$srcdir/target"
-  cargo build --release --locked -p compositor -p bar -p lock -p greeter -p perf -p prefetch
+  cargo build --release --locked -p compositor -p bar -p lock -p taskman -p greeter -p perf -p prefetch
   cd "$srcdir/xwayland-satellite"
   CARGO_TARGET_DIR="$srcdir/target-satellite" cargo build --release --frozen
 }

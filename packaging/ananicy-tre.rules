@@ -15,3 +15,19 @@
 # Thanh bar, thông báo: mức thường (thay cho nice 16 thừa kế từ màn hình đăng nhập).
 { "name": "tre-bar", "type": "IN_DIFF" }
 { "name": "mako", "type": "IN_DIFF" }
+
+# Biên dịch (build TRE bằng cargo, makepkg): chạy nền hết mức có thể để phiên TRE không khựng.
+# Không giảm số tiến trình ở đây (đó là việc của MAKEFLAGS / ~/.cargo/config.toml: jobs = 2),
+# chỉ hạ độ ưu tiên CPU và đĩa.
+{ "name": "rustc", "type": "BG_CPUIO" }
+{ "name": "cargo", "type": "BG_CPUIO" }
+{ "name": "makepkg", "type": "BG_CPUIO" }
+{ "name": "cc1", "type": "BG_CPUIO" }
+{ "name": "cc1plus", "type": "BG_CPUIO" }
+{ "name": "gcc", "type": "BG_CPUIO" }
+{ "name": "g++", "type": "BG_CPUIO" }
+{ "name": "clang", "type": "BG_CPUIO" }
+{ "name": "clang++", "type": "BG_CPUIO" }
+{ "name": "ld", "type": "BG_CPUIO" }
+{ "name": "lld", "type": "BG_CPUIO" }
+{ "name": "collect2", "type": "BG_CPUIO" }

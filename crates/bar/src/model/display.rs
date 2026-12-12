@@ -117,6 +117,16 @@ impl Mode {
             Mode::OnlyExternal => "Only external",
         }
     }
+
+    /// Tên trên dây IPC cho lệnh `set_mode` (compositor đọc bằng `Mode::parse`).
+    pub fn wire(self) -> &'static str {
+        match self {
+            Mode::Extend => "extend",
+            Mode::Mirror => "mirror",
+            Mode::OnlyPrimary => "only_primary",
+            Mode::OnlyExternal => "only_external",
+        }
+    }
 }
 
 /// Chế độ hiển thị hiện tại. Dưới hai màn hình thì luôn là mở rộng.

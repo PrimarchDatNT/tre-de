@@ -144,6 +144,8 @@ impl Comp {
             Action::DisplayMode => {
                 // Tự xếp lại màn hình, cửa sổ và vẽ lại ở trong.
                 self.cycle_display_mode();
+                // Mở (hoặc làm mới) cửa sổ chọn chế độ của thanh bar.
+                self.send_toggle(ipc::BarSurface::DisplayPicker);
                 return;
             }
             Action::Lock => {

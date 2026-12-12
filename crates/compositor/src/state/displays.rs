@@ -319,7 +319,7 @@ impl Comp {
     /// Super+P: đổi vòng chế độ hiển thị: mở rộng → soi gương → chỉ màn hình chính → chỉ màn hình
     /// ngoài → mở rộng. Dưới hai màn hình thì không làm gì.
     pub fn cycle_display_mode(&mut self) {
-        use crate::domain::display_modes::{Displays, Mode};
+        use crate::domain::display_modes::Displays;
         // Đang chờ giữ chế độ vừa đổi: quay lại trước khi xếp lại màn hình.
         if self.output_change.is_some() {
             self.revert_output(true);
@@ -335,8 +335,38 @@ impl Comp {
         let displays = Displays { names: &names, primary: &primary, mirror: self.mirror, off: &off };
         let Some(next) = displays.next() else { return };
         eprintln!("Super+P: chế độ hiển thị {} → {}.", displays.current().name(), next.name());
+        self.apply_mode(next);
+    }
+
+    /// Lệnh `set_mode` (cửa sổ chọn chế độ của Super+P): đổi thẳng sang một chế độ, không theo vòng.
+    pub fn set_display_mode(&mut self, s: &str) -> ConfigureResult {
+        use crate::domain::display_modes::Mode;
+        if self.lock.active() {
+            return fail("màn hình đang khoá");
+        }
+        let Some(mode) = Mode::parse(s) else {
+            return fail("không có chế độ hiển thị này");
+        };
+        // Đang chờ giữ chế độ vừa đổi: quay lại trước khi xếp lại màn hình.
+        if self.output_change.is_some() {
+            self.revert_output(true);
+        }
+        self.apply_mode(mode);
+        eprintln!("Chế độ hiển thị: {}.", mode.name());
+        ConfigureResult { ok: true, message: format!("Đã chuyển sang chế độ {}", mode.name()), confirm_secs: None }
+    }
+
+    /// Áp một chế độ hiển thị: bật / tắt từng màn hình và đặt soi gương cho khớp (Super+P và lệnh
+    /// `set_mode` dùng chung).
+    fn apply_mode(&mut self, mode: crate::domain::display_modes::Mode) {
+        use crate::domain::display_modes::Mode;
+        let names: Vec<String> = self.space.outputs().map(|o| o.name()).collect();
+        let primary = match &self.primary {
+            Some(p) if names.contains(p) => p.clone(),
+            _ => self.main_output().map(|o| o.name()).unwrap_or_default(),
+        };
         let all: Vec<Output> = self.space.outputs().cloned().collect();
-        match next {
+        match mode {
             Mode::Extend => {
                 self.mirror = false;
                 for o in &all {

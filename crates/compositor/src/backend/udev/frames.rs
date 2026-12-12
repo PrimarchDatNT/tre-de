@@ -227,7 +227,7 @@ impl Udev {
 /// CRTC lên như bình thường.
 pub(super) fn power_output(udev: &mut Udev, output: &Output, on: bool) {
     let Some(crtc) = udev.screens.iter().find(|(_, s)| &s.output == output).map(|(c, _)| *c) else { return };
-    let needs_change = udev.screens.get(&crtc).is_some_and(|s| s.off != on);
+    let needs_change = udev.screens.get(&crtc).is_some_and(|s| crate::domain::display_modes::power_needs_change(s.off, on));
     if !needs_change {
         return;
     }

@@ -133,6 +133,9 @@ pub enum BarSurface {
     Launcher,
     /// Lịch sử clipboard (trang của trung tâm điều khiển).
     Clipboard,
+    /// Cửa sổ chọn chế độ hiển thị (Super+P): bar mở nó, bấm Super+P lần nữa thì làm mới và
+    /// kéo dài thời gian hiện, không đóng.
+    DisplayPicker,
 }
 
 /// Compositor báo bar: mở (hoặc đóng, nếu đang mở) một phần giao diện.
@@ -228,6 +231,9 @@ pub enum Command {
     /// Tắt (`false`) hay bật (`true`) một màn hình. Màn hình cuối cùng đang bật thì không tắt được.
     /// Trả [`ConfigureReply`].
     SetOutputOn { name: String, on: bool },
+    /// Đổi cả chế độ hiển thị một lúc (cửa sổ chọn chế độ Super+P): `extend`, `mirror`,
+    /// `only_primary` hay `only_external` (xem `domain::display_modes::Mode`). Trả [`ConfigureReply`].
+    SetMode { mode: String },
 }
 
 /// Trả lời [`Command::Outputs`].
@@ -714,6 +720,13 @@ mod tests {
         let on = Command::SetOutputOn { name: "eDP-1".into(), on: false };
         assert_eq!(encode(&on), "{\"cmd\":\"set_output_on\",\"name\":\"eDP-1\",\"on\":false}\n");
         assert_eq!(decode::<Command>(&encode(&on)), Some(on));
+        let mode = Command::SetMode { mode: "only_primary".into() };
+        assert_eq!(encode(&mode), "{\"cmd\":\"set_mode\",\"mode\":\"only_primary\"}\n");
+        assert_eq!(decode::<Command>(&encode(&mode)), Some(mode));
+        // Cửa sổ chọn chế độ (Super+P) cũng đi qua message Toggle.
+        let picker = Toggle { toggle: BarSurface::DisplayPicker };
+        assert_eq!(encode(&picker), "{\"toggle\":\"display_picker\"}\n");
+        assert_eq!(decode::<Toggle>(&encode(&picker)), Some(picker));
         // Màn hình báo từ compositor cũ (chưa có enabled / primary / vị trí) vẫn đọc được.
         let old: OutputInfo = decode(r#"{"name":"HDMI-A-1","label":"","width":1920,"height":1080,"refresh_mhz":60000,"scale":1.0,"physical_mm":[0,0],"modes":[],"remembered":false}"#).unwrap();
         assert!(old.enabled && !old.primary && (old.x, old.y) == (0, 0));

@@ -46,6 +46,14 @@ impl Bar {
                 return Some(PointerSurface::Launcher);
             }
         }
+        if let Some(view) = self.picker.as_ref() {
+            if surface == view.catcher.wl_surface() {
+                return Some(PointerSurface::PickerOutside);
+            }
+            if surface == view.layer.wl_surface() {
+                return Some(PointerSurface::Picker);
+            }
+        }
         let view = self.panel.as_ref()?;
         if surface == view.catcher.wl_surface() {
             return Some(PointerSurface::PanelOutside);
@@ -54,14 +62,17 @@ impl Bar {
     }
 }
 
-/// Bề mặt nhận một sự kiện chuột: thanh bar, menu ứng dụng, trung tâm điều khiển, hay lớp trong suốt
-/// phủ màn hình quanh menu / bảng (bấm vào đó là bấm ra ngoài).
+/// Bề mặt nhận một sự kiện chuột: thanh bar, menu ứng dụng, trung tâm điều khiển, cửa sổ chọn
+/// chế độ hiển thị, hay lớp trong suốt phủ màn hình quanh menu / bảng / cửa sổ (bấm vào đó là bấm
+/// ra ngoài).
 enum PointerSurface {
     Bar,
     Launcher,
     LauncherOutside,
     Panel,
     PanelOutside,
+    Picker,
+    PickerOutside,
 }
 
 impl CompositorHandler for Bar {
@@ -103,6 +114,8 @@ impl LayerShellHandler for Bar {
             self.close_osd();
         } else if self.launcher.as_ref().is_some_and(|v| &v.layer == layer || &v.catcher == layer) {
             self.close_launcher();
+        } else if self.picker.as_ref().is_some_and(|v| &v.layer == layer || &v.catcher == layer) {
+            self.close_picker();
         } else {
             self.close_panel();
         }
@@ -125,6 +138,15 @@ impl LayerShellHandler for Bar {
         if let Some(view) = self.osd.as_mut().filter(|v| &v.layer == layer) {
             view.configured = true;
             self.draw_osd();
+            return;
+        }
+        if let Some(view) = self.picker.as_mut().filter(|v| &v.layer == layer) {
+            view.configured = true;
+            self.draw_picker();
+            return;
+        }
+        if let Some(view) = self.picker.as_ref().filter(|v| &v.catcher == layer) {
+            fill_transparent(&mut self.pool, &view.catcher, view.catcher_viewport.as_ref(), configure.new_size);
             return;
         }
         if let Some(view) = self.launcher.as_mut().filter(|v| &v.layer == layer) {
@@ -236,13 +258,18 @@ impl PointerHandler for Bar {
                     }
                 }
                 Some(PointerSurface::Panel) => self.panel_pointer(&event.kind, x, y),
-                // Bấm ra ngoài menu / bảng: đóng.
+                Some(PointerSurface::Picker) => self.picker_pointer(&event.kind, x, y),
+                // Bấm ra ngoài menu / bảng / cửa sổ chọn chế độ: đóng.
                 Some(PointerSurface::LauncherOutside) if press => {
                     self.close_launcher();
                     return;
                 }
                 Some(PointerSurface::PanelOutside) if press => {
                     self.close_panel();
+                    return;
+                }
+                Some(PointerSurface::PickerOutside) if press => {
+                    self.close_picker();
                     return;
                 }
                 _ => {}

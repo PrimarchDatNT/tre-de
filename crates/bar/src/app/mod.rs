@@ -26,6 +26,7 @@ mod clipboard;
 mod controls;
 mod display;
 mod media;
+mod picker;
 mod surfaces;
 mod wayland;
 
@@ -97,6 +98,8 @@ const PANEL_RIGHT: i32 = 8;
 
 /// Bảng mức hiện bao lâu sau lần bấm phím cuối (như KDE).
 const OSD_TIMEOUT: Duration = Duration::from_millis(1800);
+/// Cửa sổ chọn chế độ hiển thị (Super+P) tự ẩn sau chừng này; bấm Super+P lần nữa thì kéo dài.
+const PICKER_TIMEOUT: Duration = Duration::from_secs(6);
 /// Sau lần bấm phím cuối chừng này, mới tin lại mức đọc từ máy (đọc giữa chừng có thể là mức cũ).
 const MEDIA_HOLD: Duration = Duration::from_millis(1000);
 /// Phím tua tới/lui bao nhiêu (như KDE: 5 giây).
@@ -118,6 +121,18 @@ struct OsdView {
     viewport: Option<WpViewport>,
     configured: bool,
     shown: Osd,
+    /// Ẩn lúc này.
+    until: Instant,
+}
+
+/// Cửa sổ chọn chế độ hiển thị (Super+P) đang mở.
+struct PickerView {
+    layer: LayerSurface,
+    viewport: Option<WpViewport>,
+    configured: bool,
+    /// Bề mặt trong suốt phủ màn hình: bấm vào là đóng.
+    catcher: LayerSurface,
+    catcher_viewport: Option<WpViewport>,
     /// Ẩn lúc này.
     until: Instant,
 }
@@ -207,6 +222,9 @@ struct Bar {
     osd: Option<OsdView>,
     /// Đang có hẹn giờ ẩn bảng mức.
     osd_timer: bool,
+    picker: Option<PickerView>,
+    /// Đang có hẹn giờ ẩn cửa sổ chọn chế độ hiển thị.
+    picker_timer: bool,
     /// Vừa bấm phím âm lượng / độ sáng: tới lúc này vẫn giữ mức đã đặt, không lấy mức đọc từ máy.
     media_hold: Option<Instant>,
     /// Phần của trung tâm điều khiển chờ vẽ lại.
@@ -363,6 +381,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         tray_scroll: ScrollAcc::default(),
         osd: None,
         osd_timer: false,
+        picker: None,
+        picker_timer: false,
         media_hold: None,
         panel_dirty: PanelDirty::Clean,
         night_hold: None,
@@ -445,6 +465,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 channel::Event::Msg(FromCompositor::Toggle(t)) => match t.toggle {
                     ipc::BarSurface::Launcher => bar.toggle_launcher(),
                     ipc::BarSurface::Clipboard => bar.toggle_clipboard(),
+                    // Super+P: mở (hoặc làm mới) cửa sổ chọn chế độ, không đóng như hai cái trên.
+                    ipc::BarSurface::DisplayPicker => bar.show_picker(),
                 },
                 channel::Event::Msg(FromCompositor::Outputs(outputs)) => bar.outputs_received(outputs),
                 channel::Event::Msg(FromCompositor::Configure(result)) => bar.configure_received(result),

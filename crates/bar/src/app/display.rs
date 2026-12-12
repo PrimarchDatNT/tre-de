@@ -27,6 +27,10 @@ impl Bar {
     pub(super) fn outputs_received(&mut self, outputs: Vec<ipc::OutputInfo>) {
         self.outputs = outputs;
         self.draw_panel();
+        // Cửa sổ chọn chế độ (Super+P) đang mở: vẽ lại theo chế độ vừa đổi.
+        if self.picker.is_some() {
+            self.draw_picker();
+        }
     }
 
     /// Compositor trả lời lệnh đổi / giữ / quay lại.

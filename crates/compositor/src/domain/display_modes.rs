@@ -30,6 +30,24 @@ impl Mode {
             Mode::OnlyExternal => "chỉ màn hình ngoài",
         }
     }
+
+    /// Đọc chế độ từ chuỗi IPC (lệnh `set_mode` của bar), dạng snake_case tiếng Anh.
+    pub fn parse(s: &str) -> Option<Mode> {
+        match s {
+            "extend" => Some(Mode::Extend),
+            "mirror" => Some(Mode::Mirror),
+            "only_primary" => Some(Mode::OnlyPrimary),
+            "only_external" => Some(Mode::OnlyExternal),
+            _ => None,
+        }
+    }
+}
+
+/// Có cần đổi trạng thái nguồn của một màn hình không: màn hình đang `currently_off`, người dùng
+/// muốn `turn_on`. Cần đổi khi trạng thái hiện tại trùng với lệnh (đang tắt mà bảo bật, hoặc đang
+/// bật mà bảo tắt). Điều kiện ngược (`currently_off != turn_on`) bỏ qua đúng hai trường hợp đó.
+pub fn power_needs_change(currently_off: bool, turn_on: bool) -> bool {
+    currently_off == turn_on
 }
 
 /// Trạng thái màn hình gọn, chỉ để tính chế độ: tên mọi màn hình đang cắm, màn hình chính, đang
@@ -135,5 +153,26 @@ mod tests {
         let off = names(&["HDMI-A-1"]);
         let d = Displays { names: &n, primary: "eDP-1", mirror: true, off: &off };
         assert_eq!(d.current(), Mode::Mirror, "soi gương mà tắt một màn hình thì vẫn coi là soi gương");
+    }
+
+    #[test]
+    fn mode_parses_ipc_names_and_rejects_unknown() {
+        assert_eq!(Mode::parse("extend"), Some(Mode::Extend));
+        assert_eq!(Mode::parse("mirror"), Some(Mode::Mirror));
+        assert_eq!(Mode::parse("only_primary"), Some(Mode::OnlyPrimary));
+        assert_eq!(Mode::parse("only_external"), Some(Mode::OnlyExternal));
+        assert_eq!(Mode::parse("mở rộng"), None);
+        assert_eq!(Mode::parse(""), None);
+        assert_eq!(Mode::parse("OnlyPrimary"), None);
+    }
+
+    #[test]
+    fn power_change_is_needed_exactly_when_state_matches_the_request() {
+        // Đang bật mà bảo tắt, hay đang tắt mà bảo bật: phải đổi.
+        assert!(power_needs_change(false, false), "màn đang bật, bảo tắt");
+        assert!(power_needs_change(true, true), "màn đang tắt, bảo bật");
+        // Đã đúng trạng thái rồi: không làm gì.
+        assert!(!power_needs_change(false, true), "màn đang bật, bảo bật");
+        assert!(!power_needs_change(true, false), "màn đang tắt, bảo tắt");
     }
 }

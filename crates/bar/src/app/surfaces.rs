@@ -27,6 +27,7 @@ use crate::services::icons::{self, IconFinder};
 use crate::ui::launcher::{self, Launcher};
 use crate::ui::osd::{self, Osd};
 use crate::ui::panel::{self};
+use crate::ui::picker;
 
 use super::*;
 
@@ -606,6 +607,93 @@ impl Bar {
         let Some(buffer) = wl::argb_buffer(&mut self.pool, &argb, w, h) else { return };
         let surface = view.layer.wl_surface();
         wl::set_scale(surface, view.viewport.as_ref(), (osd::WIDTH as i32, osd::HEIGHT as i32), scale);
+        surface.damage_buffer(0, 0, w, h);
+        if buffer.attach_to(surface).is_ok() {
+            view.layer.commit();
+        }
+    }
+
+    /// Mở (hoặc làm mới) cửa sổ chọn chế độ hiển thị (Super+P), hẹn giờ ẩn. Dưới hai màn hình thì
+    /// không mở (không có gì để chọn).
+    pub(super) fn show_picker(&mut self) {
+        if self.outputs.len() < 2 {
+            return;
+        }
+        let until = Instant::now() + PICKER_TIMEOUT;
+        match self.picker.as_mut() {
+            Some(view) => {
+                view.until = until;
+                self.draw_picker();
+            }
+            None => {
+                let qh = self.qh.clone();
+                let catcher_surface = self.compositor.create_surface(&qh);
+                let catcher_viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&catcher_surface, &qh, NoEvents));
+                let catcher = self.layer_shell.create_layer_surface(&qh, catcher_surface, Layer::Top, Some("bar-catcher"), None);
+                catcher.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+                catcher.set_exclusive_zone(-1);
+                catcher.set_keyboard_interactivity(KeyboardInteractivity::None);
+                catcher.commit();
+
+                let surface = self.compositor.create_surface(&qh);
+                let viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&surface, &qh, NoEvents));
+                let layer = self.layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("bar-picker"), None);
+                // Không neo mép nào: giao thức đặt bề mặt vào giữa màn hình.
+                layer.set_anchor(Anchor::empty());
+                let height = picker::layout(self.outputs.len()).height;
+                layer.set_size(picker::WIDTH as u32, height.round() as u32);
+                layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                layer.commit();
+                self.picker = Some(PickerView { layer, viewport, configured: false, catcher, catcher_viewport, until });
+            }
+        }
+        // Hỏi lại danh sách màn hình để cửa sổ vẽ đúng chế độ vừa đổi (trả lời tới qua
+        // `outputs_received`, ở đó gọi `draw_picker`).
+        self.request_outputs();
+        if !self.picker_timer {
+            self.picker_timer = true;
+            let inserted = self.loop_handle.insert_source(Timer::from_deadline(until), |_, _, bar| {
+                let Some(until) = bar.picker.as_ref().map(|v| v.until) else {
+                    bar.picker_timer = false;
+                    return TimeoutAction::Drop;
+                };
+                if Instant::now() < until {
+                    return TimeoutAction::ToInstant(until);
+                }
+                bar.close_picker();
+                bar.picker_timer = false;
+                TimeoutAction::Drop
+            });
+            if inserted.is_err() {
+                self.picker_timer = false;
+            }
+        }
+    }
+
+    pub(super) fn close_picker(&mut self) {
+        if let Some(view) = self.picker.take() {
+            if let Some(vp) = view.viewport {
+                vp.destroy();
+            }
+            if let Some(vp) = view.catcher_viewport {
+                vp.destroy();
+            }
+        }
+    }
+
+    pub(super) fn draw_picker(&mut self) {
+        let scale = ui_kit::scale::buffer_scale(self.scale, self.viewport.is_some());
+        let Some(view) = self.picker.as_ref() else { return };
+        if !view.configured {
+            return;
+        }
+        let canvas = picker::draw(&mut self.fonts, &self.outputs, scale);
+        let argb = crate::ui::popup_argb(&canvas, scale, picker::RADIUS);
+        let (w, h) = (canvas.width as i32, canvas.height as i32);
+        let Some(buffer) = wl::argb_buffer(&mut self.pool, &argb, w, h) else { return };
+        let surface = view.layer.wl_surface();
+        let height = picker::layout(self.outputs.len()).height.round() as i32;
+        wl::set_scale(surface, view.viewport.as_ref(), (picker::WIDTH as i32, height), scale);
         surface.damage_buffer(0, 0, w, h);
         if buffer.attach_to(surface).is_ok() {
             view.layer.commit();

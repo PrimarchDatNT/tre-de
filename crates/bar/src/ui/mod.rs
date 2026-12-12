@@ -6,6 +6,7 @@ pub mod glyphs;
 pub mod launcher;
 pub mod osd;
 pub mod panel;
+pub mod picker;
 
 /// Ảnh của một bảng nổi (trung tâm điều khiển, menu ứng dụng, bảng mức) thành BGRA có bo góc
 /// `radius` và viền 1 px, để đặt lên bề mặt Argb8888.

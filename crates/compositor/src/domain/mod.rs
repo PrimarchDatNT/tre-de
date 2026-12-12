@@ -3,6 +3,7 @@
 
 pub mod apps;
 pub mod config;
+pub mod display_modes;
 pub mod displays;
 pub mod font_settings;
 pub mod input;

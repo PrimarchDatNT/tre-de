@@ -176,10 +176,17 @@ fn connector_connected(state: &mut Comp, connector: connector::Info, crtc: crtc:
     if screen.feedback.is_none() {
         eprintln!("Màn hình {name}: không dựng được dmabuf feedback, video toàn màn hình vẫn qua bước dựng cảnh.");
     }
+    // Người dùng đã tắt màn hình này ("chỉ màn hình kia"): cắm lại vẫn giữ tắt cho tới khi bật lại.
+    let off = state.outputs_off.contains(&name);
+    screen.off = off;
     udev.screens.insert(crtc, screen);
     // Night Light đang bật: màn hình mới cũng ngả vàng (bảng gamma mặc định của card là màu gốc).
     udev.reapply_gamma(crtc);
-    udev.schedule_render(crtc, Duration::ZERO);
+    if !off {
+        udev.schedule_render(crtc, Duration::ZERO);
+    } else {
+        eprintln!("Màn hình {name} đang bị tắt (đã chọn chế độ không dùng nó): giữ tắt.");
+    }
 }
 
 /// Cổng báo rút mà trong chừng này thời gian cắm lại đúng màn hình đó thì coi như chưa rút. Màn hình
@@ -253,6 +260,8 @@ fn connector_disconnected(state: &mut Comp, crtc: crtc::Handle) {
         state.loop_handle.remove(token);
     }
     eprintln!("Màn hình {} đã rút.", screen.output.name());
+    // Màn hình rút rồi: quên việc nó từng bị tắt (cắm lại thì bật như thường).
+    state.outputs_off.remove(&screen.output.name());
     // Thanh bar và các bề mặt layer-shell khác trên màn hình này chuyển sang màn hình còn lại (hay
     // chờ màn hình cắm vào sau), không thì chúng mất theo màn hình (`Comp::outputs_changed`).
     state.orphan_layers_of(&screen.output);

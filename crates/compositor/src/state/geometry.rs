@@ -15,35 +15,44 @@ use crate::state::desks::Rectangle32;
 /// Một khe kéo được: giữa ô `index` và `index + 1` của nhóm `split`.
 
 impl Comp {
-    /// Vùng của màn hình đầu tiên.
+    /// Vùng của màn hình chính (thanh bar, menu ứng dụng nằm trên đó).
     pub fn output_rect(&self) -> Rectangle32 {
-        self.space
-            .outputs()
-            .next()
-            .and_then(|o| self.space.output_geometry(o))
+        self.main_output()
+            .and_then(|o| self.space.output_geometry(&o))
             .unwrap_or_else(|| Rectangle::from_size((1280, 800).into()))
     }
 
-    /// Vùng còn lại cho cửa sổ: màn hình trừ chỗ thanh bar (và bề mặt layer-shell khác) giữ riêng.
+    /// Vùng còn lại cho cửa sổ: mọi màn hình đang bật trừ dải thanh bar. Thanh bar nằm trên màn
+    /// hình chính; để vùng vẫn là một hình chữ nhật, chừa dải cao bằng thanh bar ở đỉnh desktop
+    /// (cửa sổ không dùng dải đó trên màn hình phụ).
     pub fn usable_rect(&self) -> Rectangle32 {
-        let out = self.output_rect();
-        let Some(output) = self.space.outputs().next() else { return out };
-        let mut zone = layer_map_for_output(output).non_exclusive_zone();
+        let out = self.desktop_rect();
+        let Some(output) = self.main_output() else { return out };
+        let zone = layer_map_for_output(&output).non_exclusive_zone();
         if zone.size.w <= 0 || zone.size.h <= 0 {
             return out;
         }
-        zone.loc += out.loc;
-        zone
+        let primary = self.space.output_geometry(&output).unwrap_or(out);
+        let top = (primary.size.h - zone.size.h).clamp(0, out.size.h - 1);
+        if top <= 0 {
+            return out;
+        }
+        Rectangle::new((out.loc.x, out.loc.y + top).into(), (out.size.w, out.size.h - top).into())
     }
 
-    /// Giữ con trỏ trong phạm vi các màn hình (khi chuột di chuyển tương đối, trên phần cứng).
+    /// Giữ con trỏ trong phạm vi các màn hình đang bật (khi chuột di chuyển tương đối, trên phần cứng).
     pub fn clamp_to_outputs(&self, pos: Point<f64, Logical>) -> Point<f64, Logical> {
-        let geos: Vec<Rectangle32> = self.space.outputs().filter_map(|o| self.space.output_geometry(o)).collect();
+        let geos: Vec<Rectangle32> = self
+            .enabled_outputs()
+            .into_iter()
+            .filter_map(|o| self.space.output_geometry(&o))
+            .collect();
         if geos.is_empty() {
             return pos;
         }
+        let min_x = geos.iter().map(|g| g.loc.x).min().unwrap_or(0) as f64;
         let max_x = geos.iter().map(|g| g.loc.x + g.size.w).max().unwrap_or(0) as f64;
-        let x = pos.x.clamp(0.0, (max_x - 1.0).max(0.0));
+        let x = pos.x.clamp(min_x, (max_x - 1.0).max(min_x));
         let max_y = geos
             .iter()
             .find(|g| (g.loc.x as f64..(g.loc.x + g.size.w) as f64).contains(&x))
@@ -53,9 +62,9 @@ impl Comp {
 
     /// Có bề mặt layer-shell lớp Overlay/Top (thanh bar) dưới điểm `pos`.
     pub fn top_layer_under(&self, pos: Point<f64, Logical>) -> bool {
-        let Some(output) = self.space.outputs().next() else { return false };
-        let local = pos - self.output_rect().loc.to_f64();
-        let layers = layer_map_for_output(output);
+        let Some(output) = self.main_output() else { return false };
+        let local = pos - self.space.output_geometry(&output).map_or_else(|| (0.0, 0.0).into(), |g| g.loc.to_f64());
+        let layers = layer_map_for_output(&output);
         let hide_bar = self.bar_hidden();
         layers.layer_under(Layer::Overlay, local).is_some()
             || layers.layer_under(Layer::Top, local).is_some_and(|l| !crate::render::elements::hidden_layer(l, hide_bar))
@@ -72,9 +81,9 @@ impl Comp {
         if self.lock.active() {
             return self.lock_surface_under(pos);
         }
-        let output = self.space.outputs().next()?;
-        let out_loc = self.output_rect().loc;
-        let layers = layer_map_for_output(output);
+        let Some(output) = self.main_output() else { return None };
+        let out_loc = self.space.output_geometry(&output).map_or_else(|| (0, 0).into(), |g| g.loc);
+        let layers = layer_map_for_output(&output);
         let local = pos - out_loc.to_f64();
         let hide_bar = self.bar_hidden();
         let in_layer = |layer_kind| {

@@ -102,6 +102,18 @@ impl Comp {
                                     let configure = data.state.revert_output_now();
                                     data.state.reply(id, ipc::encode(&ipc::ConfigureReply { configure }));
                                 }
+                                Some(Command::SetPrimary { name }) => {
+                                    let configure = data.state.set_primary(&name);
+                                    data.state.reply(id, ipc::encode(&ipc::ConfigureReply { configure }));
+                                }
+                                Some(Command::SetMirror { mirror }) => {
+                                    let configure = data.state.set_mirror(mirror);
+                                    data.state.reply(id, ipc::encode(&ipc::ConfigureReply { configure }));
+                                }
+                                Some(Command::SetOutputOn { name, on }) => {
+                                    let configure = data.state.set_output_on(&name, on);
+                                    data.state.reply(id, ipc::encode(&ipc::ConfigureReply { configure }));
+                                }
                                 Some(cmd) => {
                                     data.state.run_command(cmd);
                                     redraw = true;
@@ -257,7 +269,15 @@ impl Comp {
                 return;
             }
             // Trả lời ngay ở chỗ đọc lệnh (cần biết ai hỏi), xem `reply_stats`, `reply`.
-            Command::Stats { .. } | Command::Trace { .. } | Command::Outputs | Command::ConfigureOutput { .. } | Command::ConfirmOutput | Command::RevertOutput => {}
+            Command::Stats { .. }
+            | Command::Trace { .. }
+            | Command::Outputs
+            | Command::ConfigureOutput { .. }
+            | Command::ConfirmOutput
+            | Command::RevertOutput
+            | Command::SetPrimary { .. }
+            | Command::SetMirror { .. }
+            | Command::SetOutputOn { .. } => {}
             Command::Launch { command, terminal, app_ids } => {
                 if terminal {
                     crate::input::actions::spawn_terminal_with(&mut *self.launcher, self.config.terminal.as_deref(), &["-e", "sh", "-c", &command]);

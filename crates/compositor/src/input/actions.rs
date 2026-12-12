@@ -141,6 +141,11 @@ impl Comp {
                     Policy::MasterStack => Policy::Smart,
                 };
             }
+            Action::DisplayMode => {
+                // Tự xếp lại màn hình, cửa sổ và vẽ lại ở trong.
+                self.cycle_display_mode();
+                return;
+            }
             Action::Lock => {
                 self.spawn_locker();
                 return;

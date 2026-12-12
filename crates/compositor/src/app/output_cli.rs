@@ -108,10 +108,15 @@ fn hz(mhz: i32) -> String {
 /// Một màn hình: chế độ đang dùng, rồi mỗi độ phân giải một dòng kèm các tần số (`*` là chế độ màn
 /// hình đề nghị, `[ ]` là chế độ đang dùng).
 fn print_output(o: &ipc::OutputInfo) {
-    let label = if o.label.is_empty() { String::new() } else { format!(" {}", o.label) };
+    let label = if o.label.is_empty() { String::new() } else { format!(" (\"{}\")", o.label) };
+    let mark = match (o.primary, o.enabled) {
+        (true, true) => " (màn hình chính)".to_string(),
+        (_, false) => " (đang tắt)".to_string(),
+        _ => String::new(),
+    };
     let remembered = if o.remembered { ", TRE đã nhớ thiết lập riêng" } else { "" };
     println!(
-        "{}{label}: {}×{} @ {} Hz, tỉ lệ {}, {}×{} mm{remembered}",
+        "{}{label}: {}×{} @ {} Hz, tỉ lệ {}, {}×{} mm{mark}{remembered}",
         o.name, o.width, o.height, hz(o.refresh_mhz), o.scale, o.physical_mm.0, o.physical_mm.1
     );
     if o.modes.is_empty() {

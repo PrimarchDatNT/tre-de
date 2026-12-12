@@ -207,8 +207,8 @@ impl Comp {
     }
 
     fn output_at(&self, pos: Point<f64, Logical>) -> Option<Output> {
-        let inside = self.space.outputs().find(|o| self.space.output_geometry(o).is_some_and(|g| g.to_f64().contains(pos)));
-        inside.or_else(|| self.space.outputs().next()).cloned()
+        let inside = self.enabled_outputs().into_iter().find(|o| self.space.output_geometry(o).is_some_and(|g| g.to_f64().contains(pos)));
+        inside.or_else(|| self.main_output())
     }
 
     fn shot_of_output(&mut self, output: &Output, cursor: bool) -> Result<Shot, String> {
@@ -221,10 +221,11 @@ impl Comp {
         self.workspace_with_origin(cursor).map(|(_, shot)| shot)
     }
 
-    /// Ảnh mọi màn hình ghép lại, kèm góc trên trái của cả vùng (toạ độ logic). Các màn hình đặt
-    /// theo chỗ của chúng, tính bằng tỉ lệ của màn hình đầu tiên.
+    /// Ảnh mọi màn hình đang bật ghép lại, kèm góc trên trái của cả vùng (toạ độ logic). Các màn
+    /// hình đặt theo chỗ của chúng, tính bằng tỉ lệ của màn hình chính. Màn hình đang tắt không
+    /// chụp (không có hình).
     fn workspace_with_origin(&mut self, cursor: bool) -> Result<(Point<i32, Logical>, Shot), String> {
-        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        let outputs = self.enabled_outputs();
         let first = outputs.first().ok_or("không có màn hình nào")?;
         let scale = first.current_scale().fractional_scale();
         let mut parts = Vec::new();

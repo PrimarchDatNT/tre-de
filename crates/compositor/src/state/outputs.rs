@@ -14,7 +14,7 @@ use smithay::utils::IsAlive;
 use smithay::output::{Mode, Output, Scale};
 use smithay::reexports::wayland_server::backend::GlobalId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::Transform;
+use smithay::utils::{Rectangle, Transform};
 use smithay::wayland::compositor::{
     SurfaceData, TraversalAction, send_surface_state, with_surface_tree_downward,
 };
@@ -53,17 +53,44 @@ pub fn send_scale(surface: &WlSurface, output: &Output) {
 }
 
 impl Comp {
-    /// Màn hình chứa desktop: màn hình đầu tiên.
+    /// Các màn hình đang bật (không nằm trong `outputs_off`).
+    pub fn enabled_outputs(&self) -> Vec<Output> {
+        self.space.outputs().filter(|o| !self.outputs_off.contains(&o.name())).cloned().collect()
+    }
+
+    /// Màn hình chứa desktop: màn hình người dùng chọn làm màn hình chính; chưa chọn (hay màn hình
+    /// chính bị tắt) thì màn hình đầu tiên đang bật.
     pub fn main_output(&self) -> Option<Output> {
-        self.space.outputs().next().cloned()
+        let primary = self.primary.clone();
+        self.enabled_outputs()
+            .into_iter()
+            .find(|o| Some(o.name().as_str()) == primary.as_deref())
+            .or_else(|| self.enabled_outputs().into_iter().next())
+    }
+
+    /// Vùng của mọi màn hình đang bật gộp lại: chế độ mở rộng thì desktop trải rộng các màn hình,
+    /// soi gương thì các màn hình trùng nhau nên vẫn chỉ là vùng màn hình chính.
+    pub fn desktop_rect(&self) -> Rectangle32 {
+        let geos: Vec<Rectangle32> = self
+            .enabled_outputs()
+            .into_iter()
+            .filter_map(|o| self.space.output_geometry(&o))
+            .collect();
+        if geos.is_empty() {
+            return Rectangle::from_size((1280, 800).into());
+        }
+        let min_x = geos.iter().map(|g| g.loc.x).min().unwrap_or(0);
+        let min_y = geos.iter().map(|g| g.loc.y).min().unwrap_or(0);
+        let max_x = geos.iter().map(|g| g.loc.x + g.size.w).max().unwrap_or(0);
+        let max_y = geos.iter().map(|g| g.loc.y + g.size.h).max().unwrap_or(0);
+        Rectangle::new((min_x, min_y).into(), ((max_x - min_x).max(1), (max_y - min_y).max(1)).into())
     }
 
     fn output_under_pointer(&self) -> Option<Output> {
         let pos = self.seat.get_pointer()?.current_location();
-        self.space
-            .outputs()
+        self.enabled_outputs()
+            .into_iter()
             .find(|o| self.space.output_geometry(o).is_some_and(|g| g.to_f64().contains(pos)))
-            .cloned()
     }
 
     /// Tỉ lệ nên dùng cho `output`: trong cấu hình, không có thì tỉ lệ tự đoán lúc cắm màn hình.
@@ -136,16 +163,30 @@ impl Comp {
         }
     }
 
+    /// Xếp các màn hình sau khi cắm/rút, đổi tỉ lệ, đổi màn hình chính, soi gương / mở rộng, tắt /
+    /// bật một màn hình. Mở rộng: màn hình chính nằm bên trái, các màn hình còn lại xếp cạnh theo
+    /// tên cổng. Soi gương: mọi màn hình trùng nhau ở (0, 0). Màn hình đang tắt giữ nguyên vị trí
+    /// (không vẽ gì lên nó).
     pub fn outputs_changed(&mut self) {
         self.place_orphan_layers();
-        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        // Màn hình đã rút: quên việc nó từng bị tắt (cắm lại thì bật như thường).
+        self.outputs_off.retain(|name| self.space.outputs().any(|o| &o.name() == name));
+        let mut outputs = self.enabled_outputs();
+        let primary = self.primary.clone();
+        outputs.sort_by(|a, b| {
+            let a_primary = Some(a.name().as_str()) == primary.as_deref();
+            let b_primary = Some(b.name().as_str()) == primary.as_deref();
+            b_primary.cmp(&a_primary).then_with(|| a.name().cmp(&b.name()))
+        });
+        let mirror = self.mirror;
         let mut x = 0;
         for o in &outputs {
-            if o.current_location() != (x, 0).into() {
-                o.change_current_state(None, None, None, Some((x, 0).into()));
+            let loc = if mirror { (0, 0) } else { (x, 0) };
+            if o.current_location() != loc.into() {
+                o.change_current_state(None, None, None, Some(loc.into()));
             }
-            if self.space.output_geometry(o).is_none_or(|g| g.loc != (x, 0).into()) {
-                self.space.map_output(o, (x, 0));
+            if self.space.output_geometry(o).is_none_or(|g| g.loc != loc.into()) {
+                self.space.map_output(o, loc);
             }
             x += self.space.output_geometry(o).map_or(0, |g: Rectangle32| g.size.w);
             layer_map_for_output(o).arrange();

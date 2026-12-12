@@ -62,9 +62,10 @@ impl Comp {
         }
     }
 
-    /// Danh sách màn hình cho `tre --output`.
+    /// Danh sách màn hình cho `tre --output` và trang Display của thanh bar.
     pub fn outputs_info(&self) -> Vec<OutputInfo> {
         let saved = displays::load_saved();
+        let primary = self.primary.clone();
         self.space
             .outputs()
             .map(|o| {
@@ -83,6 +84,7 @@ impl Comp {
                     })
                     .collect();
                 let physical = o.physical_properties().size;
+                let geo = self.space.output_geometry(o).unwrap_or_default();
                 OutputInfo {
                     name: o.name(),
                     label: id.label.clone(),
@@ -93,6 +95,10 @@ impl Comp {
                     physical_mm: (physical.w, physical.h),
                     modes,
                     remembered: id.identifier.is_some_and(|i| saved.iter().any(|s| s.identifier == i)),
+                    x: geo.loc.x,
+                    y: geo.loc.y,
+                    enabled: !self.outputs_off.contains(&o.name()),
+                    primary: Some(o.name().as_str()) == primary.as_deref(),
                 }
             })
             .collect()
@@ -230,6 +236,156 @@ impl Comp {
         self.revert_output(true);
         let now = self.space.outputs().find(|o| o.name() == name).and_then(|o| o.current_mode());
         ConfigureResult { ok: true, message: format!("{name} quay lại {}", now.as_ref().map_or_else(|| "?".into(), hz)), confirm_secs: None }
+    }
+
+    /// Bấm ngôi sao trên trang Display: chọn màn hình chính. Thanh bar và menu ứng dụng chuyển sang
+    /// đó; ở chế độ mở rộng nó nằm bên trái.
+    pub fn set_primary(&mut self, name: &str) -> ConfigureResult {
+        if self.lock.active() {
+            return fail("màn hình đang khoá");
+        }
+        let output = match self.find_output(Some(name)) {
+            Ok(o) => o,
+            Err(e) => return fail(e),
+        };
+        // Đang chờ giữ chế độ vừa đổi: quay lại trước khi xếp lại màn hình.
+        if self.output_change.is_some() {
+            self.revert_output(true);
+        }
+        // Chọn một màn hình đang tắt: bật nó lên luôn (như KDE).
+        if self.outputs_off.remove(&output.name()) {
+            self.backend.set_output_enabled(&output, true);
+        }
+        self.primary = Some(output.name());
+        self.outputs_changed();
+        let label = if identity(&output).label.is_empty() { output.name() } else { identity(&output).label };
+        eprintln!("Màn hình chính: {label} ({})", output.name());
+        ConfigureResult { ok: true, message: format!("Màn hình chính: {label}"), confirm_secs: None }
+    }
+
+    /// Soi gương / mở rộng (trang Display, Super+P).
+    pub fn set_mirror(&mut self, mirror: bool) -> ConfigureResult {
+        use crate::domain::display_modes::Mode;
+        if self.lock.active() {
+            return fail("màn hình đang khoá");
+        }
+        // Đang chờ giữ chế độ vừa đổi: quay lại trước khi xếp lại màn hình.
+        if self.output_change.is_some() {
+            self.revert_output(true);
+        }
+        if self.mirror == mirror {
+            let mode = if mirror { Mode::Mirror } else { Mode::Extend };
+            return ConfigureResult { ok: true, message: format!("Vẫn đang ở chế độ {}", mode.name()), confirm_secs: None };
+        }
+        self.mirror = mirror;
+        self.outputs_changed();
+        let mode = if mirror { Mode::Mirror } else { Mode::Extend };
+        eprintln!("Chế độ hiển thị: {}.", mode.name());
+        ConfigureResult { ok: true, message: format!("Đã chuyển sang chế độ {}", mode.name()), confirm_secs: None }
+    }
+
+    /// Bật / tắt một màn hình (trang Display). Màn hình cuối cùng đang bật thì không tắt được.
+    pub fn set_output_on(&mut self, name: &str, on: bool) -> ConfigureResult {
+        if self.lock.active() {
+            return fail("màn hình đang khoá");
+        }
+        let output = match self.find_output(Some(name)) {
+            Ok(o) => o,
+            Err(e) => return fail(e),
+        };
+        // Đang chờ giữ chế độ vừa đổi: quay lại trước khi xếp lại màn hình.
+        if self.output_change.is_some() {
+            self.revert_output(true);
+        }
+        if on {
+            if !self.outputs_off.remove(&output.name()) {
+                return ConfigureResult { ok: true, message: format!("Màn hình {} vốn đang bật", output.name()), confirm_secs: None };
+            }
+            self.backend.set_output_enabled(&output, true);
+            self.outputs_changed();
+            return ConfigureResult { ok: true, message: format!("Đã bật màn hình {}", output.name()), confirm_secs: None };
+        }
+        if self.enabled_outputs().len() <= 1 {
+            return fail("không thể tắt màn hình cuối cùng đang bật");
+        }
+        self.outputs_off.insert(output.name());
+        self.backend.set_output_enabled(&output, false);
+        // Thanh bar hay bề mặt layer-shell khác trên màn hình này chuyển sang màn hình chính.
+        self.orphan_layers_of(&output);
+        self.outputs_changed();
+        ConfigureResult { ok: true, message: format!("Đã tắt màn hình {}", output.name()), confirm_secs: None }
+    }
+
+    /// Super+P: đổi vòng chế độ hiển thị: mở rộng → soi gương → chỉ màn hình chính → chỉ màn hình
+    /// ngoài → mở rộng. Dưới hai màn hình thì không làm gì.
+    pub fn cycle_display_mode(&mut self) {
+        use crate::domain::display_modes::{Displays, Mode};
+        // Đang chờ giữ chế độ vừa đổi: quay lại trước khi xếp lại màn hình.
+        if self.output_change.is_some() {
+            self.revert_output(true);
+        }
+        let names: Vec<String> = self.space.outputs().map(|o| o.name()).collect();
+        // Màn hình chính đã chọn, kể cả khi nó đang tắt (chế độ "chỉ màn hình ngoài"); chưa chọn
+        // (hay đã rút) thì lấy màn hình đang bật đầu tiên.
+        let primary = match &self.primary {
+            Some(p) if names.contains(p) => p.clone(),
+            _ => self.main_output().map(|o| o.name()).unwrap_or_default(),
+        };
+        let off: Vec<String> = self.outputs_off.iter().cloned().collect();
+        let displays = Displays { names: &names, primary: &primary, mirror: self.mirror, off: &off };
+        let Some(next) = displays.next() else { return };
+        eprintln!("Super+P: chế độ hiển thị {} → {}.", displays.current().name(), next.name());
+        let all: Vec<Output> = self.space.outputs().cloned().collect();
+        match next {
+            Mode::Extend => {
+                self.mirror = false;
+                for o in &all {
+                    if self.outputs_off.remove(&o.name()) {
+                        self.backend.set_output_enabled(o, true);
+                    }
+                }
+            }
+            Mode::Mirror => {
+                self.mirror = true;
+                for o in &all {
+                    if self.outputs_off.remove(&o.name()) {
+                        self.backend.set_output_enabled(o, true);
+                    }
+                }
+            }
+            Mode::OnlyPrimary => {
+                self.mirror = false;
+                for o in &all {
+                    let keep = Some(o.name().as_str()) == self.primary.as_deref() || (self.primary.is_none() && o.name() == primary);
+                    if !keep && self.outputs_off.insert(o.name()) {
+                        self.backend.set_output_enabled(o, false);
+                    } else if keep {
+                        self.outputs_off.remove(&o.name());
+                        self.backend.set_output_enabled(o, true);
+                    }
+                }
+            }
+            Mode::OnlyExternal => {
+                self.mirror = false;
+                for o in &all {
+                    let is_primary = Some(o.name().as_str()) == self.primary.as_deref() || (self.primary.is_none() && o.name() == primary);
+                    if is_primary && self.outputs_off.insert(o.name()) {
+                        self.backend.set_output_enabled(o, false);
+                    } else if !is_primary {
+                        self.outputs_off.remove(&o.name());
+                        self.backend.set_output_enabled(o, true);
+                    }
+                }
+            }
+        }
+        // Thanh bar ở màn hình vừa tắt: chuyển sang màn hình đang bật (màn hình chính nếu còn bật).
+        let on_names: std::collections::HashSet<String> = self.enabled_outputs().into_iter().map(|o| o.name()).collect();
+        for o in all {
+            if !on_names.contains(&o.name()) {
+                self.orphan_layers_of(&o);
+            }
+        }
+        self.outputs_changed();
     }
 
     /// Hết giờ mà chưa xác nhận (hoặc sắp đổi màn hình khác): quay về chế độ, tỉ lệ cũ. `cancel_timer`:

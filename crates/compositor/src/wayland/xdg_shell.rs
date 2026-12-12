@@ -369,7 +369,7 @@ impl Comp {
         let Some(id) = self.desks.id_of(&root) else { return };
         let Some(window) = self.desks.window(id) else { return };
         let Some(window_geo) = self.space.element_geometry(window) else { return };
-        let mut target = self.output_rect();
+        let mut target = self.desktop_rect();
         target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
         target.loc -= window_geo.loc;
         popup.with_pending_state(|state| {

@@ -15,7 +15,7 @@ pub mod outputs;
 pub mod screen_power;
 pub mod surface;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -117,6 +117,13 @@ pub struct Comp {
     pub config: Config,
     /// Tỉ lệ tự đoán cho từng màn hình (theo tên), dùng khi cấu hình không đặt tỉ lệ.
     pub auto_scale: HashMap<String, f64>,
+    /// Màn hình chính (thanh bar, menu ứng dụng…): tên cổng; `None` là màn hình đầu tiên. Xem
+    /// `state::outputs::main_output`.
+    pub primary: Option<String>,
+    /// Soi gương: mọi màn hình hiện cùng một hình (thay vì xếp cạnh nhau). Xem `outputs_changed`.
+    pub mirror: bool,
+    /// Màn hình người dùng tắt (chế độ "chỉ màn hình kia"). Còn cắm nhưng không vẽ gì lên.
+    pub outputs_off: HashSet<String>,
     pub lock: Lock,
 
     pub desks: Desks,
@@ -276,6 +283,9 @@ impl Comp {
             seat,
             config,
             auto_scale: HashMap::new(),
+            primary: None,
+            mirror: false,
+            outputs_off: HashSet::new(),
             lock: Lock::new(lock_command),
             desks: Desks::new(),
             mod_key,

@@ -91,6 +91,15 @@ impl Bar {
             }
             PanelHit::DisplayKeep => ipc::Command::ConfirmOutput,
             PanelHit::DisplayRevert => ipc::Command::RevertOutput,
+            PanelHit::DisplayMode(mirror) => ipc::Command::SetMirror { mirror },
+            PanelHit::DisplayPrimary(i) => {
+                let Some(o) = self.outputs.get(i) else { return };
+                ipc::Command::SetPrimary { name: o.name.clone() }
+            }
+            PanelHit::DisplayOn(i, on) => {
+                let Some(o) = self.outputs.get(i) else { return };
+                ipc::Command::SetOutputOn { name: o.name.clone(), on }
+            }
             PanelHit::DisplayScale(i, up) => {
                 let Some(o) = self.outputs.get_mut(i) else { return };
                 let next = display::step_scale(o.scale, up);
@@ -109,5 +118,9 @@ impl Bar {
             _ => return,
         };
         self.link.send(cmd);
+        // Chế độ / màn hình chính / bật tắt đổi ngay: hỏi lại danh sách để vẽ lại trang.
+        if matches!(hit, PanelHit::DisplayMode(_) | PanelHit::DisplayPrimary(_) | PanelHit::DisplayOn(..)) {
+            self.request_outputs();
+        }
     }
 }

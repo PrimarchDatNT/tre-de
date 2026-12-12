@@ -52,6 +52,9 @@ pub(super) struct Screen {
     lock_frame_pending: bool,
     /// Có thay đổi chưa vẽ (xem `Comp::queue_redraw`).
     dirty: bool,
+    /// Người dùng tắt màn hình này (`set_output_enabled`): không vẽ gì lên nó, cắm lại hay đổi chế
+    /// độ vẫn giữ tắt cho tới khi bật lại.
+    pub(super) off: bool,
     /// Lần vẽ đã hẹn: ngay, sau vblank, hoặc sau một chu kỳ làm mới khi lần vẽ trước không có gì đổi.
     scheduled: Option<RegistrationToken>,
     /// Lần màn hình hiện khung gần nhất, và khung đang chờ hiện (số liệu, `domain::stats`).
@@ -156,6 +159,7 @@ impl Screen {
             frame_pending: false,
             lock_frame_pending: false,
             dirty: true,
+            off: false,
             scheduled: None,
             last_vblank: None,
             pending_stat: None,
@@ -204,6 +208,9 @@ impl Udev {
     pub(super) fn mark_all_dirty(&mut self) {
         let mut idle = Vec::new();
         for (crtc, screen) in self.screens.iter_mut() {
+            if screen.off {
+                continue;
+            }
             screen.dirty = true;
             if !screen.frame_pending && screen.scheduled.is_none() {
                 idle.push(*crtc);
@@ -213,6 +220,43 @@ impl Udev {
             self.schedule_render(crtc, Duration::ZERO);
         }
     }
+}
+
+/// Tắt (`on: false`) hay bật lại (`on: true`) riêng màn hình `output` (`Backend::set_output_enabled`):
+/// tắt CRTC (DPMS off), huỷ lần vẽ đã hẹn, quên cảnh đang hiện. Bật lại thì khung đầu tiên bật
+/// CRTC lên như bình thường.
+pub(super) fn power_output(udev: &mut Udev, output: &Output, on: bool) {
+    let Some(crtc) = udev.screens.iter().find(|(_, s)| &s.output == output).map(|(c, _)| *c) else { return };
+    let needs_change = udev.screens.get(&crtc).is_some_and(|s| s.off != on);
+    if !needs_change {
+        return;
+    }
+    if on {
+        {
+            let screen = udev.screens.get_mut(&crtc).expect("màn hình vừa tìm thấy");
+            screen.off = false;
+            screen.dirty = true;
+        }
+        udev.schedule_render(crtc, Duration::ZERO);
+        eprintln!("Bật lại màn hình {}.", output.name());
+        return;
+    }
+    let token = udev.screens.get_mut(&crtc).and_then(|s| s.scheduled.take());
+    if let Some(token) = token {
+        udev.loop_handle.remove(token);
+    }
+    let screen = udev.screens.get_mut(&crtc).expect("màn hình vừa tìm thấy");
+    if let Err(e) = screen.drm.with_compositor(|c| c.clear()) {
+        eprintln!("Không tắt được màn hình {}: {e}", output.name());
+    }
+    screen.frame_pending = false;
+    screen.lock_frame_pending = false;
+    screen.off = true;
+    screen.forget_shown();
+    eprintln!("Tắt màn hình {}.", output.name());
+}
+
+impl Udev {
 
     /// Tắt mọi màn hình (`Backend::set_screens_power`): tắt CRTC (DPMS off; Smithay bỏ khung đang
     /// chờ), huỷ lần vẽ đã hẹn, quên cảnh đang hiện để lúc bật lại vẽ khung mới.
@@ -345,8 +389,8 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     let Some(udev) = udev_of(&mut state.backend) else { return };
     // Đang chờ vblank (frame_finish sẽ hẹn lần vẽ sau), không có gì đổi, đang ở TTY khác (quay về thì
     // queue_redraw vẽ lại cả), hoặc cổng vừa báo rút (card vẫn phát khung cuối; cắm lại kịp thì vẽ tiếp,
-    // `connectors::replugged`).
-    if !udev.session.is_active() || !udev.screens.get(&crtc).is_some_and(|s| s.dirty && !s.frame_pending && s.unplugged.is_none()) {
+    // `connectors::replugged`). Màn hình bị tắt (`set_output_enabled`) thì không vẽ gì.
+    if !udev.session.is_active() || !udev.screens.get(&crtc).is_some_and(|s| s.dirty && !s.frame_pending && s.unplugged.is_none() && !s.off) {
         return;
     }
     let started = Instant::now();

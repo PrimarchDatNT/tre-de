@@ -36,6 +36,9 @@ pub trait Backend: Any {
     /// Tắt (`false`) hay bật lại (`true`) mọi màn hình, kể cả đèn nền. Lúc tắt không vẽ gì (xem
     /// `Comp::screens_off`); bật lại thì vẽ khung mới. Chạy lồng thì bỏ qua.
     fn set_screens_power(&mut self, _on: bool) {}
+    /// Tắt (`false`) hay bật lại (`true`) riêng một màn hình (tắt CRTC, đèn nền; không vẽ gì lên nó).
+    /// Chỉ backend phần cứng làm được; chạy lồng thì bỏ qua.
+    fn set_output_enabled(&mut self, _output: &Output, _on: bool) {}
     /// Các chế độ hiển thị màn hình `output` nhận, theo thứ tự màn hình báo. Rỗng nếu backend không
     /// đổi được chế độ (chạy lồng: cỡ theo cửa sổ).
     fn output_modes(&self, _output: &Output) -> Vec<ModeInfo> {

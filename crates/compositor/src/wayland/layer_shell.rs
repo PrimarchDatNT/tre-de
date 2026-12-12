@@ -31,7 +31,8 @@ impl WlrLayerShellHandler for Comp {
         namespace: String,
     ) {
         let layer = LayerSurface::new(surface, namespace);
-        let Some(output) = wl_output.as_ref().and_then(Output::from_resource).or_else(|| self.space.outputs().next().cloned())
+        // Không ghi màn hình thì đặt lên màn hình chính (thanh bar đi theo màn hình chính khi đổi).
+        let Some(output) = wl_output.as_ref().and_then(Output::from_resource).or_else(|| self.main_output())
         else {
             // Chưa có màn hình nào (vừa rút màn hình duy nhất): chờ màn hình cắm vào.
             self.orphan_layers.push(layer);

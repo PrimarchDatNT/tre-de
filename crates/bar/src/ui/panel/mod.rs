@@ -215,6 +215,12 @@ pub enum PanelHit {
     /// Giữ / quay lại chế độ vừa đổi.
     DisplayKeep,
     DisplayRevert,
+    /// Chip chế độ màn hình ở đầu trang: `false` = Extend, `true` = Mirror.
+    DisplayMode(bool),
+    /// Bấm ngôi sao: chọn màn hình thứ `.0` làm màn hình chính.
+    DisplayPrimary(usize),
+    /// Nút nguồn của màn hình thứ `.0`: tắt (`false`) / bật (`true`).
+    DisplayOn(usize, bool),
     /// Ô Accent color: mở trang của nó.
     AccentOpen,
     /// Một màu trong bảng chọn sẵn (`palette::ACCENT_PRESETS`).

@@ -152,6 +152,14 @@ impl Backend for Udev {
         }
     }
 
+    /// Tắt riêng một màn hình (chọn "chỉ màn hình này"): xem `frames::power_output`.
+    fn set_output_enabled(&mut self, output: &Output, on: bool) {
+        if !self.session.is_active() {
+            return;
+        }
+        frames::power_output(self, output, on);
+    }
+
     fn output_modes(&self, output: &Output) -> Vec<ModeInfo> {
         self.screens.values().find(|s| &s.output == output).map_or_else(Vec::new, |s| s.modes.iter().map(connectors::mode_info).collect())
     }

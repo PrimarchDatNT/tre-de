@@ -219,6 +219,15 @@ pub enum Command {
     ConfirmOutput,
     /// Quay lại ngay chế độ trước khi đổi (nút Revert), không chờ hết giờ. Trả [`ConfigureReply`].
     RevertOutput,
+    /// Chọn màn hình chính: thanh bar, menu ứng dụng, con trỏ khi mới bật máy nằm trên đó; ở chế độ
+    /// mở rộng nó nằm bên trái, ở chế độ soi gương cỡ màn hình lấy theo nó. Trả [`ConfigureReply`].
+    SetPrimary { name: String },
+    /// Soi gương (`true`: mọi màn hình hiện cùng một hình) hay mở rộng (`false`: các màn hình xếp
+    /// cạnh nhau, desktop trải rộng). Trả [`ConfigureReply`].
+    SetMirror { mirror: bool },
+    /// Tắt (`false`) hay bật (`true`) một màn hình. Màn hình cuối cùng đang bật thì không tắt được.
+    /// Trả [`ConfigureReply`].
+    SetOutputOn { name: String, on: bool },
 }
 
 /// Trả lời [`Command::Outputs`].
@@ -244,6 +253,21 @@ pub struct OutputInfo {
     pub modes: Vec<OutputMode>,
     /// TRE đang nhớ thiết lập riêng cho màn hình này.
     pub remembered: bool,
+    /// Vị trí trong desktop (pixel logic). Các màn hình xếp cạnh nhau; soi gương thì cùng một chỗ.
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
+    /// Người dùng chưa tắt màn hình này. Compositor cũ không gửi trường này thì coi như đang bật.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Màn hình chính (thanh bar, menu ứng dụng nằm trên đó).
+    #[serde(default)]
+    pub primary: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -681,6 +705,18 @@ mod tests {
         assert_eq!(decode::<Command>("{\"cmd\":\"outputs\"}"), Some(Command::Outputs));
         assert_eq!(decode::<Command>("{\"cmd\":\"confirm_output\"}"), Some(Command::ConfirmOutput));
         assert_eq!(decode::<Command>("{\"cmd\":\"revert_output\"}"), Some(Command::RevertOutput));
+        let primary = Command::SetPrimary { name: "HDMI-A-1".into() };
+        assert_eq!(encode(&primary), "{\"cmd\":\"set_primary\",\"name\":\"HDMI-A-1\"}\n");
+        assert_eq!(decode::<Command>(&encode(&primary)), Some(primary));
+        let mirror = Command::SetMirror { mirror: true };
+        assert_eq!(encode(&mirror), "{\"cmd\":\"set_mirror\",\"mirror\":true}\n");
+        assert_eq!(decode::<Command>(&encode(&mirror)), Some(mirror));
+        let on = Command::SetOutputOn { name: "eDP-1".into(), on: false };
+        assert_eq!(encode(&on), "{\"cmd\":\"set_output_on\",\"name\":\"eDP-1\",\"on\":false}\n");
+        assert_eq!(decode::<Command>(&encode(&on)), Some(on));
+        // Màn hình báo từ compositor cũ (chưa có enabled / primary / vị trí) vẫn đọc được.
+        let old: OutputInfo = decode(r#"{"name":"HDMI-A-1","label":"","width":1920,"height":1080,"refresh_mhz":60000,"scale":1.0,"physical_mm":[0,0],"modes":[],"remembered":false}"#).unwrap();
+        assert!(old.enabled && !old.primary && (old.x, old.y) == (0, 0));
         assert_eq!(encode(&Command::MoveWindow { id: 7, desk: 3 }), "{\"cmd\":\"move_window\",\"id\":7,\"desk\":3}\n");
         assert_eq!(decode::<Command>("{\"cmd\":\"minimize\",\"id\":7}"), Some(Command::Minimize { id: 7 }));
         // Trả lời không lẫn với trạng thái hay số liệu (công cụ dòng lệnh đọc thử từng loại).

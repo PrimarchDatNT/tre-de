@@ -95,12 +95,63 @@ pub fn step_scale(current: f64, up: bool) -> f64 {
     (next * SCALE_STEP).clamp(MIN_SCALE, MAX_SCALE)
 }
 
-/// Dòng tóm tắt trên ô Display: `3840×2160 · 30 Hz · 200%`; nhiều màn hình thì số màn hình.
+/// Chế độ hiển thị nhiều màn hình, nhìn từ danh sách compositor báo (`ipc::OutputInfo`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Mọi màn hình bật, xếp cạnh nhau.
+    Extend,
+    /// Mọi màn hình bật, hiện cùng một hình.
+    Mirror,
+    /// Chỉ màn hình chính bật.
+    OnlyPrimary,
+    /// Màn hình chính tắt, màn hình ngoài bật.
+    OnlyExternal,
+}
+
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Extend => "Extend",
+            Mode::Mirror => "Mirror",
+            Mode::OnlyPrimary => "Only primary",
+            Mode::OnlyExternal => "Only external",
+        }
+    }
+}
+
+/// Chế độ hiển thị hiện tại. Dưới hai màn hình thì luôn là mở rộng.
+pub fn mode(outputs: &[OutputInfo]) -> Mode {
+    if outputs.len() < 2 {
+        return Mode::Extend;
+    }
+    let enabled: Vec<&OutputInfo> = outputs.iter().filter(|o| o.enabled).collect();
+    // Soi gương: mọi màn hình đang bật trùng chỗ nhau.
+    if enabled.len() > 1 && enabled.iter().all(|o| (o.x, o.y) == (0, 0)) {
+        return Mode::Mirror;
+    }
+    if enabled.len() == outputs.len() {
+        return Mode::Extend;
+    }
+    if enabled.iter().any(|o| o.primary) {
+        Mode::OnlyPrimary
+    } else {
+        Mode::OnlyExternal
+    }
+}
+
+/// Dòng tóm tắt trên ô Display: `3840×2160 · 30 Hz · 200%`; nhiều màn hình thì chế độ và số màn hình.
 pub fn summary(outputs: &[OutputInfo]) -> String {
     match outputs {
         [] => "No displays".into(),
         [o] => format!("{}×{} · {} · {}", o.width, o.height, rate_label(o.refresh_mhz), scale_label(o.scale)),
-        many => format!("{} displays", many.len()),
+        many => {
+            let on = many.iter().filter(|o| o.enabled).count();
+            match mode(many) {
+                Mode::Extend => format!("Extend · {} displays", on),
+                Mode::Mirror => format!("Mirror · {} displays", on),
+                Mode::OnlyPrimary | Mode::OnlyExternal => format!("1 display"),
+            }
+        }
     }
 }
 
@@ -117,31 +168,52 @@ pub fn mode_arg(width: i32, height: i32, mhz: Option<i32>) -> String {
     }
 }
 
-/// Màn hình mẫu cho ảnh xem trước: TV 4K (nhận 4K ở 30 Hz) đang chạy 1080p.
+/// Màn hình mẫu cho ảnh xem trước: máy tính xách tay + TV 4K (nhận 4K ở 30 Hz) đang chạy 1080p.
 pub fn sample() -> Vec<OutputInfo> {
     let mode = |width, height, refresh_mhz, preferred, current| OutputMode { width, height, refresh_mhz, preferred, current };
-    vec![OutputInfo {
-        name: "HDMI-A-1".into(),
-        label: "SMART TV".into(),
-        width: 1920,
-        height: 1080,
-        refresh_mhz: 60_000,
-        scale: 1.0,
-        physical_mm: (1210, 680),
-        modes: vec![
-            mode(1920, 1080, 60_000, true, true),
-            mode(1920, 1080, 59_940, false, false),
-            mode(1920, 1080, 50_000, false, false),
-            mode(3840, 2160, 30_000, false, false),
-            mode(3840, 2160, 29_970, false, false),
-            mode(1600, 900, 60_000, false, false),
-            mode(1366, 768, 59_790, false, false),
-            mode(1280, 720, 60_000, false, false),
-            mode(1280, 720, 50_000, false, false),
-            mode(1024, 768, 60_000, false, false),
-        ],
-        remembered: false,
-    }]
+    vec![
+        OutputInfo {
+            name: "eDP-1".into(),
+            label: "Laptop".into(),
+            width: 1920,
+            height: 1080,
+            refresh_mhz: 60_000,
+            scale: 1.0,
+            physical_mm: (344, 194),
+            modes: vec![mode(1920, 1080, 60_000, true, true), mode(1920, 1080, 59_940, false, false)],
+            remembered: false,
+            x: 0,
+            y: 0,
+            enabled: true,
+            primary: true,
+        },
+        OutputInfo {
+            name: "HDMI-A-1".into(),
+            label: "SMART TV".into(),
+            width: 1920,
+            height: 1080,
+            refresh_mhz: 60_000,
+            scale: 1.0,
+            physical_mm: (1210, 680),
+            modes: vec![
+                mode(1920, 1080, 60_000, true, true),
+                mode(1920, 1080, 59_940, false, false),
+                mode(1920, 1080, 50_000, false, false),
+                mode(3840, 2160, 30_000, false, false),
+                mode(3840, 2160, 29_970, false, false),
+                mode(1600, 900, 60_000, false, false),
+                mode(1366, 768, 59_790, false, false),
+                mode(1280, 720, 60_000, false, false),
+                mode(1280, 720, 50_000, false, false),
+                mode(1024, 768, 60_000, false, false),
+            ],
+            remembered: false,
+            x: 1920,
+            y: 0,
+            enabled: true,
+            primary: false,
+        },
+    ]
 }
 
 #[cfg(test)]
@@ -150,7 +222,7 @@ mod tests {
 
     #[test]
     fn modes_are_grouped_by_resolution() {
-        let tv = &sample()[0];
+        let tv = &sample()[1];
         let list = resolutions(tv);
         assert_eq!((list[0].width, list[0].height), (3840, 2160), "lớn nhất trước");
         assert_eq!(list[0].rates, [30_000, 29_970]);
@@ -159,7 +231,7 @@ mod tests {
         assert!(list[0].scaled, "TV 1080p nhận 4K rồi tự thu nhỏ");
         assert!(list.iter().filter(|r| r.width < 1920).all(|r| !r.scaled));
         // TV 720p "HD ready": 1366×768 là tấm nền thật, 1080p thì TV tự thu nhỏ.
-        let mut hd = sample().remove(0);
+        let mut hd = sample().remove(1);
         hd.modes = [(1280, 720, true), (1366, 768, false), (1920, 1080, false)]
             .map(|(width, height, preferred)| OutputMode { width, height, refresh_mhz: 60_000, preferred, current: false })
             .to_vec();
@@ -190,9 +262,31 @@ mod tests {
         assert_eq!(step_scale(1.1, false), 0.75, "về bậc gần nhất rồi đi một bậc");
         assert_eq!(step_scale(0.5, false), 0.5);
         assert_eq!(step_scale(4.0, true), 4.0);
-        assert_eq!(summary(&sample()), "1920×1080 · 60 Hz · 100%");
+        let one = sample().remove(0);
+        assert_eq!(summary(&[one]), "1920×1080 · 60 Hz · 100%");
         assert_eq!(summary(&[]), "No displays");
         assert_eq!(mode_arg(3840, 2160, Some(29_970)), "3840x2160@29.970");
         assert_eq!(mode_arg(3840, 2160, None), "3840x2160");
+    }
+
+    #[test]
+    fn display_mode_from_outputs() {
+        let mut outputs = sample();
+        assert_eq!(mode(&outputs), Mode::Extend);
+        assert_eq!(summary(&outputs), "Extend · 2 displays");
+        // Soi gương: hai màn hình cùng một chỗ.
+        outputs[1].x = 0;
+        assert_eq!(mode(&outputs), Mode::Mirror);
+        assert_eq!(summary(&outputs), "Mirror · 2 displays");
+        // Chỉ màn hình chính.
+        outputs[1].enabled = false;
+        assert_eq!(mode(&outputs), Mode::OnlyPrimary);
+        assert_eq!(summary(&outputs), "1 display");
+        // Chỉ màn hình ngoài.
+        outputs[0].enabled = false;
+        outputs[1].enabled = true;
+        assert_eq!(mode(&outputs), Mode::OnlyExternal);
+        // Một màn hình thì luôn là mở rộng.
+        assert_eq!(mode(&outputs[..1]), Mode::Extend);
     }
 }

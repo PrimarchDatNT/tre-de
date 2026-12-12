@@ -32,7 +32,8 @@ impl Comp {
         // Khe giữa các ô (mặc định không có, hoặc theo cấu hình): đặt trước khi tính bố cục.
         self.desks.tree.params.gap = crate::domain::config::gap_for(self.config.gaps) as f32;
         let usable = self.usable_rect();
-        let visible = self.desks.visible(usable, self.output_rect());
+        // Toàn màn hình phủ cả desktop (một màn hình hoặc mọi màn hình đang bật).
+        let visible = self.desks.visible(usable, self.desktop_rect());
         let shown: HashSet<WinId> = visible.iter().map(|(id, _)| *id).collect();
         let hidden: Vec<Window> =
             self.desks.windows().filter(|(id, _)| !shown.contains(id)).map(|(_, w)| w.clone()).collect();

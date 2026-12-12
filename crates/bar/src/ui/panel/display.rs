@@ -1,11 +1,12 @@
-//! Trang Display: mỗi màn hình một nhóm (tỉ lệ − / +, tần số quét, độ phân giải), như System
-//! Settings → Display của KDE. Đổi chế độ xong thì hiện hộp "Keep / Revert" đếm ngược (compositor tự
-//! quay lại khi hết giờ).
+//! Trang Display: chế độ màn hình (mở rộng / soi gương), chọn màn hình chính, bật / tắt từng màn
+//! hình, rồi mỗi màn hình một nhóm (tỉ lệ − / +, tần số quét, độ phân giải), như System Settings →
+//! Display của KDE. Đổi chế độ xong thì hiện hộp "Keep / Revert" đếm ngược (compositor tự quay lại
+//! khi hết giờ).
 
 use textrender::Renderer;
 use ui_kit::palette::{accent, DIM, FG, HOVER, LINE, MUTED, on_accent, RED, TILE, TRACK};
 
-use crate::model::display::{self, MAX_SCALE, MIN_SCALE};
+use crate::model::display::{self, MAX_SCALE, MIN_SCALE, Mode};
 
 use super::pages::back_title;
 use super::*;
@@ -22,6 +23,9 @@ pub(super) fn display_page(p: &mut PanelPainter, r: &mut Renderer, b: &mut Rende
         p.centered(r, "Loading displays…", 12.0, WIDTH / 2.0, y + 20.0, MUTED);
         y += 44.0;
     }
+    if outputs.len() >= 2 {
+        y = mode_row(p, r, b, y, outputs);
+    }
     for (i, o) in outputs.iter().enumerate() {
         if i > 0 {
             p.separator(y + 2.0);
@@ -35,6 +39,34 @@ pub(super) fn display_page(p: &mut PanelPainter, r: &mut Renderer, b: &mut Rende
         y += 26.0;
     }
     y + PAD
+}
+
+/// Hai chip Extend / Mirror ở đầu trang (chỉ khi cắm từ hai màn hình).
+fn mode_row(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, mut y: f32, outputs: &[ipc::OutputInfo]) -> f32 {
+    p.text_mid(r, "Display mode", 12.0, PAD + 2.0, y + 8.0, MUTED);
+    y += 22.0;
+    let current = display::mode(outputs);
+    let chip_h = 30.0;
+    let gap = 8.0;
+    let w = (WIDTH - 2.0 * PAD - gap) / 2.0;
+    for (mirror, x) in [(false, PAD), (true, PAD + w + gap)] {
+        let hit = PanelHit::DisplayMode(mirror);
+        let mode = if mirror { Mode::Mirror } else { Mode::Extend };
+        let active = current == mode;
+        let (bg, fg) = if active {
+            (accent(), on_accent())
+        } else if p.hovered(hit) {
+            (HOVER, FG)
+        } else {
+            (TRACK, FG)
+        };
+        p.round_rect(x, y, w, chip_h, chip_h / 2.0, bg);
+        p.centered(b, mode.label(), 12.0, x + w / 2.0, y + chip_h / 2.0, fg);
+        if !active {
+            p.region(x, y, w, chip_h, hit);
+        }
+    }
+    y + chip_h + 14.0
 }
 
 /// Hộp "Keep these display settings?" với nút Revert, Keep.
@@ -58,17 +90,47 @@ fn confirm_box(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, y: f32,
     y + h + 12.0
 }
 
-/// Một màn hình: tên, tỉ lệ, tần số quét, độ phân giải. `waiting`: đang chờ giữ / quay lại (không
-/// cho đổi tiếp chế độ).
+/// Nút tròn nhỏ: ngôi sao chọn màn hình chính, nút nguồn bật / tắt màn hình.
+fn round_button(p: &mut PanelPainter, r: &mut Renderer, hit: PanelHit, icon: &str, x: f32, cy: f32, active: bool, dim: bool) {
+    let d = 28.0;
+    let y = cy - d / 2.0;
+    let (bg, fg) = if active {
+        (accent(), on_accent())
+    } else if p.hovered(hit) {
+        (HOVER, if dim { DIM } else { FG })
+    } else {
+        (TILE, if dim { DIM } else { FG })
+    };
+    p.round_rect(x, y, d, d, d / 2.0, bg);
+    p.centered(r, icon, 14.0, x + d / 2.0, cy, fg);
+    p.region(x, y, d, d, hit);
+}
+
+/// Một màn hình: tên, nút nguồn, ngôi sao màn hình chính, tỉ lệ, tần số quét, độ phân giải.
+/// `waiting`: đang chờ giữ / quay lại (không cho đổi tiếp chế độ).
 fn output_section(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, y: f32, i: usize, o: &ipc::OutputInfo, waiting: bool) -> f32 {
-    // Tên màn hình và cổng.
+    // Tên màn hình và cổng, nút nguồn và ngôi sao màn hình chính.
     let cy = y + 12.0;
-    p.centered(r, lucide::MONITOR, 15.0, PAD + 10.0, cy, FG);
+    p.centered(r, lucide::MONITOR, 15.0, PAD + 10.0, cy, if o.enabled { FG } else { DIM });
+    let d = 28.0;
+    let power_x = WIDTH - PAD - d;
+    let star_x = power_x - d - 6.0;
     let port_w = p.measure(r, &o.name, 11.0);
-    p.right(r, &o.name, 11.0, WIDTH - PAD, cy, DIM);
-    let name = p.fit(b, display::title(o), 13.0, WIDTH - 2.0 * PAD - 30.0 - port_w - 10.0);
-    p.text_mid(b, &name, 13.0, PAD + 30.0, cy, FG);
+    p.right(r, &o.name, 11.0, star_x - 8.0, cy, if o.enabled { DIM } else { MUTED });
+    let name_w = (star_x - 8.0 - port_w - 10.0 - PAD - 30.0).max(40.0);
+    let name = p.fit(b, display::title(o), 13.0, name_w);
+    p.text_mid(b, &name, 13.0, PAD + 30.0, cy, if o.enabled { FG } else { DIM });
+    // Ngôi sao: chọn màn hình chính (màn hình đang tắt thì bấm ngôi sao vừa bật vừa chọn).
+    round_button(p, r, PanelHit::DisplayPrimary(i), lucide::STAR, star_x, cy, o.primary, !o.enabled);
+    // Nút nguồn: tắt màn hình đang bật / bật lại màn hình đang tắt (compositor từ chối tắt màn cuối).
+    round_button(p, r, PanelHit::DisplayOn(i, !o.enabled), lucide::POWER, power_x, cy, !o.enabled, !o.enabled);
     let mut y = y + 30.0;
+
+    if !o.enabled {
+        let note = p.fit(r, "Turned off", 11.0, WIDTH - 2.0 * PAD);
+        p.text_mid(r, &note, 11.0, PAD + 2.0, y + 8.0, MUTED);
+        return y + 22.0;
+    }
 
     // Tỉ lệ: − 150% +.
     let cy = y + 16.0;

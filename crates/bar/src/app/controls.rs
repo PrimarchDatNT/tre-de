@@ -289,7 +289,10 @@ impl Bar {
             | PanelHit::DisplayRate(..)
             | PanelHit::DisplayResolution(..)
             | PanelHit::DisplayKeep
-            | PanelHit::DisplayRevert => self.display_click(hit),
+            | PanelHit::DisplayRevert
+            | PanelHit::DisplayMode(_)
+            | PanelHit::DisplayPrimary(_)
+            | PanelHit::DisplayOn(..) => self.display_click(hit),
             PanelHit::AccentOpen | PanelHit::AccentPreset(_) | PanelHit::AccentField | PanelHit::AccentApply => self.accent_click(hit),
             PanelHit::ClipOpen
             | PanelHit::ClipItem(_)

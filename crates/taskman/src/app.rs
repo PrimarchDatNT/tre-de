@@ -40,6 +40,26 @@ use crate::{draw, proc};
 /// lần hai thì giết hẳn).
 const FORCE_AFTER: Duration = Duration::from_secs(2);
 
+/// Giữ độc quyền chạy một cửa sổ: khoá file `tre-taskman.lock` trong thư mục chạy của phiên
+/// (XDG_RUNTIME_DIR, không có thì ~/.cache). Trả về file đang giữ khoá để giữ tới khi thoát;
+/// `None` khi đã có cửa sổ khác đang chạy.
+#[cfg(target_os = "linux")]
+fn single_instance() -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("tre-taskman.lock")).ok()?;
+    // An toàn: flock trên file vừa mở, không đụng bộ nhớ nào.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    (rc == 0).then_some(file)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn single_instance() -> Option<std::fs::File> {
+    None
+}
+
 struct App {
     registry_state: RegistryState,
     compositor: CompositorState,
@@ -74,6 +94,12 @@ struct App {
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // Một cửa sổ mỗi lúc: spam Ctrl+Shift+Esc không mở thêm cửa sổ nữa. Khoá file trong thư
+    // mục chạy của phiên, giữ tới khi cửa sổ thoát (bị giết thì kernel tự nhả khoá).
+    let _lock = single_instance();
+    if _lock.is_none() {
+        return Ok(());
+    }
     // Bảo hiểm sinh tồn: mỗi cái lỗi thì bỏ qua, không chặn cửa sổ mở.
     unsafe {
         let _ = libc::setpriority(libc::PRIO_PROCESS, 0, -10);

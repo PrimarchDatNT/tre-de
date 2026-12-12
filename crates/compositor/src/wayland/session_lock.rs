@@ -27,7 +27,10 @@ impl SessionLockHandler for Comp {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        match self.lock.request(confirmation, self.space.outputs().cloned()) {
+        // Chỉ các màn hình đang bật mới cần che kín trước khi báo "đã khoá": màn hình người
+        // dùng tắt (chế độ "chỉ màn hình…") không vẽ khung nào, chờ nó là khoá treo mãi ở
+        // "Checking" sau khi nhập đúng mật khẩu.
+        match self.lock.request(confirmation, self.enabled_outputs().into_iter()) {
             LockRequest::Refused => eprintln!("Đã có chương trình khoá khác đang giữ khoá: từ chối yêu cầu mới."),
             LockRequest::TakenOver => {}
             LockRequest::Started => {

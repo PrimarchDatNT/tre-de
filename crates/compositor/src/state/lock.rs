@@ -217,12 +217,12 @@ impl Comp {
         self.check_lock_confirmed();
     }
 
-    /// Mọi màn hình (còn cắm) đã che kín thì báo "đã khoá" cho chương trình khoá.
+    /// Mọi màn hình đang bật (còn cắm) đã che kín thì báo "đã khoá" cho chương trình khoá.
     pub fn check_lock_confirmed(&mut self) {
         if !matches!(self.lock.phase, Phase::Locking(_)) {
             return;
         }
-        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        let outputs: Vec<Output> = self.enabled_outputs();
         self.lock.unconfirmed.retain(|o| outputs.contains(o));
         if self.lock.unconfirmed.is_empty()
             && let Phase::Locking(locker) = std::mem::replace(&mut self.lock.phase, Phase::Locked)

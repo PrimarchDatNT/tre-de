@@ -316,9 +316,9 @@ impl Comp {
         ConfigureResult { ok: true, message: format!("Đã tắt màn hình {}", output.name()), confirm_secs: None }
     }
 
-    /// Super+P: đổi vòng chế độ hiển thị: mở rộng → soi gương → chỉ màn hình chính → chỉ màn hình
-    /// ngoài → mở rộng. Dưới hai màn hình thì không làm gì.
-    pub fn cycle_display_mode(&mut self) {
+    /// Super+P bấm khi cửa sổ chọn chế độ đang mở: đổi vòng chế độ hiển thị: mở rộng → soi gương →
+    /// chỉ màn hình chính → chỉ màn hình ngoài → mở rộng. Dưới hai màn hình thì không làm gì.
+    pub fn cycle_display_mode(&mut self) -> ConfigureResult {
         use crate::domain::display_modes::Displays;
         // Đang chờ giữ chế độ vừa đổi: quay lại trước khi xếp lại màn hình.
         if self.output_change.is_some() {
@@ -333,9 +333,12 @@ impl Comp {
         };
         let off: Vec<String> = self.outputs_off.iter().cloned().collect();
         let displays = Displays { names: &names, primary: &primary, mirror: self.mirror, off: &off };
-        let Some(next) = displays.next() else { return };
+        let Some(next) = displays.next() else {
+            return fail("không có màn hình thứ hai");
+        };
         eprintln!("Super+P: chế độ hiển thị {} → {}.", displays.current().name(), next.name());
         self.apply_mode(next);
+        ConfigureResult { ok: true, message: format!("Đã chuyển sang chế độ {}", next.name()), confirm_secs: None }
     }
 
     /// Lệnh `set_mode` (cửa sổ chọn chế độ của Super+P): đổi thẳng sang một chế độ, không theo vòng.

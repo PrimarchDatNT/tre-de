@@ -613,41 +613,46 @@ impl Bar {
         }
     }
 
-    /// Mở (hoặc làm mới) cửa sổ chọn chế độ hiển thị (Super+P), hẹn giờ ẩn. Dưới hai màn hình thì
-    /// không mở (không có gì để chọn).
+    /// Super+P: mở cửa sổ chọn chế độ hiển thị, hẹn giờ ẩn. Cửa sổ đang mở mà bấm Super+P nữa thì
+    /// bảo compositor đổi sang chế độ kế tiếp (như KDE). Dưới hai màn hình thì không mở.
     pub(super) fn show_picker(&mut self) {
         if self.outputs.len() < 2 {
             return;
         }
-        let until = Instant::now() + PICKER_TIMEOUT;
-        match self.picker.as_mut() {
-            Some(view) => {
+        // Đang mở: đổi vòng chế độ (compositor báo lại danh sách màn hình qua `outputs_received`,
+        // ở đó cửa sổ vẽ lại), kéo dài thời gian hiện.
+        if self.picker.is_some() {
+            self.link.send(ipc::Command::CycleMode);
+            let until = Instant::now() + PICKER_TIMEOUT;
+            if let Some(view) = self.picker.as_mut() {
                 view.until = until;
-                self.draw_picker();
             }
-            None => {
-                let qh = self.qh.clone();
-                let catcher_surface = self.compositor.create_surface(&qh);
-                let catcher_viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&catcher_surface, &qh, NoEvents));
-                let catcher = self.layer_shell.create_layer_surface(&qh, catcher_surface, Layer::Top, Some("bar-catcher"), None);
-                catcher.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-                catcher.set_exclusive_zone(-1);
-                catcher.set_keyboard_interactivity(KeyboardInteractivity::None);
-                catcher.commit();
-
-                let surface = self.compositor.create_surface(&qh);
-                let viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&surface, &qh, NoEvents));
-                let layer = self.layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("bar-picker"), None);
-                // Không neo mép nào: giao thức đặt bề mặt vào giữa màn hình.
-                layer.set_anchor(Anchor::empty());
-                let height = picker::layout(self.outputs.len()).height;
-                layer.set_size(picker::WIDTH as u32, height.round() as u32);
-                layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-                layer.commit();
-                self.picker = Some(PickerView { layer, viewport, configured: false, catcher, catcher_viewport, until });
-            }
+            self.request_outputs();
+            return;
         }
-        // Hỏi lại danh sách màn hình để cửa sổ vẽ đúng chế độ vừa đổi (trả lời tới qua
+        let until = Instant::now() + PICKER_TIMEOUT;
+        {
+            let qh = self.qh.clone();
+            let catcher_surface = self.compositor.create_surface(&qh);
+            let catcher_viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&catcher_surface, &qh, NoEvents));
+            let catcher = self.layer_shell.create_layer_surface(&qh, catcher_surface, Layer::Top, Some("bar-catcher"), None);
+            catcher.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            catcher.set_exclusive_zone(-1);
+            catcher.set_keyboard_interactivity(KeyboardInteractivity::None);
+            catcher.commit();
+
+            let surface = self.compositor.create_surface(&qh);
+            let viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&surface, &qh, NoEvents));
+            let layer = self.layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("bar-picker"), None);
+            // Không neo mép nào: giao thức đặt bề mặt vào giữa màn hình.
+            layer.set_anchor(Anchor::empty());
+            let height = picker::layout(self.outputs.len()).height;
+            layer.set_size(picker::WIDTH as u32, height.round() as u32);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            layer.commit();
+            self.picker = Some(PickerView { layer, viewport, configured: false, catcher, catcher_viewport, until });
+        }
+        // Hỏi lại danh sách màn hình để cửa sổ vẽ đúng chế độ đang dùng (trả lời tới qua
         // `outputs_received`, ở đó gọi `draw_picker`).
         self.request_outputs();
         if !self.picker_timer {

@@ -118,6 +118,10 @@ impl Comp {
                                     let configure = data.state.set_display_mode(&mode);
                                     data.state.reply(id, ipc::encode(&ipc::ConfigureReply { configure }));
                                 }
+                                Some(Command::CycleMode) => {
+                                    let configure = data.state.cycle_display_mode();
+                                    data.state.reply(id, ipc::encode(&ipc::ConfigureReply { configure }));
+                                }
                                 Some(cmd) => {
                                     data.state.run_command(cmd);
                                     redraw = true;
@@ -282,7 +286,8 @@ impl Comp {
             | Command::SetPrimary { .. }
             | Command::SetMirror { .. }
             | Command::SetOutputOn { .. }
-            | Command::SetMode { .. } => {}
+            | Command::SetMode { .. }
+            | Command::CycleMode => {}
             Command::Launch { command, terminal, app_ids } => {
                 if terminal {
                     crate::input::actions::spawn_terminal_with(&mut *self.launcher, self.config.terminal.as_deref(), &["-e", "sh", "-c", &command]);

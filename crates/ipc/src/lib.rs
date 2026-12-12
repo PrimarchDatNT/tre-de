@@ -234,6 +234,9 @@ pub enum Command {
     /// Đổi cả chế độ hiển thị một lúc (cửa sổ chọn chế độ Super+P): `extend`, `mirror`,
     /// `only_primary` hay `only_external` (xem `domain::display_modes::Mode`). Trả [`ConfigureReply`].
     SetMode { mode: String },
+    /// Super+P bấm khi cửa sổ chọn chế độ đang mở: compositor đổi sang chế độ kế tiếp trong
+    /// vòng (mở rộng → soi gương → chỉ màn hình chính → chỉ màn hình ngoài). Trả [`ConfigureReply`].
+    CycleMode,
 }
 
 /// Trả lời [`Command::Outputs`].
@@ -723,6 +726,8 @@ mod tests {
         let mode = Command::SetMode { mode: "only_primary".into() };
         assert_eq!(encode(&mode), "{\"cmd\":\"set_mode\",\"mode\":\"only_primary\"}\n");
         assert_eq!(decode::<Command>(&encode(&mode)), Some(mode));
+        assert_eq!(encode(&Command::CycleMode), "{\"cmd\":\"cycle_mode\"}\n");
+        assert_eq!(decode::<Command>("{\"cmd\":\"cycle_mode\"}"), Some(Command::CycleMode));
         // Cửa sổ chọn chế độ (Super+P) cũng đi qua message Toggle.
         let picker = Toggle { toggle: BarSurface::DisplayPicker };
         assert_eq!(encode(&picker), "{\"toggle\":\"display_picker\"}\n");

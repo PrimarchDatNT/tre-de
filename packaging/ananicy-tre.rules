@@ -8,6 +8,8 @@
 # Compositor, và cầu nối cho app X11 (như Xwayland trong bộ luật mặc định).
 { "name": "tre", "type": "LowLatency_RT" }
 { "name": "xwayland-satellite", "type": "LowLatency_RT" }
+# Trình quản lý tiến trình: phải chạy được khi mọi thứ khác đang đơ (nó tự đặt nice -10 nữa).
+{ "name": "tre-taskman", "type": "LowLatency_RT" }
 # Màn khoá: gõ mật khẩu không được trễ.
 { "name": "tre-lock", "type": "LowLatency_RT" }
 # Bộ gõ: mỗi phím đi qua fcitx5 trước khi tới app.

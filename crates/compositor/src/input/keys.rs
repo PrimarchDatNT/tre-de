@@ -13,6 +13,8 @@ use crate::state::outputs::ScaleStep;
 pub enum Action {
     Desk(Desk),
     Terminal,
+    /// Mở trình quản lý tiến trình (Ctrl+Shift+Esc): cửa sổ riêng, sống sót khi máy quá tải.
+    Taskman,
     Close,
     /// Chuyển cửa sổ đang chọn sang desktop kế tiếp (1 → 2 → 3 → 1).
     Move,
@@ -169,6 +171,11 @@ pub fn classify(k: &KeyCombo, locked: bool) -> Option<Action> {
     if k.ctrl && k.alt && !k.shift && latin == Some(keysyms::KEY_t) {
         return Some(Action::Terminal);
     }
+    // Ctrl+Shift+Esc: trình quản lý tiến trình (như Task Manager của Windows) — lối thoát khi
+    // máy đang quá tải, không cần phím chính.
+    if k.ctrl && k.shift && !k.alt && sym == keysyms::KEY_Escape {
+        return Some(Action::Taskman);
+    }
     // Alt+Tab như mọi desktop khác, dù phím chính là Alt hay Super.
     if (k.alt || held)
         && !k.ctrl
@@ -226,6 +233,8 @@ mod tests {
     #[test]
     fn global_keys_work_without_the_mod_key() {
         assert_eq!(classify(&KeyCombo { ctrl: true, alt: true, ..key(keysyms::KEY_t) }, false), Some(Action::Terminal));
+        let taskman = classify(&KeyCombo { ctrl: true, shift: true, ..key(keysyms::KEY_Escape) }, false);
+        assert_eq!(taskman, Some(Action::Taskman), "Ctrl+Shift+Esc mở trình quản lý tiến trình");
         assert_eq!(classify(&KeyCombo { ctrl: true, alt: true, ..key(keysyms::KEY_BackSpace) }, false), Some(Action::Quit));
         assert_eq!(classify(&KeyCombo { alt: true, ..key(keysyms::KEY_Tab) }, false), Some(Action::Switch(1)));
         assert_eq!(classify(&KeyCombo { alt: true, shift: true, ..key(keysyms::KEY_ISO_Left_Tab) }, false), Some(Action::Switch(-1)));

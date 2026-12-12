@@ -1,0 +1,18 @@
+[package]
+name = "taskman"
+description = "Trình quản lý tiến trình của TRE: cửa sổ riêng, không bị swap, không bị OOM giết (xem README của crate)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+textrender.workspace = true
+# Bảng màu, vẽ chữ và hình, nạp font (dùng chung với thanh bar và màn khoá).
+ui-kit = { workspace = true, features = ["wayland"] }
+# Giờ hiện tại, đường dẫn cấu hình.
+platform.workspace = true
+libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Lớp nền Wayland: cửa sổ nổi giữa màn hình, bàn phím, chuột.
+smithay-client-toolkit.workspace = true

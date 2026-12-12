@@ -85,6 +85,14 @@ impl Comp {
         match action {
             Action::Desk(d) => self.desks.desk = d,
             Action::Terminal => spawn_terminal(&mut *self.launcher, self.config.terminal.as_deref()),
+            Action::Taskman => {
+                // Trình quản lý tiến trình: tiến trình riêng của nó, mở bằng Ctrl+Shift+Esc.
+                let mut cmd = std::process::Command::new("tre-taskman");
+                if self.launcher.spawn(&mut cmd).is_err() {
+                    eprintln!("Không mở được trình quản lý tiến trình (tre-taskman).");
+                }
+                return;
+            }
             Action::Screenshot(args) => spawn_spectacle(&mut *self.launcher, args),
             Action::Close => {
                 // Chỉ xin app đóng; cửa sổ bị bỏ khỏi bố cục khi app thật sự huỷ nó.

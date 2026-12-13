@@ -35,6 +35,14 @@ const TAB_GAP: f32 = 2.0;
 /// Tab chỉ có biểu tượng, và nút `‹ N` / `N ›` ở hai đầu dải tab khi phải cuộn.
 const ICON_TAB_W: f32 = 9.0 + TAB_ICON + 9.0;
 const CHIP_W: f32 = 40.0;
+/// Đầu nhóm tab của một màn hình phụ, đứng sau khoảng cách của tab trước: vạch ngăn ở
+/// `GROUP_LINE_X`, biểu tượng màn hình (mờ, không bấm được) ở `GROUP_ICON_X`, rộng `GROUP_W` cả
+/// khoảng trống tới tab đầu của nhóm.
+const ICON_SCREEN: &str = lucide::MONITOR;
+const SCREEN_ICON: f32 = 13.0;
+const GROUP_LINE_X: f32 = 6.0;
+const GROUP_ICON_X: f32 = GROUP_LINE_X + 1.0 + 7.0;
+const GROUP_W: f32 = GROUP_ICON_X + SCREEN_ICON + 9.0;
 
 /// Chỗ bấm trên thanh bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +137,60 @@ pub fn tab_layout(avail: f32, tabs: &[TabSize], focused: Option<usize>, scroll: 
         }
     }
     TabLayout::Scroll { first, count }
+}
+
+/// Các cửa sổ trên dải tab: của desktop đang xem, rồi của từng màn hình phụ (mỗi màn hình một nhóm,
+/// theo thứ tự compositor gửi; nhóm hiện ở mọi desktop).
+pub struct Strip<'a> {
+    pub wins: Vec<&'a WindowInfo>,
+    /// Vị trí trong `wins` của tab đầu mỗi nhóm màn hình phụ.
+    pub groups: Vec<usize>,
+}
+
+/// Gom cửa sổ của dải tab; cửa sổ một màn hình phụ luôn liền nhau, màn hình theo thứ tự gặp đầu tiên.
+pub fn strip(state: &State) -> Strip<'_> {
+    let mut wins: Vec<&WindowInfo> = state.current().collect();
+    let mut screens: Vec<&str> = Vec::new();
+    for s in state.side_windows().filter_map(|w| w.screen.as_deref()) {
+        if !screens.contains(&s) {
+            screens.push(s);
+        }
+    }
+    let mut groups = Vec::new();
+    for s in screens {
+        groups.push(wins.len());
+        wins.extend(state.side_windows().filter(|w| w.screen.as_deref() == Some(s)));
+    }
+    Strip { wins, groups }
+}
+
+/// Một thứ vẽ trên dải tab, từ trái sang.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StripItem {
+    /// Đầu nhóm màn hình phụ ([`GROUP_W`]).
+    Screen,
+    /// Tab thứ `i` trong [`Strip::wins`].
+    Tab(usize),
+}
+
+/// Thứ tự vẽ dải tab `n` tab, các nhóm màn hình phụ bắt đầu ở `groups`: tab đang hiện theo `layout`,
+/// đầu nhóm đứng trước tab đầu của nhóm. Đang cuộn mà tab đầu tiên hiện nằm giữa một nhóm thì đầu
+/// nhóm đó đứng trước nó, để vẫn biết đó là cửa sổ màn hình phụ. `tab_layout` luôn chừa chỗ cho mọi
+/// đầu nhóm nên số đầu nhóm vẽ ra không bao giờ vượt chỗ đã chừa.
+fn strip_items(layout: &TabLayout, n: usize, groups: &[usize]) -> Vec<StripItem> {
+    let range = match *layout {
+        TabLayout::Scroll { first, count } => first..first + count,
+        _ => 0..n,
+    };
+    let in_group = |i: usize| groups.first().is_some_and(|&g| i >= g);
+    let mut items = Vec::new();
+    for i in range.clone() {
+        if groups.contains(&i) || (i == range.start && in_group(i)) {
+            items.push(StripItem::Screen);
+        }
+        items.push(StripItem::Tab(i));
+    }
+    items
 }
 
 /// Một vùng bấm được, theo chiều ngang (bar cao một hàng nên không cần chiều dọc).
@@ -398,10 +460,11 @@ fn startup_spinner(p: &mut Painter, bits: u8, end: f32) -> f32 {
     x0 - 4.0
 }
 
-/// Tab các cửa sổ của desktop đang xem, từ `x` tới `end`; không đủ chỗ thì rút gọn (`tab_layout`),
-/// phải cuộn thì hai đầu có nút `‹ N` / `N ›` (N tab ẩn phía đó).
+/// Tab các cửa sổ của desktop đang xem rồi của từng màn hình phụ (`strip`), từ `x` tới `end`; không
+/// đủ chỗ thì rút gọn (`tab_layout`, cả hai loại tab như một dải), phải cuộn thì hai đầu có nút
+/// `‹ N` / `N ›` (N tab ẩn phía đó).
 fn tabs(p: &mut Painter, regular: &mut Renderer, f: &Frame, mut x: f32, end: f32, regions: &mut Vec<Region>) -> TabLayout {
-    let wins: Vec<&WindowInfo> = f.state.current().collect();
+    let Strip { wins, groups } = strip(f.state);
     let names: Vec<String> = wins.iter().map(|w| crate::model::apps::app_display_name(&w.app_id, f.names)).collect();
     let close_w = p.measure(regular, ICON_CLOSE, 11.0);
     let sizes: Vec<TabSize> = wins
@@ -417,17 +480,22 @@ fn tabs(p: &mut Painter, regular: &mut Renderer, f: &Frame, mut x: f32, end: f32
         })
         .collect();
     let focused = wins.iter().position(|w| f.state.focused == Some(w.id));
-    let layout = tab_layout(end - x, &sizes, focused, f.tab_scroll, f.reveal_focused);
-    let order: Vec<usize> = match layout {
-        TabLayout::Scroll { first, count } => (first..first + count).collect(),
-        _ => (0..wins.len()).collect(),
-    };
+    // Chỗ cho đầu các nhóm màn hình phụ để riêng; không có màn hình phụ thì dải tab như trước.
+    let groups_w = groups.len() as f32 * GROUP_W;
+    let layout = tab_layout(end - x - groups_w, &sizes, focused, f.tab_scroll, f.reveal_focused);
     if let TabLayout::Scroll { first, .. } = layout {
         let w = chip(p, regular, f, x, Hit::TabsBack, first);
         regions.push(Region::span(x, x + w, Hit::TabsBack));
         x += w + TAB_GAP;
     }
-    for i in order {
+    let mut after_tab = false;
+    for item in strip_items(&layout, wins.len(), &groups) {
+        let StripItem::Tab(i) = item else {
+            screen_header(p, regular, x, after_tab);
+            x += GROUP_W;
+            continue;
+        };
+        after_tab = true;
         let tab = (wins[i], names[i].as_str());
         // Tab đang chọn luôn vẽ đủ; các tab khác theo cách thu gọn đã chọn.
         let standard = matches!(layout, TabLayout::Full) || Some(i) == focused;
@@ -449,6 +517,20 @@ fn tabs(p: &mut Painter, regular: &mut Renderer, f: &Frame, mut x: f32, end: f32
         regions.push(Region::span(x, x + w, Hit::TabsForward));
     }
     layout
+}
+
+/// Đầu nhóm tab của một màn hình phụ ở `x`: vạch ngăn (khi có tab đứng trước) và biểu tượng màn hình
+/// mờ. Không có vùng bấm.
+fn screen_header(p: &mut Painter, regular: &mut Renderer, x: f32, line: bool) {
+    if line {
+        // Vạch dày đúng một điểm ảnh thật (như đường kẻ dưới bar), không nhoè ở tỉ lệ lẻ.
+        let (k, h) = (p.scale, 14.0);
+        let y = (HEIGHT as f32 - 1.0 - h) / 2.0;
+        let lx = ((x + GROUP_LINE_X) * k).round() as i32;
+        p.canvas.fill_rect(lx, (y * k).round() as i32, k.round().max(1.0) as u32, (h * k).round() as u32, LINE);
+    }
+    let icon_w = p.measure(regular, ICON_SCREEN, SCREEN_ICON);
+    text(p, regular, ICON_SCREEN, SCREEN_ICON, x + GROUP_ICON_X + (SCREEN_ICON - icon_w) / 2.0, DIM);
 }
 
 /// Cửa sổ của tab có đang chọn không, và chuột có đang ở trên tab hay nút đóng của nó không.
@@ -570,7 +652,8 @@ fn tab_icon(p: &mut Painter, regular: &mut Renderer, f: &Frame, win: &WindowInfo
     }
 }
 
-/// Trạng thái mẫu cho bản xem trước.
+/// Trạng thái mẫu cho bản xem trước: ba desktop, hai cửa sổ trên màn hình phụ HDMI-A-1 và một cửa
+/// sổ đang thu nhỏ trên HDMI-A-2.
 pub fn sample_state() -> State {
     let w = |id, title: &str, app_id: &str, desk| WindowInfo {
         id,
@@ -579,7 +662,9 @@ pub fn sample_state() -> State {
         desk,
         minimized: false,
         pid: Some(1200 + id as u32 * 37),
+        screen: None,
     };
+    let side = |id, title: &str, app_id: &str, screen: &str| WindowInfo { screen: Some(screen.into()), ..w(id, title, app_id, 0) };
     State {
         desk: 2,
         windows: vec![
@@ -591,6 +676,9 @@ pub fn sample_state() -> State {
             w(6, "Wayland – ArchWiki — Mozilla Firefox", "firefox", 3),
             WindowInfo { minimized: true, ..w(7, "Music", "spotify", 3) },
             w(8, "~", "foot", 3),
+            side(9, "Big Buck Bunny.mkv - VLC media player", "vlc", "HDMI-A-1"),
+            side(10, "Saved Messages – Telegram", "telegram", "HDMI-A-1"),
+            WindowInfo { minimized: true, ..side(11, "Downloads", "org.kde.dolphin", "HDMI-A-2") },
         ],
         focused: Some(4),
         ..Default::default()
@@ -658,5 +746,141 @@ mod tests {
         assert!(matches!(tab_layout(300.0, &many, Some(2), 10, true), TabLayout::Scroll { first: 2, .. }));
         assert_eq!(tab_layout(10.0, &many, None, 0, false), TabLayout::Scroll { first: 0, count: 1 }, "luôn hiện ít nhất một tab");
         assert_eq!(tab_layout(0.0, &[], None, 0, false), TabLayout::Full);
+    }
+
+    fn win(id: u64, desk: u8, screen: Option<&str>) -> WindowInfo {
+        WindowInfo { id, title: String::new(), app_id: format!("app{id}"), desk, minimized: false, pid: None, screen: screen.map(Into::into) }
+    }
+
+    #[test]
+    fn side_windows_follow_desk_tabs_grouped_by_screen() {
+        let mut state = State {
+            desk: 2,
+            windows: vec![
+                win(1, 2, None),
+                win(2, 1, None),
+                win(3, 0, Some("HDMI-A-1")),
+                win(4, 0, Some("DP-1")),
+                win(5, 0, Some("HDMI-A-1")),
+                win(6, 2, None),
+            ],
+            ..Default::default()
+        };
+        let ids = |s: &Strip| s.wins.iter().map(|w| w.id).collect::<Vec<_>>();
+        // Tab của desktop trước, rồi từng màn hình theo thứ tự gặp đầu tiên; cửa sổ một màn hình liền nhau.
+        let s = strip(&state);
+        assert_eq!((ids(&s), s.groups.clone()), (vec![1, 6, 3, 5, 4], vec![2, 4]));
+        // Nhóm màn hình phụ hiện ở mọi desktop, kể cả desktop trống.
+        state.desk = 1;
+        let s = strip(&state);
+        assert_eq!((ids(&s), s.groups.clone()), (vec![2, 3, 5, 4], vec![1, 3]));
+        state.desk = 3;
+        assert_eq!(strip(&state).groups, vec![0, 2]);
+        // Không có màn hình phụ: đúng các tab của desktop như trước.
+        state.windows.retain(|w| w.screen.is_none());
+        state.desk = 2;
+        let s = strip(&state);
+        assert_eq!((ids(&s), s.groups), (vec![1, 6], vec![]));
+    }
+
+    #[test]
+    fn screen_icon_stands_before_each_visible_group() {
+        use StripItem::{Screen, Tab};
+        let groups = [2, 4];
+        assert_eq!(strip_items(&TabLayout::Full, 5, &groups), vec![Tab(0), Tab(1), Screen, Tab(2), Tab(3), Screen, Tab(4)]);
+        assert_eq!(strip_items(&TabLayout::IconsOnly, 2, &[0]), vec![Screen, Tab(0), Tab(1)], "desktop trống");
+        // Cuộn: nhóm có tab đầu đang hiện thì có biểu tượng; tab đầu tiên hiện nằm giữa nhóm thì biểu
+        // tượng của nhóm đó đứng đầu.
+        assert_eq!(strip_items(&TabLayout::Scroll { first: 0, count: 2 }, 5, &groups), vec![Tab(0), Tab(1)]);
+        assert_eq!(strip_items(&TabLayout::Scroll { first: 1, count: 2 }, 5, &groups), vec![Tab(1), Screen, Tab(2)]);
+        assert_eq!(strip_items(&TabLayout::Scroll { first: 3, count: 2 }, 5, &groups), vec![Screen, Tab(3), Screen, Tab(4)]);
+        // Không bao giờ vẽ nhiều biểu tượng hơn số nhóm (chỗ `tabs` chừa sẵn).
+        for first in 0..5 {
+            for count in 1..=5 - first {
+                let items = strip_items(&TabLayout::Scroll { first, count }, 5, &groups);
+                assert!(items.iter().filter(|i| **i == Screen).count() <= groups.len());
+                assert_eq!(items.last(), Some(&Tab(first + count - 1)), "biểu tượng luôn đứng trước một tab");
+            }
+        }
+        // Không có màn hình phụ: thứ tự vẽ như trước (mọi tab, hay các tab đang cuộn tới).
+        let order = |items: Vec<StripItem>| items.into_iter().map(|i| if let Tab(i) = i { i } else { usize::MAX }).collect::<Vec<_>>();
+        assert_eq!(order(strip_items(&TabLayout::Shrunk(60.0), 4, &[])), vec![0, 1, 2, 3]);
+        assert_eq!(order(strip_items(&TabLayout::Scroll { first: 3, count: 4 }, 9, &[])), vec![3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn scrolling_strip_reveals_focused_side_tab_and_fits() {
+        // 20 tab của desktop, rồi hai màn hình phụ: tab 20, 21 và tab 22.
+        let sizes = tabs(23);
+        let groups = [20, 22];
+        // Đủ cho tab đủ dài nhất (338) và hai nút: hẹp hơn thì `tab_layout` vẫn hiện một tab dù không vừa.
+        let avail = 600.0;
+        let item_w = |item: &StripItem, focused: Option<usize>| match *item {
+            StripItem::Screen => GROUP_W,
+            StripItem::Tab(i) if Some(i) == focused => full_w(&sizes[i]) + TAB_GAP,
+            StripItem::Tab(_) => ICON_TAB_W + TAB_GAP,
+        };
+        for focused in [Some(0), Some(19), Some(20), Some(21), Some(22), None] {
+            for scroll in [0, 7, 99] {
+                let layout = tab_layout(avail - groups.len() as f32 * GROUP_W, &sizes, focused, scroll, true);
+                let TabLayout::Scroll { first, count } = layout else { panic!("phải cuộn") };
+                let items = strip_items(&layout, sizes.len(), &groups);
+                if let Some(f) = focused {
+                    assert!((first..first + count).contains(&f) && items.contains(&StripItem::Tab(f)), "tab {f} phải hiện");
+                }
+                // Nút trái, khoảng cách, các tab (mỗi tab kèm khoảng cách sau nó) và đầu nhóm, nút phải.
+                let used: f32 = CHIP_W + TAB_GAP + items.iter().map(|i| item_w(i, focused)).sum::<f32>() + CHIP_W;
+                assert!(used <= avail, "{focused:?} cuộn {scroll}: {used} > {avail}");
+            }
+        }
+    }
+
+    /// Vẽ thật (cần font, máy không có thì bỏ qua): tab màn hình phụ có vùng bấm như tab thường,
+    /// đứng sau tab của desktop, và vẫn bấm được khi dải tab phải cuộn.
+    #[test]
+    fn side_tabs_are_drawn_and_clickable() {
+        let Some(mut fonts) = Fonts::load() else { return };
+        let sys = crate::model::system::sample();
+        let tray = crate::model::tray::sample_items();
+        let names = crate::model::apps::name_map(&crate::model::apps::sample_apps());
+        let icons = std::collections::HashMap::new();
+        let draw_state = |fonts: &mut Fonts, state: &State, scale: f32| {
+            let frame = Frame {
+                state,
+                clock: "12:34",
+                hover: None,
+                system: &sys,
+                panel_open: false,
+                tray: &tray,
+                clipboard: Some(false),
+                names: &names,
+                tab_icons: &icons,
+                tab_scroll: 0,
+                reveal_focused: true,
+                startup: None,
+            };
+            let (_, regions, layout) = draw(fonts, &frame, 1280, scale);
+            (regions, layout)
+        };
+        let x_of = |regions: &[Region], hit: Hit| regions.iter().find(|r| r.hit == hit).map(|r| r.x0);
+        for scale in [1.0, 1.25] {
+            let mut state = sample_state();
+            state.focused = Some(9);
+            let (regions, layout) = draw_state(&mut fonts, &state, scale);
+            for id in [9, 10, 11] {
+                assert!(x_of(&regions, Hit::Tab(id)).is_some() && x_of(&regions, Hit::Close(id)).is_some(), "tab {id} ở tỉ lệ {scale}");
+            }
+            assert!(x_of(&regions, Hit::Tab(5)) < x_of(&regions, Hit::Tab(9)), "sau tab của desktop");
+            assert!(regions.iter().all(|r| r.x1 <= 1280.0));
+            // Nhiều cửa sổ: dải tab cuộn, tab màn hình phụ đang chọn vẫn hiện đủ.
+            for i in 0..30 {
+                state.windows.push(WindowInfo { app_id: "firefox".into(), pid: Some(4000 + i as u32), ..win(100 + i, 2, None) });
+            }
+            state.focused = Some(10);
+            let (regions, layout_many) = draw_state(&mut fonts, &state, scale);
+            assert!(matches!(layout_many, TabLayout::Scroll { .. }), "{layout:?} → {layout_many:?}");
+            assert!(x_of(&regions, Hit::Close(10)).is_some(), "tab đang chọn vẽ đủ ở tỉ lệ {scale}");
+            assert!(regions.iter().all(|r| r.x1 <= 1280.0));
+        }
     }
 }

@@ -199,11 +199,15 @@ impl Comp {
                 })
                 .unwrap_or_default();
             let minimized = self.desks.float_of(id).is_some_and(|f| f.is_minimized(id));
-            WindowInfo { id, title, app_id, desk, minimized, pid }
+            WindowInfo { id, title, app_id, desk, minimized, pid, screen: None }
         };
         let mut windows: Vec<WindowInfo> = self.desks.tabs.list().iter().map(|&id| info(id, 1)).collect();
         windows.extend(self.desks.tree.windows().into_iter().map(|id| info(id, 2)));
         windows.extend(self.desks.floating.list().into_iter().map(|id| info(id, 3)));
+        // Cửa sổ của màn hình phụ không thuộc desktop nào: bar hiện thành nhóm riêng.
+        for (id, screen) in self.desks.side_windows() {
+            windows.push(WindowInfo { desk: 0, screen: Some(screen), ..info(id, 0) });
+        }
         // Cửa sổ ở lớp nổi hiện trên mọi desktop: báo thuộc desktop đang xem để bar luôn có tab
         // của nó (bấm để hiện lại khi đã thu nhỏ).
         let desk = self.desks.desk.number();
@@ -247,7 +251,7 @@ impl Comp {
             return;
         }
         match cmd {
-            Command::Desk { desk } => self.desks.desk = Desk::from_number(desk).unwrap_or(self.desks.desk),
+            Command::Desk { desk } => self.desks.set_desk(Desk::from_number(desk).unwrap_or(self.desks.desk)),
             Command::Activate { id } => self.desks.focus(id),
             Command::Close { id } => {
                 if let Some(t) = self.desks.window(id).and_then(|w| w.toplevel()) {

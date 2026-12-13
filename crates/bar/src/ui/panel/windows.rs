@@ -1,6 +1,6 @@
-//! Trang Windows: mọi cửa sổ của desktop đang xem (bấm phải vào nút `‹ N` / `N ›` của dải tab khi
-//! thanh bar hết chỗ):
-//! biểu tượng, tên app, tiêu đề cửa sổ, PID; bấm để chuyển tới, nút × để đóng.
+//! Trang Windows: mọi cửa sổ trên dải tab (bấm phải vào nút `‹ N` / `N ›` của dải tab khi thanh bar
+//! hết chỗ), cùng thứ tự: của desktop đang xem, rồi của từng màn hình phụ (đầu nhóm ghi tên cổng).
+//! Mỗi dòng: biểu tượng, tên app, tiêu đề cửa sổ, PID; bấm để chuyển tới, nút × để đóng.
 
 use std::collections::HashMap;
 
@@ -25,12 +25,19 @@ pub(super) fn windows_page(
     icons: &HashMap<String, Option<Icon>>,
 ) -> f32 {
     let mut y = back_title(p, r, b, &format!("Desktop {} windows", state.desk));
-    let wins: Vec<&ipc::WindowInfo> = state.current().collect();
-    if wins.is_empty() {
+    let crate::ui::bar::Strip { wins, groups } = crate::ui::bar::strip(state);
+    let desk_windows = groups.first().copied().unwrap_or(wins.len());
+    if desk_windows == 0 {
         p.centered(r, "No windows on this desktop", 12.0, WIDTH / 2.0, y + 20.0, MUTED);
-        return y + 44.0 + PAD;
+        y += 44.0;
+        if wins.is_empty() {
+            return y + PAD;
+        }
     }
-    for win in wins.iter().take(MAX_ROWS) {
+    for (i, win) in wins.iter().enumerate().take(MAX_ROWS) {
+        if groups.contains(&i) {
+            y = screen_label(p, r, y, win.screen.as_deref().unwrap_or_default());
+        }
         let (hit, close) = (PanelHit::Window(win.id), PanelHit::WindowClose(win.id));
         let focused = state.focused == Some(win.id);
         let hover = p.hovered(hit) || p.hovered(close);
@@ -95,4 +102,12 @@ pub(super) fn windows_page(
         y += 24.0;
     }
     y + PAD - 4.0
+}
+
+/// Đầu nhóm cửa sổ của một màn hình phụ: biểu tượng màn hình và tên cổng, mờ. Trả về `y` dòng sau.
+fn screen_label(p: &mut PanelPainter, r: &mut Renderer, y: f32, screen: &str) -> f32 {
+    let cy = y + 16.0;
+    p.centered(r, ui_kit::lucide::MONITOR, 12.0, PAD + 8.0, cy, DIM);
+    p.text_mid(r, screen, 11.0, PAD + 22.0, cy, DIM);
+    y + 28.0
 }

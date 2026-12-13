@@ -256,7 +256,8 @@ impl Comp {
         if self.outputs_off.remove(&output.name()) {
             self.power_output(&output, true);
         }
-        self.primary = Some(output.name());
+        self.primary_choice = Some(output.name());
+        self.remember_primary(&output);
         self.outputs_changed();
         let label = if identity(&output).label.is_empty() { output.name() } else { identity(&output).label };
         eprintln!("Màn hình chính: {label} ({})", output.name());
@@ -428,6 +429,83 @@ impl Comp {
         self.set_output_scale(&output, p.old_scale);
         self.outputs_changed();
         eprintln!("Không xác nhận trong {CONFIRM_SECS} giây: màn hình {} quay lại {}, tỉ lệ {}", p.output, hz(&p.old_mode), p.old_scale);
+    }
+
+    /// Nhớ màn hình chính vừa chọn (theo EDID, `outputs.json`): lần sau cắm màn hình đó vào thì nó
+    /// làm màn hình chính. Chọn màn hình laptop thì quên màn hình ngoài đã nhớ (laptop vốn là màn hình
+    /// chính, `displays::pick_primary`).
+    fn remember_primary(&self, output: &Output) {
+        let internal = displays::is_internal(&output.name());
+        let chosen = identity(output).identifier;
+        if chosen.is_none() && !internal {
+            eprintln!("Màn hình {} không báo EDID: chỉ làm màn hình chính trong phiên này.", output.name());
+            return;
+        }
+        let ids: Vec<(String, String)> = self
+            .space
+            .outputs()
+            .filter_map(|o| {
+                let id = identity(o);
+                Some((id.identifier?, id.label))
+            })
+            .collect();
+        let connected: Vec<(&str, &str)> = ids.iter().map(|(i, l)| (i.as_str(), l.as_str())).collect();
+        let mut saved = displays::load_saved();
+        displays::remember_primary(&mut saved, &connected, chosen.as_deref(), internal);
+        if let Err(e) = displays::store_saved(&saved) {
+            eprintln!("Không ghi được màn hình chính vào {}: {e}", displays::saved_path().map_or_else(String::new, |p| p.display().to_string()));
+        }
+    }
+
+    /// Gập / mở nắp laptop (công tắc nắp của libinput). Gập khi đang cắm màn hình ngoài: tắt màn hình
+    /// laptop, màn hình ngoài tạm làm màn hình chính; mở nắp thì bật lại. Không có màn hình ngoài thì
+    /// để hệ thống lo (logind cho máy ngủ).
+    pub fn lid_changed(&mut self, closed: bool) {
+        if self.lid_closed == closed {
+            return;
+        }
+        self.lid_closed = closed;
+        eprintln!("Nắp laptop {}.", if closed { "gập" } else { "mở" });
+        // `outputs_changed` gọi `apply_lid`, rồi xếp lại màn hình và cửa sổ.
+        self.outputs_changed();
+    }
+
+    /// Đưa màn hình laptop về đúng trạng thái theo nắp: nắp gập và có màn hình khác đang bật thì tắt;
+    /// nắp mở, hay không còn màn hình nào khác (vừa rút màn hình ngoài) thì bật lại màn hình đã tắt vì
+    /// gập nắp. Màn hình laptop người dùng đã tự tắt (Super+P) thì để yên.
+    pub(crate) fn apply_lid(&mut self) {
+        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        let others_on = |name: &str, off: &std::collections::HashSet<String>| {
+            outputs.iter().any(|o| o.name() != name && !off.contains(&o.name()))
+        };
+        if let Some(name) = self.lid_off.clone() {
+            let Some(o) = outputs.iter().find(|o| o.name() == name) else {
+                self.lid_off = None;
+                return;
+            };
+            if self.lid_closed && others_on(&name, &self.outputs_off) {
+                return;
+            }
+            self.lid_off = None;
+            if self.outputs_off.remove(&name) {
+                eprintln!("Bật lại màn hình laptop {name}.");
+                self.power_output(o, true);
+            }
+            return;
+        }
+        if !self.lid_closed {
+            return;
+        }
+        let Some(internal) = outputs.iter().find(|o| displays::is_internal(&o.name())) else { return };
+        let name = internal.name();
+        if self.outputs_off.contains(&name) || !others_on(&name, &self.outputs_off) {
+            return;
+        }
+        eprintln!("Nắp đang gập: tắt màn hình laptop {name}, màn hình ngoài làm màn hình chính.");
+        self.outputs_off.insert(name.clone());
+        self.power_output(internal, false);
+        self.orphan_layers_of(internal);
+        self.lid_off = Some(name);
     }
 
     /// Ghi nhớ thiết lập của `output` (theo EDID). Trả về lời báo thêm cho người dùng.

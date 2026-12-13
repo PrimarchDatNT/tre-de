@@ -68,6 +68,26 @@ impl Comp {
             .or_else(|| self.enabled_outputs().into_iter().next())
     }
 
+    /// Màn hình chính: màn hình người dùng chọn trong phiên này (còn cắm), không thì màn hình đã nhớ
+    /// là màn hình chính (`outputs.json`, theo EDID), không thì màn hình laptop, không thì màn hình
+    /// đang bật đầu tiên (`main_output`).
+    fn refresh_primary(&mut self) {
+        use crate::domain::displays::{Identity, load_saved, pick_primary};
+        let connected: Vec<(String, Option<String>)> = self
+            .space
+            .outputs()
+            .map(|o| (o.name(), o.user_data().get::<Identity>().and_then(|i| i.identifier.clone())))
+            .collect();
+        if self.primary_choice.as_ref().is_some_and(|c| !connected.iter().any(|(n, _)| n == c)) {
+            self.primary_choice = None;
+        }
+        let primary = self.primary_choice.clone().or_else(|| pick_primary(&connected, &load_saved()));
+        if primary != self.primary {
+            eprintln!("Màn hình chính: {}.", primary.as_deref().unwrap_or("màn hình đầu tiên"));
+            self.primary = primary;
+        }
+    }
+
     fn output_under_pointer(&self) -> Option<Output> {
         let pos = self.seat.get_pointer()?.current_location();
         self.enabled_outputs()
@@ -174,6 +194,9 @@ impl Comp {
         self.place_orphan_layers();
         // Màn hình đã rút: quên việc nó từng bị tắt (cắm lại thì bật như thường).
         self.outputs_off.retain(|name| self.space.outputs().any(|o| &o.name() == name));
+        self.refresh_primary();
+        // Nắp đang gập: tắt màn hình laptop khi có màn hình ngoài, bật lại khi rút màn hình ngoài.
+        self.apply_lid();
         let mut outputs = self.enabled_outputs();
         let primary = self.primary.clone();
         outputs.sort_by(|a, b| {

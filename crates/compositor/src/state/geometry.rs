@@ -84,6 +84,31 @@ impl Comp {
         if list.is_empty() { vec![float_area(self.usable_rect())] } else { list }
     }
 
+    /// Các màn hình phụ đang bật (mọi màn hình trừ màn hình chính; soi gương thì không có): tên cổng
+    /// và vùng cho cửa sổ tự do của nó, theo thứ tự xếp.
+    pub fn side_screens(&self) -> Vec<(String, Geo)> {
+        self.screens().into_iter().skip(1).map(|(o, g)| (o.name(), float_area(usable_of(&o, g)))).collect()
+    }
+
+    /// Màn hình phụ ứng với vùng `area` (một vùng của `float_areas`, ví dụ màn hình dưới con trỏ lúc
+    /// kéo); `None`: màn hình chính.
+    pub fn side_by_area(&self, area: Geo) -> Option<String> {
+        self.side_screens().into_iter().find(|(_, a)| *a == area).map(|(n, _)| n)
+    }
+
+    /// Màn hình phụ chứa điểm `pos` (con trỏ); `None`: điểm đó ở màn hình chính.
+    pub fn side_at(&self, pos: Point<f64, Logical>) -> Option<String> {
+        self.side_by_area(self.float_area_at(pos))
+    }
+
+    /// Báo cho mô hình desktop vùng của màn hình chính và các màn hình phụ (cửa sổ của màn hình phụ
+    /// không còn thì dồn về Desktop 3, xem `Desks::set_screens`).
+    pub fn sync_screens(&mut self) {
+        let main = float_area(self.usable_rect());
+        let sides = self.side_screens();
+        self.desks.set_screens(main, sides);
+    }
+
     /// Vùng cho cửa sổ tự do ở điểm `pos` (đang kéo, vừa thả, mở lần đầu dưới con trỏ): vùng của màn
     /// hình chứa điểm đó, không có thì màn hình gần nhất.
     pub fn float_area_at(&self, pos: Point<f64, Logical>) -> Geo {

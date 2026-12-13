@@ -249,6 +249,32 @@ impl Entry {
     }
 }
 
+/// Một cửa sổ lấy ra khỏi bộ xếp kèm mọi trạng thái của nó (chỗ, cỡ đang xin, ô đang xếp, chỗ cũ
+/// trước khi xếp, thu nhỏ), để đặt sang bộ xếp khác ([`Floating::put`]): chuyển cửa sổ tự do giữa
+/// màn hình chính và màn hình phụ mà không mất trạng thái phóng to, xếp nửa.
+#[derive(Clone, Debug)]
+pub struct Taken(Entry);
+
+impl Taken {
+    pub fn id(&self) -> WinId {
+        self.0.id
+    }
+
+    /// Chỗ và cỡ đang có (`None`: app chưa vẽ lần nào).
+    pub fn geo(&self) -> Option<Geo> {
+        self.0.geo
+    }
+
+    /// Dời cả chỗ đang có lẫn chỗ cũ trước khi xếp ô đi (dx, dy): sang màn hình khác mà vẫn giữ vị
+    /// trí tương đối, thôi xếp ô thì về đúng màn hình mới. Vùng mới tự kéo cửa sổ vào trong.
+    pub fn translate(&mut self, dx: i32, dy: i32) {
+        for g in [&mut self.0.geo, &mut self.0.restore].into_iter().flatten() {
+            g.x += dx;
+            g.y += dy;
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Floating {
     /// Theo thứ tự thêm vào: thứ tự tab trên thanh bar.
@@ -279,6 +305,11 @@ impl Floating {
     /// Mọi cửa sổ theo thứ tự thêm vào (thứ tự tab).
     pub fn list(&self) -> Vec<WinId> {
         self.entries.iter().map(|e| e.id).collect()
+    }
+
+    /// Mọi cửa sổ theo thứ tự chồng, dưới cùng trước.
+    pub fn stacked(&self) -> Vec<WinId> {
+        self.stack.clone()
     }
 
     fn entry(&self, id: WinId) -> Option<&Entry> {
@@ -327,6 +358,57 @@ impl Floating {
         e.request = Some((geo.w, geo.h));
         e.settle = SETTLE_COMMITS;
         self.entries.push(e);
+        self.stack.push(id);
+    }
+
+    /// Cửa sổ chuyển sang và đặt ở `geo` (thả một ô của Desktop 2 sang màn hình phụ): xin app cỡ
+    /// của `geo`, giữ trong vùng `area`.
+    pub fn add_at(&mut self, id: WinId, geo: Geo, area: Geo) {
+        if self.contains(id) {
+            return;
+        }
+        let g = clamp(Geo::new(geo.x, geo.y, geo.w.min(area.w).max(1), geo.h.min(area.h).max(1)), area);
+        let mut e = Entry::new(id);
+        e.geo = Some(g);
+        e.request = Some((g.w, g.h));
+        e.settle = SETTLE_COMMITS;
+        self.entries.push(e);
+        self.stack.push(id);
+        self.remembered.remove(&id);
+    }
+
+    /// Dời mọi cửa sổ đi (dx, dy): màn hình chứa chúng đổi chỗ (đổi màn hình chính, đổi độ phân giải
+    /// của màn hình bên trái), cửa sổ vẫn ở đúng chỗ trên màn hình đó.
+    pub fn translate_all(&mut self, dx: i32, dy: i32) {
+        for e in &mut self.entries {
+            for g in [&mut e.geo, &mut e.restore].into_iter().flatten() {
+                g.x += dx;
+                g.y += dy;
+            }
+        }
+        for g in self.remembered.values_mut() {
+            g.x += dx;
+            g.y += dy;
+        }
+    }
+
+    /// Lấy cửa sổ ra để đặt sang bộ xếp khác ([`Taken`]); không nhớ chỗ như [`Floating::remove`].
+    pub fn take(&mut self, id: WinId) -> Option<Taken> {
+        let pos = self.entries.iter().position(|e| e.id == id)?;
+        let e = self.entries.remove(pos);
+        self.stack.retain(|&s| s != id);
+        self.remembered.remove(&id);
+        Some(Taken(e))
+    }
+
+    /// Đặt cửa sổ lấy từ bộ xếp khác vào, trên cùng (thành cửa sổ đang chọn nếu chưa thu nhỏ).
+    pub fn put(&mut self, t: Taken) {
+        let id = t.id();
+        if self.contains(id) {
+            return;
+        }
+        self.remembered.remove(&id);
+        self.entries.push(t.0);
         self.stack.push(id);
     }
 
@@ -810,6 +892,48 @@ mod tests {
         f.cycle(-1); // 2 → 1 → 3
         assert_eq!(f.focused(), Some(3));
         assert_eq!(f.list(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn taken_window_keeps_its_state_in_another_floating_set() {
+        let area = AREA;
+        let other = Geo::new(AREA.right(), 0, 1920, 1080);
+        let mut main = Floating::new();
+        let mut side = Floating::new();
+        open(&mut main, 1, 400, 300);
+        main.set_maximized(1, true, area);
+        let mut t = main.take(1).expect("cửa sổ có trong bộ xếp");
+        assert!(!main.contains(1) && main.focused().is_none());
+        // Sang màn hình bên phải: dời cả chỗ trước khi phóng to, thôi phóng to thì ở màn hình mới.
+        t.translate(other.x - area.x, other.y - area.y);
+        side.put(t);
+        assert!(side.is_maximized(1) && side.focused() == Some(1));
+        let shown = side.visible_in(&[area, other]);
+        assert_eq!(shown[0].geo, Snap::Maximized.rect(other));
+        side.set_maximized(1, false, other);
+        let g = side.geo(1).unwrap();
+        assert!(other.contains(g.center().0, g.center().1), "về chỗ cũ, nhưng trên màn hình mới: {g:?}");
+        // Bỏ ra rồi đặt lại: không nhớ chỗ cũ ở bộ xếp đã rời.
+        main.add_moved(2, area);
+        assert!(main.geo(1).is_none());
+    }
+
+    #[test]
+    fn add_at_places_a_dropped_tile_where_it_was_dropped() {
+        let area = Geo::new(1000, 0, 1920, 1080);
+        let mut f = Floating::new();
+        f.add_at(7, Geo::new(1500, 900, 800, 600), area);
+        let g = f.geo(7).unwrap();
+        assert_eq!((g.w, g.h), (800, 600));
+        assert!(g.bottom() <= area.bottom() && g.right() <= area.right(), "kéo vào trong vùng: {g:?}");
+        assert_eq!(f.focused(), Some(7));
+        // App vẽ đúng cỡ đã xin thì thôi xin.
+        f.committed(7, 800, 600, area);
+        assert_eq!(f.visible(area)[0].geo, g);
+        // Cỡ lớn hơn vùng: thu lại cho vừa.
+        f.add_at(8, Geo::new(0, 0, 4000, 3000), area);
+        let g = f.geo(8).unwrap();
+        assert!(g.w <= area.w && g.h <= area.h);
     }
 
     #[test]

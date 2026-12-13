@@ -66,12 +66,22 @@ pub struct WindowInfo {
     /// Tiến trình của app (theo kết nối Wayland; app X11 thì là của xwayland-satellite).
     #[serde(default)]
     pub pid: Option<u32>,
+    /// Cửa sổ nằm trên màn hình phụ (tên cổng, ví dụ "HDMI-A-1"): không thuộc desktop nào, khi đó
+    /// `desk` là 0. `None`: cửa sổ của một desktop trên màn hình chính.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<String>,
 }
 
 impl State {
-    /// Cửa sổ của desktop đang xem.
+    /// Cửa sổ của desktop đang xem (trên màn hình chính).
     pub fn current(&self) -> impl Iterator<Item = &WindowInfo> {
-        self.windows.iter().filter(move |w| w.desk == self.desk)
+        self.windows.iter().filter(move |w| w.desk == self.desk && w.screen.is_none())
+    }
+
+    /// Cửa sổ trên các màn hình phụ, theo thứ tự compositor gửi (từng màn hình một, theo tên màn
+    /// hình). Không phụ thuộc desktop đang xem.
+    pub fn side_windows(&self) -> impl Iterator<Item = &WindowInfo> {
+        self.windows.iter().filter(|w| w.screen.is_some())
     }
 
     pub fn count(&self, desk: u8) -> usize {
@@ -595,9 +605,10 @@ mod tests {
         let s = State {
             desk: 2,
             windows: vec![
-                WindowInfo { id: 1, title: "Nguyễn – foot".into(), app_id: "foot".into(), desk: 2, minimized: false, pid: Some(42) },
-                WindowInfo { id: 2, title: "Ghi chú".into(), app_id: "notes".into(), desk: 1, minimized: false, pid: None },
-                WindowInfo { id: 3, title: "Tệp".into(), app_id: "nautilus".into(), desk: 3, minimized: true, pid: None },
+                WindowInfo { id: 1, title: "Nguyễn – foot".into(), app_id: "foot".into(), desk: 2, minimized: false, pid: Some(42), screen: None },
+                WindowInfo { id: 2, title: "Ghi chú".into(), app_id: "notes".into(), desk: 1, minimized: false, pid: None, screen: None },
+                WindowInfo { id: 3, title: "Tệp".into(), app_id: "nautilus".into(), desk: 3, minimized: true, pid: None, screen: None },
+                WindowInfo { id: 4, title: "Phim".into(), app_id: "mpv".into(), desk: 0, minimized: false, pid: None, screen: Some("HDMI-A-1".into()) },
             ],
             focused: Some(1),
             ..Default::default()
@@ -606,12 +617,28 @@ mod tests {
         assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
         assert_eq!(decode::<State>(&line), Some(s.clone()));
         assert_eq!(s.current().map(|w| w.id).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(s.side_windows().map(|w| w.id).collect::<Vec<_>>(), vec![4]);
         assert_eq!(s.count(1), 1);
         assert_eq!(s.count(3), 1);
-        // Tin từ compositor cũ (chưa có trường minimized) vẫn đọc được.
+        // Tin từ compositor cũ (chưa có trường minimized, screen) vẫn đọc được.
         let old: WindowInfo = decode(r#"{"id":4,"title":"t","app_id":"a","desk":2}"#).expect("đọc được");
         assert!(!old.minimized);
         assert_eq!(old.pid, None);
+        assert_eq!(old.screen, None);
+    }
+
+    #[test]
+    fn side_screen_windows() {
+        // Cửa sổ của desktop không ghi `screen`: dòng gửi bar cũ giữ nguyên như trước.
+        let main = WindowInfo { id: 1, title: "t".into(), app_id: "a".into(), desk: 2, minimized: false, pid: None, screen: None };
+        assert!(!encode(&main).contains("screen"));
+        let side = WindowInfo { desk: 0, screen: Some("HDMI-A-1".into()), ..main.clone() };
+        assert!(encode(&side).contains("\"screen\":\"HDMI-A-1\""));
+        assert_eq!(decode::<WindowInfo>(&encode(&side)), Some(side.clone()));
+        // Cửa sổ màn hình phụ không thuộc desktop đang xem, kể cả khi compositor ghi nhầm `desk`.
+        let s = State { desk: 2, windows: vec![main, WindowInfo { id: 2, desk: 2, ..side }], ..Default::default() };
+        assert_eq!(s.current().map(|w| w.id).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(s.side_windows().map(|w| w.id).collect::<Vec<_>>(), vec![2]);
     }
 
     #[test]

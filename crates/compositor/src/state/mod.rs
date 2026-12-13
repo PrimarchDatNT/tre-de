@@ -117,9 +117,16 @@ pub struct Comp {
     pub config: Config,
     /// Tỉ lệ tự đoán cho từng màn hình (theo tên), dùng khi cấu hình không đặt tỉ lệ.
     pub auto_scale: HashMap<String, f64>,
-    /// Màn hình chính (thanh bar, menu ứng dụng…): tên cổng; `None` là màn hình đầu tiên. Xem
-    /// `state::outputs::main_output`.
+    /// Màn hình chính (thanh bar, menu ứng dụng, ba desktop): tên cổng; `None` là màn hình đầu tiên.
+    /// Tính lại mỗi lần cắm / rút (`Comp::refresh_primary`). Xem `state::outputs::main_output`.
     pub primary: Option<String>,
+    /// Màn hình người dùng chọn làm màn hình chính trong phiên này (tên cổng), kể cả màn hình không
+    /// báo EDID (không nhớ được qua `outputs.json`). Rút màn hình đó thì quên.
+    pub primary_choice: Option<String>,
+    /// Nắp laptop đang gập.
+    pub lid_closed: bool,
+    /// Màn hình laptop đang tắt vì gập nắp khi cắm màn hình ngoài (tên cổng): mở nắp thì bật lại.
+    pub lid_off: Option<String>,
     /// Soi gương: mọi màn hình hiện cùng một hình (thay vì xếp cạnh nhau). Xem `outputs_changed`.
     pub mirror: bool,
     /// Màn hình người dùng tắt (chế độ "chỉ màn hình kia"). Còn cắm nhưng không vẽ gì lên.
@@ -164,6 +171,9 @@ pub struct Comp {
     pub moving: Option<WinId>,
     /// Đang kéo một cửa sổ ở Desktop 2: chỗ nó sẽ vào khi thả chuột.
     pub tile_drop: Option<(WinId, layout::DropTarget)>,
+    /// Đang kéo một ô của Desktop 2 trên màn hình phụ: thả ra thì nó thành cửa sổ tự do của màn hình
+    /// đó (tên cổng), ở chỗ này.
+    pub tile_to_side: Option<(WinId, String, layout::Geo)>,
     /// Đã hẹn xếp lại cửa sổ ở vòng sự kiện tới (xem `arrange_soon`).
     arrange_queued: bool,
     /// Thanh tiêu đề và viền của cửa sổ tự do (Desktop 3).
@@ -292,6 +302,9 @@ impl Comp {
             config,
             auto_scale: HashMap::new(),
             primary: None,
+            primary_choice: None,
+            lid_closed: crate::domain::displays::read_lid_closed(),
+            lid_off: None,
             mirror: false,
             outputs_off: HashSet::new(),
             mirror_scales: HashMap::new(),
@@ -315,6 +328,7 @@ impl Comp {
             preview_area: None,
             moving: None,
             tile_drop: None,
+            tile_to_side: None,
             arrange_queued: false,
             decor: DecorUi::default(),
             deco_cache: DecoCache::default(),

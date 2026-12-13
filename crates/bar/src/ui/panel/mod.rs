@@ -8,8 +8,8 @@
 //! - Trang Clipboard: lịch sử clipboard (`clipboard.rs`).
 //! - Trang Display: tỉ lệ, tần số quét, độ phân giải của từng màn hình (`display.rs`).
 //! - Trang Accent color: màu nhấn của theme, chọn trong bảng hay tự gõ mã (`accent.rs`).
-//! - Trang Windows: mọi cửa sổ của desktop đang xem, mở bằng bấm phải vào nút ở hai đầu dải tab
-//!   (`windows.rs`).
+//! - Trang Windows: mọi cửa sổ trên dải tab (của desktop đang xem, rồi của từng màn hình phụ), mở
+//!   bằng bấm phải vào nút ở hai đầu dải tab (`windows.rs`).
 //! - Menu của một tab (bấm phải vào tab, bung ngay dưới tab, hẹp hơn bảng): tên, tiêu đề cửa sổ,
 //!   chuyển sang desktop khác, thu nhỏ, đóng (`tab_menu.rs`).
 //!

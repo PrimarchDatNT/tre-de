@@ -1,6 +1,6 @@
 //! Menu của một tab cửa sổ (bấm phải vào tab, kể cả tab chỉ còn biểu tượng), như menu của thanh tác
 //! vụ KDE: tên app, PID và tiêu đề cửa sổ (đọc được cả khi tab đã thu gọn), chuyển sang desktop
-//! khác, thu nhỏ (cửa sổ tự do ở Desktop 3), đóng, đóng mọi cửa sổ của app.
+//! khác, thu nhỏ (cửa sổ tự do ở Desktop 3 hay trên màn hình phụ), đóng, đóng mọi cửa sổ của app.
 
 use textrender::Renderer;
 use ui_kit::palette::{DIM, FG, MUTED, RAISE, RED, ROW_HOVER};
@@ -57,11 +57,12 @@ pub(super) fn tab_menu(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer,
     separator(p, y);
     y += 6.0;
 
-    // Chuyển sang desktop khác; thu nhỏ (chỉ cửa sổ tự do ở Desktop 3).
+    // Chuyển sang desktop khác (cửa sổ màn hình phụ có `desk` 0: cả ba desktop của màn hình chính);
+    // thu nhỏ (chỉ cửa sổ tự do: Desktop 3 và màn hình phụ).
     for desk in (1..=3u8).filter(|d| *d != win.desk) {
         y = row(p, r, y, desk_icon(desk), &format!("Move to Desktop {desk}"), TabAction::MoveTo(desk), FG);
     }
-    if win.desk == 3 && !win.minimized {
+    if minimizable(win) {
         y = row(p, r, y, lucide::MINUS, "Minimize", TabAction::Minimize, FG);
     }
     y += 2.0;
@@ -73,6 +74,11 @@ pub(super) fn tab_menu(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer,
         y = row(p, r, y, lucide::X, &format!("Close all {same} {name} windows"), TabAction::CloseApp, RED);
     }
     y + PAD_M
+}
+
+/// Cửa sổ tự do (Desktop 3 hay màn hình phụ) đang hiện thì thu nhỏ được.
+fn minimizable(win: &ipc::WindowInfo) -> bool {
+    (win.desk == 3 || win.screen.is_some()) && !win.minimized
 }
 
 fn separator(p: &mut PanelPainter, y: f32) {
@@ -96,4 +102,26 @@ fn row(p: &mut PanelPainter, r: &mut Renderer, y: f32, icon: &str, label: &str, 
     p.text_mid(r, &label, 13.0, PAD_M + 32.0, cy, color);
     p.region(x, y, w, ROW_H, hit);
     y + ROW_H
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floating_and_side_windows_can_minimize() {
+        let w = |desk, screen: Option<&str>, minimized| ipc::WindowInfo {
+            id: 1,
+            title: String::new(),
+            app_id: "a".into(),
+            desk,
+            minimized,
+            pid: None,
+            screen: screen.map(Into::into),
+        };
+        assert!(minimizable(&w(3, None, false)));
+        assert!(minimizable(&w(0, Some("HDMI-A-1"), false)));
+        assert!(!minimizable(&w(0, Some("HDMI-A-1"), true)), "đã thu nhỏ");
+        assert!(!minimizable(&w(1, None, false)) && !minimizable(&w(2, None, false)));
+    }
 }

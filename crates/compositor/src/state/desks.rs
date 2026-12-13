@@ -11,8 +11,15 @@
 //!
 //! `Desks<W>` giữ cửa sổ kiểu `W` (cửa sổ thật của Smithay khi chạy); test dùng một kiểu đơn giản
 //! nên chạy được mà không cần app Wayland nào.
+//!
+//! Nhiều màn hình: ba desktop nằm trên màn hình chính. Mỗi màn hình phụ là một vùng cửa sổ tự do
+//! riêng (`sides`, luật Desktop 3), luôn hiện, không theo desktop đang xem của màn hình chính. Kéo
+//! cửa sổ sang màn hình khác thì nó đổi chỗ ở lúc thả (`drop_to_side`, `drop_to_main`);
+//! `Super+Shift+4` chuyển bằng phím (`move_to_side`, `move_to`). Màn hình phụ rút ra, tắt đi hay
+//! thành màn hình chính thì cửa sổ của nó dồn về Desktop 3, màn hình đó lại là màn hình phụ thì về
+//! chỗ cũ (`set_screens`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use layout::{Direction, DropTarget, Floating, Geo, Policy, Rect, Switcher, Tabs, TileTree, WinId};
 use smithay::desktop::Window;
@@ -87,6 +94,17 @@ pub struct Desks<W = Window> {
     /// Vị trí đã giao cho từng cửa sổ đang hiện, để đặt lại khi app đổi viền của nó.
     targets: HashMap<WinId, Rectangle32>,
     next: WinId,
+    /// Cửa sổ trên từng màn hình phụ (theo tên cổng), luật Desktop 3.
+    sides: BTreeMap<String, Floating>,
+    /// Vùng cho cửa sổ tự do của màn hình chính và của các màn hình phụ đang bật
+    /// ([`Desks::set_screens`]).
+    main_area: Geo,
+    side_areas: Vec<(String, Geo)>,
+    /// Bàn phím đang ở cửa sổ của màn hình phụ này, không ở desktop của màn hình chính.
+    side_focus: Option<String>,
+    /// Cửa sổ đã dồn về Desktop 3 vì màn hình phụ của nó không còn: tên màn hình đó và góc trên trái
+    /// lúc đó (tính từ góc màn hình đó), để đưa về đúng chỗ khi màn hình đó lại là màn hình phụ.
+    exiled: HashMap<WinId, (String, Option<(i32, i32)>)>,
 }
 
 impl<W> Desks<W> {
@@ -107,7 +125,174 @@ impl<W> Desks<W> {
             windows: HashMap::new(),
             targets: HashMap::new(),
             next: 1,
+            sides: BTreeMap::new(),
+            main_area: Geo::new(0, 0, 1280, 800),
+            side_areas: Vec::new(),
+            side_focus: None,
+            exiled: HashMap::new(),
         }
+    }
+
+    /// Vùng cho cửa sổ tự do của màn hình chính `main` và của từng màn hình phụ đang bật `sides`
+    /// (tên cổng, theo thứ tự xếp). Gọi trước mỗi lần xếp cửa sổ. Màn hình phụ không còn (rút, tắt,
+    /// soi gương, thành màn hình chính): cửa sổ của nó dồn về Desktop 3, giữ vị trí tương đối. Màn
+    /// hình phụ có lại: cửa sổ đã dồn đi mà vẫn còn ở Desktop 3 về lại chỗ cũ.
+    pub fn set_screens(&mut self, main: Geo, sides: Vec<(String, Geo)>) {
+        let old: HashMap<String, Geo> = self.side_areas.drain(..).collect();
+        self.main_area = main;
+        self.side_areas = sides;
+        let gone: Vec<String> = self.sides.keys().filter(|n| self.side_area(n).is_none()).cloned().collect();
+        for name in gone {
+            let Some(mut set) = self.sides.remove(&name) else { continue };
+            let from = old.get(&name).copied().unwrap_or(main);
+            for id in set.stacked() {
+                let Some(mut t) = set.take(id) else { continue };
+                let pos = t.geo().map(|g| (g.x - from.x, g.y - from.y));
+                t.translate(main.x - from.x, main.y - from.y);
+                self.floating.put(t);
+                self.exiled.insert(id, (name.clone(), pos));
+            }
+            if self.side_focus.as_deref() == Some(name.as_str()) {
+                self.side_focus = None;
+            }
+        }
+        for (name, area) in self.side_areas.clone() {
+            // Màn hình phụ đổi chỗ (đổi màn hình chính, đổi độ phân giải màn hình bên trái): cửa sổ
+            // của nó dời theo.
+            if let (Some(from), Some(set)) = (old.get(&name), self.sides.get_mut(&name)) {
+                if (from.x, from.y) != (area.x, area.y) {
+                    set.translate_all(area.x - from.x, area.y - from.y);
+                }
+            }
+            let back: Vec<WinId> = self.exiled.iter().filter(|(_, (s, _))| *s == name).map(|(id, _)| *id).collect();
+            for id in back {
+                let Some((_, pos)) = self.exiled.remove(&id) else { continue };
+                let Some(mut t) = self.floating.take(id) else { continue };
+                if let (Some(g), Some((x, y))) = (t.geo(), pos) {
+                    t.translate(area.x + x - g.x, area.y + y - g.y);
+                }
+                self.sides.entry(name.clone()).or_default().put(t);
+            }
+        }
+    }
+
+    fn side_area(&self, name: &str) -> Option<Geo> {
+        self.side_areas.iter().find(|(n, _)| n == name).map(|(_, a)| *a)
+    }
+
+    /// Màn hình phụ đang chứa cửa sổ (`None`: cửa sổ của màn hình chính, hay lớp nổi).
+    pub fn side_of(&self, id: WinId) -> Option<&str> {
+        self.sides.iter().find(|(_, f)| f.contains(id)).map(|(n, _)| n.as_str())
+    }
+
+    /// Cửa sổ trên các màn hình phụ đang bật, theo thứ tự màn hình rồi thứ tự tab: (cửa sổ, màn hình).
+    pub fn side_windows(&self) -> Vec<(WinId, String)> {
+        self.side_areas
+            .iter()
+            .filter_map(|(n, _)| self.sides.get(n).map(|f| (n, f)))
+            .flat_map(|(n, f)| f.list().into_iter().map(move |id| (id, n.clone())))
+            .collect()
+    }
+
+    /// Xem desktop `d` của màn hình chính; bàn phím về cửa sổ đang chọn của desktop đó.
+    pub fn set_desk(&mut self, d: Desk) {
+        self.desk = d;
+        self.side_focus = None;
+    }
+
+    /// Xếp cửa sổ mới lên màn hình phụ `name` (con trỏ đang ở đó) và chọn nó.
+    pub fn place_side(&mut self, id: WinId, name: &str) {
+        if self.is_placed(id) || !self.windows.contains_key(&id) {
+            return;
+        }
+        let Some(area) = self.side_area(name) else { return };
+        let maximized = self.maximize_on_place.remove(&id);
+        let set = self.sides.entry(name.to_string()).or_default();
+        if maximized {
+            set.add_new_maximized(id, area);
+        } else {
+            set.add_new(id);
+        }
+        self.side_focus = Some(name.to_string());
+        self.popup_focus = false;
+    }
+
+    /// `Super+Shift+4`: chuyển cửa sổ sang màn hình phụ `name`. Cửa sổ tự do giữ trạng thái (phóng
+    /// to, xếp nửa) và vị trí tương đối; tab, ô thành cửa sổ tự do cỡ vừa phải ở chỗ trống (hay chỗ
+    /// cũ nếu từng ở màn hình đó). Trả về `false` nếu không chuyển (đã ở đó, không có màn hình đó,
+    /// hay là cửa sổ ở lớp nổi).
+    pub fn move_to_side(&mut self, id: WinId, name: &str) -> bool {
+        let Some(to) = self.side_area(name) else { return false };
+        if self.side_of(id) == Some(name) || self.popups.contains(id) || !self.windows.contains_key(&id) {
+            return false;
+        }
+        let taken = match self.side_of(id).map(str::to_string) {
+            Some(from) => {
+                let area = self.side_area(&from).unwrap_or(self.main_area);
+                self.sides.get_mut(&from).and_then(|f| f.take(id)).map(|t| (t, area))
+            }
+            None => self.floating.take(id).map(|t| (t, self.main_area)),
+        };
+        match taken {
+            Some((mut t, from)) => {
+                t.translate(to.x - from.x, to.y - from.y);
+                self.sides.entry(name.to_string()).or_default().put(t);
+            }
+            None => {
+                if self.take(id).is_none() {
+                    return false;
+                }
+                self.sides.entry(name.to_string()).or_default().add_moved(id, to);
+            }
+        }
+        self.exiled.remove(&id);
+        self.side_focus = Some(name.to_string());
+        self.popup_focus = false;
+        true
+    }
+
+    /// Thả cửa sổ đang kéo lên màn hình phụ `name`: cửa sổ tự do giữ nguyên chỗ đang hiện (đã nằm
+    /// trên màn hình đó), ô của Desktop 2 thành cửa sổ tự do ở `geo`. Trả về `false` nếu không đổi.
+    pub fn drop_to_side(&mut self, id: WinId, name: &str, geo: Geo) -> bool {
+        let Some(area) = self.side_area(name) else { return false };
+        if self.side_of(id) == Some(name) || self.popups.contains(id) || !self.windows.contains_key(&id) {
+            return false;
+        }
+        let taken = match self.side_of(id).map(str::to_string) {
+            Some(from) => self.sides.get_mut(&from).and_then(|f| f.take(id)),
+            None => self.floating.take(id),
+        };
+        match taken {
+            Some(t) => self.sides.entry(name.to_string()).or_default().put(t),
+            None => {
+                if self.take(id).is_none() {
+                    return false;
+                }
+                self.sides.entry(name.to_string()).or_default().add_at(id, geo, area);
+            }
+        }
+        self.exiled.remove(&id);
+        self.side_focus = Some(name.to_string());
+        self.popup_focus = false;
+        true
+    }
+
+    /// Thả cửa sổ của màn hình phụ lên màn hình chính: vào desktop đang xem (Desktop 3: giữ nguyên
+    /// chỗ đang hiện; Desktop 1, 2: thành tab, ô) và được chọn.
+    pub fn drop_to_main(&mut self, id: WinId, usable: Rectangle32) -> bool {
+        let Some(name) = self.side_of(id).map(str::to_string) else { return false };
+        if self.desk == Desk::Three {
+            let Some(t) = self.sides.get_mut(&name).and_then(|f| f.take(id)) else { return false };
+            self.floating.put(t);
+        } else {
+            if let Some(f) = self.sides.get_mut(&name) {
+                f.remove(id);
+            }
+            self.insert(id, self.desk, usable, false);
+        }
+        self.exiled.remove(&id);
+        self.focus(id);
+        true
     }
 
     pub fn window(&self, id: WinId) -> Option<&W> {
@@ -140,6 +325,7 @@ impl<W> Desks<W> {
             self.insert(id, self.desk, usable, true);
         }
         self.popup_focus = false;
+        self.side_focus = None;
     }
 
     /// App xin (hay thôi xin) phóng to cửa sổ chưa được xếp: nhớ lại cho lần xếp đầu ([`Desks::place`]).
@@ -159,11 +345,12 @@ impl<W> Desks<W> {
         }
         self.floating.add_new_maximized(id, float_area(usable));
         self.popup_focus = false;
+        self.side_focus = None;
     }
 
-    /// Cửa sổ đã được xếp (vào một desktop hoặc lớp nổi).
+    /// Cửa sổ đã được xếp (vào một desktop, một màn hình phụ hoặc lớp nổi).
     pub fn is_placed(&self, id: WinId) -> bool {
-        self.desk_of(id).is_some() || self.popups.contains(id)
+        self.desk_of(id).is_some() || self.popups.contains(id) || self.side_of(id).is_some()
     }
 
     /// App xin (`on`) hoặc thôi toàn màn hình. Trả về `true` nếu có đổi.
@@ -209,7 +396,8 @@ impl<W> Desks<W> {
         }
     }
 
-    /// Bỏ cửa sổ khỏi desktop đang chứa nó; trả về desktop đó.
+    /// Bỏ cửa sổ khỏi desktop (hay màn hình phụ) đang chứa nó; trả về desktop đó (`None` cả khi nó
+    /// ở màn hình phụ: màn hình đó nhớ chỗ của nó).
     fn take(&mut self, id: WinId) -> Option<Desk> {
         if self.tabs.remove(id) {
             Some(Desk::One)
@@ -220,6 +408,9 @@ impl<W> Desks<W> {
         } else if self.floating.remove(id) {
             Some(Desk::Three)
         } else {
+            for f in self.sides.values_mut() {
+                f.remove(id);
+            }
             None
         }
     }
@@ -231,6 +422,10 @@ impl<W> Desks<W> {
         let parent = parent.filter(|&p| p != id);
         self.take(id);
         self.floating.forget(id);
+        for f in self.sides.values_mut() {
+            f.forget(id);
+        }
+        self.exiled.remove(&id);
         self.popups.remove(id);
         self.popups.forget(id);
         self.pinned_down.remove(&id);
@@ -285,14 +480,15 @@ impl<W> Desks<W> {
         self.popups.contains(id)
     }
 
-    /// Bộ xếp cửa sổ tự do chứa cửa sổ: lớp nổi, hoặc Desktop 3 (kể cả khi đang xem desktop khác).
+    /// Bộ xếp cửa sổ tự do chứa cửa sổ: lớp nổi, Desktop 3 (kể cả khi đang xem desktop khác), hay
+    /// một màn hình phụ.
     pub fn float_of(&self, id: WinId) -> Option<&Floating> {
         if self.popups.contains(id) {
             Some(&self.popups)
         } else if self.floating.contains(id) {
             Some(&self.floating)
         } else {
-            None
+            self.sides.values().find(|f| f.contains(id))
         }
     }
 
@@ -302,7 +498,7 @@ impl<W> Desks<W> {
         } else if self.floating.contains(id) {
             Some(&mut self.floating)
         } else {
-            None
+            self.sides.values_mut().find(|f| f.contains(id))
         }
     }
 
@@ -319,14 +515,39 @@ impl<W> Desks<W> {
         }
     }
 
-    /// Cửa sổ tự do đang hiện: ở lớp nổi, hoặc ở Desktop 3 khi đang xem Desktop 3.
+    /// Cửa sổ tự do đang hiện: ở lớp nổi, ở một màn hình phụ, hoặc ở Desktop 3 khi đang xem
+    /// Desktop 3.
     pub fn is_floating(&self, id: WinId) -> bool {
-        self.popups.contains(id) || (self.desk == Desk::Three && self.floating.contains(id))
+        self.popups.contains(id) || (self.desk == Desk::Three && self.floating.contains(id)) || self.side_of(id).is_some()
     }
 
-    /// Cửa sổ đang chọn: cửa sổ nổi trên cùng nếu bàn phím đang ở lớp nổi, không thì cửa sổ đang
-    /// chọn của desktop đang xem.
+    /// Cửa sổ toàn màn hình đang hiện trên màn hình phụ `name` (ưu tiên cửa sổ đang chọn).
+    fn side_fullscreen(&self, name: &str) -> Option<WinId> {
+        let f = self.sides.get(name)?;
+        let fs = |id: &WinId| self.fullscreen.contains(id) && !f.is_minimized(*id);
+        f.focused().filter(fs).or_else(|| f.list().into_iter().find(fs))
+    }
+
+    /// Cửa sổ đang chọn khi bàn phím đang ở màn hình phụ (lớp nổi vẫn ưu tiên nếu đang giữ bàn
+    /// phím). `None`: bàn phím ở desktop của màn hình chính, hay màn hình phụ đó không còn cửa sổ
+    /// nào đang hiện.
+    fn side_focused(&self) -> Option<WinId> {
+        let name = self.side_focus.as_deref()?;
+        let f = self.sides.get(name)?;
+        if self.popup_focus {
+            if let Some(id) = self.popups.focused() {
+                return Some(id);
+            }
+        }
+        self.side_fullscreen(name).or_else(|| f.focused())
+    }
+
+    /// Cửa sổ đang chọn: ở màn hình phụ nếu bàn phím đang ở đó; không thì cửa sổ nổi trên cùng nếu
+    /// bàn phím đang ở lớp nổi; không thì cửa sổ đang chọn của desktop đang xem.
     pub fn focused(&self) -> Option<WinId> {
+        if let Some(id) = self.side_focused() {
+            return Some(id);
+        }
         // Cửa sổ toàn màn hình đang hiện giữ bàn phím (các cửa sổ khác đang bị che).
         if let Some(id) = self.shown_fullscreen() {
             return Some(id);
@@ -347,7 +568,8 @@ impl<W> Desks<W> {
         }
     }
 
-    /// Chọn cửa sổ. Ở Desktop 3 và lớp nổi: đưa lên trên cùng, hiện lại nếu đang thu nhỏ.
+    /// Chọn cửa sổ. Ở Desktop 3, màn hình phụ và lớp nổi: đưa lên trên cùng, hiện lại nếu đang thu
+    /// nhỏ.
     pub fn focus(&mut self, id: WinId) {
         if self.popups.contains(id) {
             self.popups.raise(id);
@@ -355,6 +577,14 @@ impl<W> Desks<W> {
             return;
         }
         self.popup_focus = false;
+        if let Some(name) = self.side_of(id).map(str::to_string) {
+            if let Some(f) = self.sides.get_mut(&name) {
+                f.raise(id);
+            }
+            self.side_focus = Some(name);
+            return;
+        }
+        self.side_focus = None;
         match self.desk_of(id) {
             Some(Desk::One) => {
                 self.tabs.activate(id);
@@ -369,9 +599,28 @@ impl<W> Desks<W> {
         }
     }
 
-    /// Chuyển cửa sổ sang desktop `to` (cửa sổ ở lớp nổi thì thôi nổi, vào hẳn desktop đó). Trả
-    /// về `false` nếu nó đã ở đó.
+    /// Chuyển cửa sổ sang desktop `to` của màn hình chính (cửa sổ ở lớp nổi thì thôi nổi, vào hẳn
+    /// desktop đó; cửa sổ của màn hình phụ sang Desktop 3 thì giữ trạng thái và vị trí tương đối).
+    /// Trả về `false` nếu nó đã ở đó.
     pub fn move_to(&mut self, id: WinId, to: Desk, usable: Rectangle32) -> bool {
+        if let Some(name) = self.side_of(id).map(str::to_string) {
+            let from = self.side_area(&name).unwrap_or(self.main_area);
+            if to == Desk::Three {
+                let Some(mut t) = self.sides.get_mut(&name).and_then(|f| f.take(id)) else { return false };
+                t.translate(self.main_area.x - from.x, self.main_area.y - from.y);
+                self.floating.put(t);
+            } else {
+                if let Some(f) = self.sides.get_mut(&name) {
+                    f.remove(id);
+                }
+                self.insert(id, to, usable, false);
+            }
+            self.exiled.remove(&id);
+            if self.side_focus.as_deref() == Some(name.as_str()) {
+                self.side_focus = None;
+            }
+            return true;
+        }
         if self.popups.remove(id) {
             self.popups.forget(id);
             self.pinned_down.insert(id);
@@ -393,6 +642,11 @@ impl<W> Desks<W> {
     pub fn arrow(&mut self, dir: Direction, usable: Rectangle32) {
         // Đi giữa các cửa sổ của desktop: bàn phím rời lớp nổi.
         self.popup_focus = false;
+        // Bàn phím ở màn hình phụ: chọn cửa sổ trước/sau trên màn hình đó.
+        if let Some(f) = self.side_focus.clone().and_then(|n| self.sides.get_mut(&n)).filter(|f| f.focused().is_some()) {
+            f.cycle(if matches!(dir, Direction::Left | Direction::Up) { -1 } else { 1 });
+            return;
+        }
         match (self.desk, dir) {
             (Desk::One, Direction::Left) => self.tabs.cycle(-1),
             (Desk::One, Direction::Right) => self.tabs.cycle(1),
@@ -424,7 +678,7 @@ impl<W> Desks<W> {
 
     /// `Super+Shift+mũi tên` ở Desktop 2: đổi chỗ cửa sổ đang chọn với ô bên cạnh.
     pub fn swap_dir(&mut self, dir: Direction, usable: Rectangle32) -> bool {
-        if self.desk != Desk::Two {
+        if self.desk != Desk::Two || self.side_focused().is_some() {
             return false;
         }
         self.popup_focus = false;
@@ -434,7 +688,7 @@ impl<W> Desks<W> {
     /// `Super+Ctrl+mũi tên` ở Desktop 2: dời khe của ô đang chọn theo mũi tên, mỗi lần
     /// [`RESIZE_STEP`] vùng Desktop 2.
     pub fn resize_dir(&mut self, dir: Direction, usable: Rectangle32) -> bool {
-        if self.desk != Desk::Two || self.zoom {
+        if self.desk != Desk::Two || self.zoom || self.side_focused().is_some() {
             return false;
         }
         let area = tile_area(usable, self.tree.params.gap as i32);
@@ -471,6 +725,8 @@ impl<W> Desks<W> {
             Desk::Two => self.tree.windows(),
             Desk::Three => self.floating.list(),
         };
+        // Cửa sổ trên các màn hình phụ cũng luôn đang hiện.
+        wins.extend(self.side_windows().into_iter().map(|(id, _)| id));
         wins.extend(self.popups.list());
         if let Some(id) = self.switcher.step(&wins, self.focused(), step) {
             self.focus(id);
@@ -526,15 +782,27 @@ impl<W> Desks<W> {
                 self.floating.visible_in(&floats).into_iter().map(|p| (p.id, from_geo(p.geo))).collect()
             }
         };
+        // Màn hình phụ: luôn hiện, không theo desktop đang xem. Vẫn cho mọi vùng, để cửa sổ đang kéo
+        // sang màn hình khác hiện đúng chỗ con trỏ (thả ra thì nó đổi chỗ, xem `drop_to_side`).
+        let names: Vec<String> = self.side_areas.iter().map(|(n, _)| n.clone()).collect();
+        for name in &names {
+            if let Some(f) = self.sides.get_mut(name) {
+                list.extend(f.visible_in(&floats).into_iter().map(|p| (p.id, from_geo(p.geo))));
+            }
+        }
         list.extend(self.popups.visible_in(&floats).into_iter().map(|p| (p.id, from_geo(p.geo))));
-        if let Some(id) = self.shown_fullscreen() {
-            let full = self.fullscreen_screen(id, usable, screens);
+        // Cửa sổ toàn màn hình (của desktop đang xem hay lớp nổi, và của từng màn hình phụ) phủ màn
+        // hình của nó; cửa sổ khác trên màn hình đó ẩn.
+        let mut full: Vec<WinId> = self.shown_fullscreen().into_iter().collect();
+        full.extend(names.iter().filter_map(|n| self.side_fullscreen(n)));
+        for id in full {
+            let screen = self.fullscreen_screen(id, usable, screens);
             let covered = |r: &Rectangle32| {
                 let c = (r.loc.x + r.size.w / 2, r.loc.y + r.size.h / 2);
-                full.contains(c)
+                screen.contains(c)
             };
             list.retain(|(w, r)| *w != id && !covered(r));
-            list.push((id, full));
+            list.push((id, screen));
         }
         self.targets = list.iter().copied().collect();
         list
@@ -877,5 +1145,196 @@ mod tests {
         assert!(!d.swap_dir(Direction::Left, usable));
         assert!(!d.resize_dir(Direction::Left, usable));
         assert_eq!(d.drop_target(a, center, usable), None);
+    }
+
+    /// Màn hình chính 1000×700 bên trái (bar 34 px), màn hình phụ 1920×1080 bên phải.
+    const SIDE: (i32, i32, i32, i32) = (1000, 0, 1920, 1080);
+
+    fn geo((x, y, w, h): (i32, i32, i32, i32)) -> Geo {
+        Geo::new(x, y, w, h)
+    }
+
+    fn with_side(d: &mut Desks<&'static str>) {
+        d.set_screens(float_area(rect(USABLE.0, USABLE.1, USABLE.2, USABLE.3)), vec![("HDMI-A-1".into(), geo(SIDE))]);
+    }
+
+    fn visible2(d: &mut Desks<&'static str>) -> Vec<(WinId, Rectangle32)> {
+        let (x, y, w, h) = USABLE;
+        let usable = rect(x, y, w, h);
+        let screens = [rect(FULL.0, FULL.1, FULL.2, FULL.3), rect(SIDE.0, SIDE.1, SIDE.2, SIDE.3)];
+        let floats = [float_area(usable), geo(SIDE)];
+        d.visible(usable, &screens, &floats)
+    }
+
+    fn on_side(list: &[(WinId, Rectangle32)], id: WinId) -> bool {
+        list.iter().any(|(w, r)| *w == id && r.loc.x >= SIDE.0)
+    }
+
+    fn usable() -> Rectangle32 {
+        rect(USABLE.0, USABLE.1, USABLE.2, USABLE.3)
+    }
+
+    /// App vẽ lần đầu ở cỡ nó chọn (cửa sổ tự do nhận chỗ ở lần commit đầu).
+    fn commit(d: &mut Desks<&'static str>, id: WinId, w: i32, h: i32, area: Geo) {
+        d.float_of_mut(id).expect("cửa sổ tự do").committed(id, w, h, area);
+    }
+
+    #[test]
+    fn side_screen_windows_follow_desktop_three_rules_on_every_desk() {
+        let mut d = Desks::new();
+        with_side(&mut d);
+        let main = open(&mut d, "main");
+        let side = d.add("side");
+        d.place_side(side, "HDMI-A-1");
+        commit(&mut d, side, 800, 600, geo(SIDE));
+        assert_eq!(d.side_of(side), Some("HDMI-A-1"));
+        assert_eq!(d.desk_of(side), None, "không thuộc desktop nào");
+        assert!(d.is_floating(side) && d.is_placed(side));
+        assert_eq!(d.focused(), Some(side), "mở ở màn hình có con trỏ thì được chọn");
+        // Luôn hiện, xem desktop nào cũng vậy.
+        for desk in [Desk::One, Desk::Two, Desk::Three] {
+            d.set_desk(desk);
+            assert!(on_side(&visible2(&mut d), side), "{desk:?}");
+        }
+        // Đổi desktop: bàn phím về desktop đó. Bấm lại cửa sổ màn hình phụ: bàn phím sang đó.
+        d.set_desk(Desk::Two);
+        assert_eq!(d.focused(), Some(main));
+        d.focus(side);
+        assert_eq!(d.focused(), Some(side));
+        // Mũi tên trái phải đi giữa các cửa sổ của màn hình phụ, không đụng Desktop 2.
+        let side2 = d.add("side2");
+        d.place_side(side2, "HDMI-A-1");
+        commit(&mut d, side2, 600, 400, geo(SIDE));
+        d.arrow(Direction::Left, usable());
+        assert_eq!(d.focused(), Some(side));
+        assert!(!d.swap_dir(Direction::Left, usable()));
+        // Thu nhỏ hết cửa sổ màn hình phụ: bàn phím về desktop đang xem.
+        d.minimize(side);
+        d.minimize(side2);
+        assert_eq!(d.focused(), Some(main));
+        assert!(!on_side(&visible2(&mut d), side));
+        // Alt+Tab đi qua cả cửa sổ màn hình phụ.
+        d.focus(side);
+        assert_eq!(d.side_windows(), vec![(side, "HDMI-A-1".into()), (side2, "HDMI-A-1".into())]);
+    }
+
+    #[test]
+    fn super_shift_4_moves_between_desks_and_the_side_screen() {
+        let mut d = Desks::new();
+        with_side(&mut d);
+        let tile = open(&mut d, "tile");
+        let other = open(&mut d, "other");
+        // Ô của Desktop 2 sang màn hình phụ: thành cửa sổ tự do, Desktop 2 còn một ô.
+        assert!(d.move_to_side(tile, "HDMI-A-1"));
+        assert_eq!(d.side_of(tile), Some("HDMI-A-1"));
+        assert_eq!(d.tree.windows(), vec![other]);
+        assert_eq!(d.focused(), Some(tile));
+        assert!(!d.move_to_side(tile, "HDMI-A-1"), "đã ở đó");
+        assert!(!d.move_to_side(other, "DP-9"), "không có màn hình đó");
+        // Về lại: vào desktop đang xem (Desktop 2), thành ô.
+        assert!(d.move_to(tile, Desk::Two, usable()));
+        assert_eq!(d.side_of(tile), None);
+        assert_eq!(d.desk_of(tile), Some(Desk::Two));
+        // Cửa sổ Desktop 3 đang phóng to sang màn hình phụ: vẫn phóng to, kín màn hình phụ.
+        d.set_desk(Desk::Three);
+        let free = open(&mut d, "free");
+        commit(&mut d, free, 400, 300, float_area(usable()));
+        d.floating.set_maximized(free, true, float_area(usable()));
+        assert!(d.move_to_side(free, "HDMI-A-1"));
+        let shown = visible2(&mut d);
+        assert!(shown.contains(&(free, from_geo(layout::Snap::Maximized.rect(geo(SIDE))))), "{shown:?}");
+        // Về Desktop 3: vẫn phóng to, kín màn hình chính.
+        assert!(d.move_to(free, Desk::Three, usable()));
+        assert!(d.floating.is_maximized(free));
+        let shown = visible2(&mut d);
+        assert!(shown.contains(&(free, from_geo(layout::Snap::Maximized.rect(float_area(usable()))))), "{shown:?}");
+    }
+
+    #[test]
+    fn dragging_across_screens_changes_where_a_window_lives() {
+        let mut d = Desks::new();
+        with_side(&mut d);
+        let a = open(&mut d, "a");
+        let b = open(&mut d, "b");
+        // Kéo ô của Desktop 2 sang màn hình phụ và thả: cửa sổ tự do ở chỗ thả, cỡ của ô.
+        assert!(d.drop_to_side(a, "HDMI-A-1", Geo::new(1200, 100, 500, 400)));
+        assert_eq!(d.float_of(a).and_then(|f| f.geo(a)), Some(Geo::new(1200, 100, 500, 400)));
+        assert_eq!(d.tree.windows(), vec![b]);
+        // Kéo về màn hình chính đang xem Desktop 1: thành tab, được chọn.
+        d.set_desk(Desk::One);
+        assert!(d.drop_to_main(a, usable()));
+        assert_eq!(d.desk_of(a), Some(Desk::One));
+        assert_eq!(d.focused(), Some(a));
+        assert!(!d.drop_to_main(a, usable()), "đã ở màn hình chính");
+        // Desktop 3 sang màn hình phụ và về: giữ chỗ đang hiện (cửa sổ đã nằm ở đó lúc thả).
+        d.set_desk(Desk::Three);
+        let f = open(&mut d, "f");
+        commit(&mut d, f, 400, 300, float_area(usable()));
+        d.floating.move_to(f, 1300, 200, geo(SIDE));
+        let at = d.floating.geo(f);
+        assert!(d.drop_to_side(f, "HDMI-A-1", Geo::new(0, 0, 1, 1)));
+        assert_eq!(d.float_of(f).and_then(|x| x.geo(f)), at);
+        d.float_of_mut(f).unwrap().move_to(f, 100, 100, float_area(usable()));
+        assert!(d.drop_to_main(f, usable()));
+        assert_eq!(d.desk_of(f), Some(Desk::Three));
+        assert_eq!(d.floating.geo(f).map(|g| (g.x, g.y)), Some((100, 100)));
+    }
+
+    #[test]
+    fn unplugged_side_windows_wait_on_desktop_three_and_go_back() {
+        let mut d = Desks::new();
+        with_side(&mut d);
+        let side = d.add("side");
+        d.place_side(side, "HDMI-A-1");
+        commit(&mut d, side, 800, 600, geo(SIDE));
+        let at = d.float_of(side).and_then(|f| f.geo(side)).unwrap();
+        // Rút màn hình phụ: cửa sổ dồn về Desktop 3, nằm trong màn hình chính.
+        let main = float_area(usable());
+        d.set_screens(main, vec![]);
+        assert_eq!(d.desk_of(side), Some(Desk::Three));
+        assert!(d.side_windows().is_empty());
+        d.set_desk(Desk::Three);
+        let shown = visible2(&mut d);
+        let r = shown.iter().find(|(w, _)| *w == side).map(|(_, r)| *r).expect("đang hiện");
+        assert!(r.loc.x + r.size.w <= FULL.2, "trong màn hình chính: {r:?}");
+        // Cắm lại trong phiên: về đúng chỗ cũ trên màn hình phụ.
+        with_side(&mut d);
+        assert_eq!(d.side_of(side), Some("HDMI-A-1"));
+        assert_eq!(d.float_of(side).and_then(|f| f.geo(side)), Some(at));
+        // Cắm lại ở chỗ khác (màn hình chính đổi cỡ, màn hình phụ dời sang phải): đúng chỗ trên màn
+        // hình phụ, và cửa sổ đang ở đó dời theo.
+        let moved = Geo::new(SIDE.0 + 366, SIDE.1, SIDE.2, SIDE.3);
+        d.set_screens(main, vec![]);
+        d.set_screens(main, vec![("HDMI-A-1".into(), moved)]);
+        assert_eq!(d.float_of(side).and_then(|f| f.geo(side)), Some(Geo::new(at.x + 366, at.y, at.w, at.h)));
+        d.set_screens(main, vec![("HDMI-A-1".into(), geo(SIDE))]);
+        assert_eq!(d.float_of(side).and_then(|f| f.geo(side)), Some(at));
+        // Đã tự kéo nó sang desktop khác trong lúc rút: cắm lại thì để yên.
+        d.set_screens(main, vec![]);
+        d.move_to(side, Desk::Two, usable());
+        with_side(&mut d);
+        assert_eq!(d.desk_of(side), Some(Desk::Two));
+        // Đóng cửa sổ: không còn ở đâu.
+        d.remove_with_parent(side, None);
+        assert!(!d.is_placed(side));
+    }
+
+    #[test]
+    fn fullscreen_on_the_side_screen_covers_only_that_screen() {
+        let mut d = Desks::new();
+        with_side(&mut d);
+        let main = open(&mut d, "main");
+        let side = d.add("video");
+        d.place_side(side, "HDMI-A-1");
+        commit(&mut d, side, 800, 600, geo(SIDE));
+        let other = d.add("other");
+        d.place_side(other, "HDMI-A-1");
+        commit(&mut d, other, 400, 300, geo(SIDE));
+        d.set_fullscreen(side, true);
+        let shown = visible2(&mut d);
+        assert!(shown.contains(&(side, rect(SIDE.0, SIDE.1, SIDE.2, SIDE.3))), "{shown:?}");
+        assert!(!shown.iter().any(|(w, _)| *w == other), "cửa sổ khác của màn hình phụ bị che");
+        assert!(shown.iter().any(|(w, _)| *w == main), "màn hình chính vẫn hiện");
+        assert!(!d.fullscreen_covers(rect(FULL.0, FULL.1, FULL.2, FULL.3)), "thanh bar không ẩn");
     }
 }

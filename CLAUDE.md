@@ -34,7 +34,7 @@ vào `Slot::rect` (không chạm hàng trên dưới), thêm vào `redraw_compon
 - Số đo ở 0.44.1 trên HP: vẽ cả bảng ~35 ms, vẽ riêng thanh âm lượng 1,6 ms (gồm chép ảnh gửi
   compositor), bo góc cả bảng 1,5 ms (trước là 16,8 ms vì tính khoảng cách cho từng điểm ảnh).
 
-## Nhiều màn hình (0.49.1)
+## Nhiều màn hình (0.49.1, 0.50.0)
 
 - **Báo vẽ (frame callback) chỉ từ màn hình chính của bề mặt.** `Comp::send_frames(output)` chạy sau
   mỗi lần vẽ của *từng* màn hình. Cửa sổ chỉ nhận báo vẽ từ màn hình chính của nó
@@ -45,6 +45,20 @@ vào `Slot::rect` (không chạm hàng trên dưới), thêm vào `redraw_compon
   khi tắt màn laptop). Tắt một màn hình thì phải `forget_primary_output`, không thì cửa sổ đang "thuộc"
   màn hình 75 Hz đã tắt chỉ còn 1 khung/giây (Smithay chỉ đổi sang màn hình tần số thấp hơn khi diện
   tích hiện ở đó gấp đôi). Backend lồng (winit) phải tự `update_primary_outputs` sau mỗi lần vẽ.
+- **Màn hình chính và màn hình phụ (0.50.0).** Màn hình chính giữ ba desktop và thanh bar; mỗi màn hình
+  khác đang bật là một **màn hình phụ**: vùng cửa sổ tự do riêng theo luật Desktop 3 (`Desks::sides`,
+  mỗi màn hình một `Floating`), luôn hiện, không theo desktop đang xem. Cửa sổ mới mở trên màn hình có
+  con trỏ (`Comp::place_new`); hộp thoại theo cửa sổ cha; lớp nổi (taskman) theo con trỏ. Thả cửa sổ
+  sang màn hình khác thì nó đổi chỗ lúc thả (`end_grab`: `drop_to_side` / `drop_to_main`, ô của
+  Desktop 2 kéo sang màn hình phụ qua `tile_to_side`); Super+Shift+4 chuyển bằng phím. Màn hình phụ
+  rút, tắt, soi gương hay thành màn hình chính: cửa sổ dồn về Desktop 3 (`exiled`), có lại thì về chỗ
+  cũ (`Desks::set_screens`, gọi ở mỗi `arrange`). Cửa sổ màn hình phụ gửi bar với `desk: 0` và
+  `screen: Some(tên cổng)`; bar vẽ thành nhóm riêng sau tab của desktop (`bar::ui::bar::strip`).
+- **Màn hình chính được nhớ.** `Comp::refresh_primary` (mỗi `outputs_changed`): màn hình chọn trong phiên
+  (`primary_choice`), không thì màn hình có `"primary": true` trong `~/.config/tre/outputs.json` (theo
+  EDID, `domain::displays::pick_primary`), không thì màn hình laptop (eDP/LVDS/DSI). Bấm ngôi sao ở trang
+  Display ghi vào file đó; chọn laptop thì xoá cờ. Gập nắp khi cắm màn hình ngoài: tắt màn hình laptop
+  (`apply_lid`, `lid_off`), màn hình ngoài tạm làm chính; mở nắp hay rút màn hình ngoài thì bật lại.
 - **Desktop 1, 2 nằm trên màn hình chính, không trải qua nhiều màn hình.** `usable_rect` là màn hình
   chính trừ thanh bar. Đừng gộp mọi màn hình thành một hình chữ nhật: hai màn khác cỡ (1366×768 cạnh
   1920×1080) thì cửa sổ vắt qua ranh giới và phần dưới lọt xuống khe không có màn hình nào. Cửa sổ tự do

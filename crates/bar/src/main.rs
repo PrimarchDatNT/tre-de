@@ -6,9 +6,10 @@
 //!
 //! ```sh
 //! bar                              # chạy thật (compositor thường tự mở bar)
-//! bar --preview bar.png [--width 1280] [--scale 2] [--desk 3] [--windows 20] [--loading MS]   # xuất ảnh xem trước, chạy cả trên macOS
-//!                                  # (--loading: spinner lúc vừa vào phiên, khung lúc MS mili giây)
-//! bar --preview-panel bang.png [--page main|wifi|bt|tray|night|clipboard|clipboard-qr|clipboard-edit|display|display-keep|accent|accent-edit|accent-typed|windows|tab-menu] [--scale 2]   # xem trước trung tâm điều khiển
+//! bar --preview bar.png [--width 1280] [--scale 2] [--desk 3] [--windows 20] [--loading MS] [--focus ID]   # xuất ảnh xem trước, chạy cả trên macOS
+//!                                  # (--loading: spinner lúc vừa vào phiên, khung lúc MS mili giây;
+//!                                  # --focus: chọn cửa sổ mẫu ID, ví dụ 9 là cửa sổ trên màn hình phụ)
+//! bar --preview-panel bang.png [--page main|wifi|bt|tray|night|clipboard|clipboard-qr|clipboard-edit|display|display-keep|accent|accent-edit|accent-typed|windows|tab-menu|tab-menu-side] [--scale 2]   # xem trước trung tâm điều khiển
 //! bar --preview… [--accent 3daee9]   # xem trước với màu nhấn khác
 //! bar --preview-osd muc.png [--scale 2]   # xem trước bảng mức âm lượng / độ sáng
 //! bar --preview-launcher menu.png [--scale 2]   # xem trước menu ứng dụng
@@ -27,7 +28,8 @@ mod ui;
 #[cfg(target_os = "linux")]
 mod app;
 
-fn preview(path: &str, width: u32, scale: f32, desk: u8, extra_windows: usize, loading: Option<u64>) {
+/// Bản xem trước thanh bar: `focus` là cửa sổ đang chọn, mặc định cửa sổ cuối của desktop đang xem.
+fn preview(path: &str, width: u32, scale: f32, desk: u8, extra_windows: usize, loading: Option<u64>, focus: Option<u64>) {
     let Some(mut fonts) = ui::bar::Fonts::load() else {
         eprintln!("Không tìm thấy font để vẽ.");
         std::process::exit(1);
@@ -38,9 +40,9 @@ fn preview(path: &str, width: u32, scale: f32, desk: u8, extra_windows: usize, l
     let apps = ["firefox", "org.kde.konsole", "org.kde.dolphin", "slack", "code", "org.kde.kate"];
     for i in 0..extra_windows {
         let app_id = apps[i % apps.len()].to_string();
-        state.windows.push(ipc::WindowInfo { id: 100 + i as u64, title: format!("Cửa sổ {i}"), app_id, desk, minimized: false, pid: Some(4000 + i as u32) });
+        state.windows.push(ipc::WindowInfo { id: 100 + i as u64, title: format!("Cửa sổ {i}"), app_id, desk, minimized: false, pid: Some(4000 + i as u32), screen: None });
     }
-    state.focused = state.current().last().map(|w| w.id);
+    state.focused = focus.or_else(|| state.current().last().map(|w| w.id));
     let sys = model::system::sample();
     let tray = model::tray::sample_items();
     // Biểu tượng app trên tab: tìm như thanh bar thật (file .desktop của máy, hình app cài, Papirus).
@@ -89,6 +91,12 @@ fn preview_panel(path: &str, scale: f32, page: &str) {
             ui.page = ui::panel::Page::TabMenu;
             ui.tab_menu = Some(6);
             ui.hover = Some(ui::panel::PanelHit::TabMenu(ui::panel::TabAction::Close));
+        }
+        // Menu của tab một cửa sổ trên màn hình phụ (`sample_state`: cửa sổ 9 trên HDMI-A-1).
+        "tab-menu-side" => {
+            ui.page = ui::panel::Page::TabMenu;
+            ui.tab_menu = Some(9);
+            ui.hover = Some(ui::panel::PanelHit::TabMenu(ui::panel::TabAction::Minimize));
         }
         "windows" => {
             ui.page = ui::panel::Page::Windows;
@@ -260,7 +268,7 @@ fn main() {
     let mut launcher_path = None;
     let mut page = String::from("main");
     let (mut width, mut scale, mut desk, mut extra_windows) = (1280u32, 1.0f32, 2u8, 0usize);
-    let mut loading = None;
+    let (mut loading, mut focus) = (None, None);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--preview" => preview_path = args.next(),
@@ -273,6 +281,7 @@ fn main() {
             "--desk" => desk = args.next().and_then(|v| v.parse().ok()).expect("--desk cần 1, 2 hoặc 3"),
             "--windows" => extra_windows = args.next().and_then(|v| v.parse().ok()).expect("--windows cần một số"),
             "--loading" => loading = Some(args.next().and_then(|v| v.parse().ok()).expect("--loading cần số mili giây")),
+            "--focus" => focus = Some(args.next().and_then(|v| v.parse().ok()).expect("--focus cần mã cửa sổ")),
             // Ảnh xem trước với màu nhấn khác (mặc định: màu mặc định, không đọc cấu hình).
             "--accent" => ui_kit::palette::set_accent(
                 args.next().as_deref().and_then(ui_kit::palette::parse_hex).expect("--accent cần mã màu, ví dụ 3daee9"),
@@ -294,7 +303,7 @@ fn main() {
         }
     }
     if let Some(path) = preview_path {
-        preview(&path, width, scale, desk, extra_windows, loading);
+        preview(&path, width, scale, desk, extra_windows, loading, focus);
         return;
     }
     if let Some(path) = panel_path {

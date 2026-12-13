@@ -23,6 +23,9 @@ pub struct Saved {
     pub name: String,
     pub mode: Option<SavedMode>,
     pub scale: Option<f64>,
+    /// Người dùng chọn màn hình này làm màn hình chính: cắm vào là nó làm màn hình chính
+    /// ([`pick_primary`]).
+    pub primary: bool,
 }
 
 /// Đọc nội dung `outputs.json`. File hỏng thì coi như rỗng, mục hỏng thì bỏ.
@@ -38,7 +41,8 @@ pub fn parse(json: &str) -> Vec<Saved> {
                 _ => None,
             };
             let scale = o["scale"].as_f64().filter(|s| *s > 0.0);
-            Some(Saved { identifier, name: o["name"].as_str().unwrap_or_default().to_string(), mode, scale })
+            let primary = o["primary"].as_bool().unwrap_or(false);
+            Some(Saved { identifier, name: o["name"].as_str().unwrap_or_default().to_string(), mode, scale, primary })
         })
         .collect()
 }
@@ -55,6 +59,9 @@ pub fn to_json(saved: &[Saved]) -> String {
             if let Some(scale) = s.scale {
                 o["scale"] = json!(scale);
             }
+            if s.primary {
+                o["primary"] = json!(true);
+            }
             o
         })
         .collect();
@@ -64,12 +71,62 @@ pub fn to_json(saved: &[Saved]) -> String {
 }
 
 /// Ghi thiết lập mới cho màn hình `identifier`: `mode`, `scale` là `None` thì bỏ (về tự chọn).
-/// Không còn gì để nhớ thì xoá mục đó.
+/// Giữ nguyên việc nó có là màn hình chính không. Không còn gì để nhớ thì xoá mục đó.
 pub fn remember(saved: &mut Vec<Saved>, identifier: &str, name: &str, mode: Option<SavedMode>, scale: Option<f64>) {
+    let primary = saved.iter().any(|s| s.identifier == identifier && s.primary);
     saved.retain(|s| s.identifier != identifier);
-    if mode.is_some() || scale.is_some() {
-        saved.push(Saved { identifier: identifier.to_string(), name: name.to_string(), mode, scale });
+    if mode.is_some() || scale.is_some() || primary {
+        saved.push(Saved { identifier: identifier.to_string(), name: name.to_string(), mode, scale, primary });
     }
+}
+
+/// Người dùng chọn màn hình chính trong lúc các màn hình `connected` (mã EDID, tên) đang cắm: nhớ
+/// màn hình `chosen` (mã EDID) là màn hình chính, các màn hình đang cắm khác thôi là màn hình chính.
+/// Chọn màn hình laptop (`chosen_internal`) thì không cần nhớ gì: laptop vốn là màn hình chính
+/// ([`pick_primary`]). Màn hình đang không cắm giữ nguyên (cắm màn hình đó vào thì nó lại làm chính).
+pub fn remember_primary(saved: &mut Vec<Saved>, connected: &[(&str, &str)], chosen: Option<&str>, chosen_internal: bool) {
+    for &(identifier, name) in connected {
+        let wanted = !chosen_internal && Some(identifier) == chosen;
+        match saved.iter_mut().find(|s| s.identifier == identifier) {
+            Some(s) => s.primary = wanted,
+            None if wanted => saved.push(Saved { identifier: identifier.to_string(), name: name.to_string(), mode: None, scale: None, primary: true }),
+            None => {}
+        }
+    }
+    saved.retain(|s| s.mode.is_some() || s.scale.is_some() || s.primary);
+}
+
+/// Cổng của màn hình liền máy (laptop, máy tính bảng): eDP, LVDS, DSI.
+pub fn is_internal(connector: &str) -> bool {
+    ["eDP", "LVDS", "DSI"].iter().any(|p| connector.starts_with(p))
+}
+
+/// Màn hình chính khi người dùng chưa chọn trong phiên này, trong các màn hình đang cắm `connected`
+/// (tên cổng, mã EDID nếu có): màn hình đã nhớ là màn hình chính, không có thì màn hình laptop,
+/// không có thì `None` (màn hình đầu tiên).
+pub fn pick_primary(connected: &[(String, Option<String>)], saved: &[Saved]) -> Option<String> {
+    let remembered = connected.iter().find(|(_, id)| {
+        id.as_deref().is_some_and(|id| saved.iter().any(|s| s.identifier == id && s.primary))
+    });
+    remembered.or_else(|| connected.iter().find(|(name, _)| is_internal(name))).map(|(name, _)| name.clone())
+}
+
+/// Nắp laptop đang gập không, từ nội dung `/proc/acpi/button/lid/*/state` ("state:      closed").
+pub fn lid_closed_from_proc(text: &str) -> Option<bool> {
+    let value = text.split(':').nth(1)?.trim();
+    match value {
+        "closed" => Some(true),
+        "open" => Some(false),
+        _ => None,
+    }
+}
+
+/// Đọc trạng thái nắp lúc khởi động (sự kiện gập mở chỉ tới khi nắp đổi). Không có nắp: `false`.
+pub fn read_lid_closed() -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc/acpi/button/lid") else { return false };
+    dir.flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("state")).ok())
+        .any(|t| lid_closed_from_proc(&t) == Some(true))
 }
 
 /// File TRE nhớ thiết lập màn hình: `~/.config/tre/outputs.json`.
@@ -208,6 +265,53 @@ pub fn parse_scale(value: &str) -> Option<Option<f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primary_is_the_remembered_screen_then_the_laptop() {
+        let connected = |list: &[(&str, Option<&str>)]| -> Vec<(String, Option<String>)> {
+            list.iter().map(|(n, i)| (n.to_string(), i.map(str::to_string))).collect()
+        };
+        let laptop_and_hdmi = connected(&[("HDMI-A-1", Some("VSC 1")), ("LVDS-1", Some("LGD 2"))]);
+        // Chưa chọn bao giờ: màn hình laptop, dù cổng HDMI đứng trước.
+        assert_eq!(pick_primary(&laptop_and_hdmi, &[]), Some("LVDS-1".into()));
+        assert_eq!(pick_primary(&connected(&[("DP-1", None), ("eDP-1", None)]), &[]), Some("eDP-1".into()));
+        // Không có màn hình laptop (máy bàn): để màn hình đầu tiên.
+        assert_eq!(pick_primary(&connected(&[("DP-1", None), ("HDMI-A-1", None)]), &[]), None);
+        // Chọn màn hình ngoài làm chính: nhớ theo EDID, cắm lại (cổng nào cũng được) vẫn là nó.
+        let mut saved = Vec::new();
+        remember_primary(&mut saved, &[("VSC 1", "VA2432"), ("LGD 2", "")], Some("VSC 1"), false);
+        assert_eq!(pick_primary(&laptop_and_hdmi, &saved), Some("HDMI-A-1".into()));
+        let moved = connected(&[("DP-2", Some("VSC 1")), ("LVDS-1", Some("LGD 2"))]);
+        assert_eq!(pick_primary(&moved, &saved), Some("DP-2".into()));
+        // Ở chỗ khác cắm màn hình khác: laptop.
+        let office = connected(&[("HDMI-A-1", Some("DEL 9")), ("LVDS-1", Some("LGD 2"))]);
+        assert_eq!(pick_primary(&office, &saved), Some("LVDS-1".into()));
+        // Chọn lại laptop: màn hình ngoài thôi là chính, không còn gì để nhớ thì xoá mục.
+        remember_primary(&mut saved, &[("VSC 1", "VA2432"), ("LGD 2", "")], Some("LGD 2"), true);
+        assert!(saved.is_empty(), "{saved:?}");
+        assert_eq!(pick_primary(&laptop_and_hdmi, &saved), Some("LVDS-1".into()));
+    }
+
+    #[test]
+    fn primary_flag_survives_mode_changes_and_the_file() {
+        let mut saved = Vec::new();
+        remember_primary(&mut saved, &[("VSC 1", "VA2432")], Some("VSC 1"), false);
+        remember(&mut saved, "VSC 1", "VA2432", Some((1920, 1080, 60_000)), None);
+        assert!(saved[0].primary && saved[0].mode.is_some());
+        remember(&mut saved, "VSC 1", "VA2432", None, None);
+        assert_eq!(saved.len(), 1, "vẫn nhớ là màn hình chính");
+        assert_eq!(parse(&to_json(&saved)), saved);
+        assert!(!parse(r#"{"outputs":[{"identifier":"A","scale":1.5}]}"#)[0].primary);
+    }
+
+    #[test]
+    fn internal_connectors_and_lid_state() {
+        assert!(is_internal("eDP-1") && is_internal("LVDS-1") && is_internal("DSI-1"));
+        assert!(!is_internal("HDMI-A-1") && !is_internal("DP-1"));
+        assert_eq!(lid_closed_from_proc("state:      closed\n"), Some(true));
+        assert_eq!(lid_closed_from_proc("state:      open\n"), Some(false));
+        assert_eq!(lid_closed_from_proc(""), None);
+    }
     use crate::domain::tv::Scan;
 
     fn m(width: u16, height: u16, refresh: i32, preferred: bool) -> ModeInfo {
@@ -233,7 +337,7 @@ mod tests {
     #[test]
     fn initial_mode_order() {
         let modes = [m(1920, 1080, 60_000, true), m(3840, 2160, 30_000, false), m(1366, 768, 59_790, false)];
-        let saved = Saved { identifier: "X".into(), name: String::new(), mode: Some((3840, 2160, 30_000)), scale: None };
+        let saved = Saved { identifier: "X".into(), name: String::new(), mode: Some((3840, 2160, 30_000)), scale: None, primary: false };
         let known = Known { saved: Some(saved), kde_mode: Some((1920, 1080, 60_000)), ..Default::default() };
         let configured = ModeChoice::Exact { width: 1920, height: 1080, refresh_hz: None };
         assert_eq!(initial_mode(&modes, Some(configured), &known), (configured, "cấu hình"));

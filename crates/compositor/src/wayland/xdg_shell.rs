@@ -327,14 +327,8 @@ impl Comp {
                         self.desks.make_popup(id);
                         eprintln!("Cửa sổ {} nổi trên mọi desktop ({why}).", crate::state::surface::toplevel_app_id(&toplevel));
                     }
-                    None if maximize => {
-                        let usable = self.usable_rect();
-                        self.desks.place_maximized(id, usable);
-                    }
-                    None => {
-                        let usable = self.usable_rect();
-                        self.desks.place(id, usable);
-                    }
+                    // Mở trên màn hình có con trỏ: màn hình phụ thì là cửa sổ tự do của màn hình đó.
+                    None => self.place_new(id, maximize),
                 }
                 self.arrange();
             } else {

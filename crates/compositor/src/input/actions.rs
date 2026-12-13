@@ -6,7 +6,7 @@ use layout::Policy;
 use crate::input::keys::Action;
 use crate::ports::ProcessLauncher;
 use crate::state::Comp;
-use crate::state::desks::{Desk, float_area};
+use crate::state::desks::Desk;
 
 /// Mở Spectacle (trình chụp màn hình của KDE) với tham số `args` (`-r` vùng, `-f` cả màn hình,
 /// `-a` cửa sổ đang chọn). Spectacle chụp qua dịch vụ D-Bus của compositor (`services::screenshot`).
@@ -83,7 +83,7 @@ impl Comp {
     pub fn run_action(&mut self, action: Action) {
         let out = self.usable_rect();
         match action {
-            Action::Desk(d) => self.desks.desk = d,
+            Action::Desk(d) => self.desks.set_desk(d),
             Action::Terminal => spawn_terminal(&mut *self.launcher, self.config.terminal.as_deref()),
             Action::Taskman => {
                 // Trình quản lý tiến trình: tiến trình riêng của nó, mở bằng Ctrl+Shift+Esc.
@@ -111,11 +111,17 @@ impl Comp {
                     self.move_window(id, desk);
                 }
             }
+            Action::MoveToScreen => {
+                self.move_focused_to_other_screen();
+                return;
+            }
             Action::Shove(dir) => {
                 if let Some(id) = self.desks.focused().filter(|&id| self.desks.is_floating(id)) {
+                    // Xếp trên màn hình đang chứa cửa sổ (màn hình phụ, hay lớp nổi ở màn hình khác).
+                    let area = self.float_area_of(id);
                     if let Some(f) = self.desks.float_of_mut(id) {
                         let next = layout::Snap::step(f.snap(id), dir);
-                        f.set_snap(id, next, float_area(out));
+                        f.set_snap(id, next, area);
                     }
                 } else if !self.desks.swap_dir(dir, out) {
                     return;
@@ -126,20 +132,26 @@ impl Comp {
                     return;
                 }
             }
-            Action::Zoom => match self.desks.desk {
-                Desk::Two => {
+            Action::Zoom => {
+                // Cửa sổ tự do đang chọn (Desktop 3, màn hình phụ): phóng to / thôi trên màn hình của nó.
+                let free = self.desks.focused().filter(|&id| {
+                    self.desks.side_of(id).is_some() || (self.desks.desk == Desk::Three && self.desks.floating.contains(id))
+                });
+                if let Some(id) = free {
+                    let area = self.float_area_of(id);
+                    if let Some(f) = self.desks.float_of_mut(id) {
+                        let on = !f.is_maximized(id);
+                        f.set_maximized(id, on, area);
+                    }
+                } else if self.desks.desk == Desk::Two {
                     let on = self.desks.zoomed().is_none();
                     if !self.desks.set_zoom(on) {
                         return;
                     }
+                } else {
+                    return;
                 }
-                Desk::Three => {
-                    let Some(id) = self.desks.focused().filter(|&id| self.desks.floating.contains(id)) else { return };
-                    let on = !self.desks.floating.is_maximized(id);
-                    self.desks.floating.set_maximized(id, on, float_area(out));
-                }
-                Desk::One => return,
-            },
+            }
             Action::Arrow(dir) => self.desks.arrow(dir, out),
             Action::Switch(step) => self.desks.switch(step),
             Action::Equalize => self.desks.tree.equalize(),

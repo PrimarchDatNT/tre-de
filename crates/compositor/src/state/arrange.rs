@@ -32,6 +32,7 @@ impl Comp {
         // Khe giữa các ô (mặc định không có, hoặc theo cấu hình): đặt trước khi tính bố cục.
         self.desks.tree.params.gap = crate::domain::config::gap_for(self.config.gaps) as f32;
         let usable = self.usable_rect();
+        self.sync_screens();
         // Desktop 1, 2 trên màn hình chính; cửa sổ tự do và cửa sổ toàn màn hình theo màn hình của nó.
         let visible = self.desks.visible(usable, &self.screen_rects(), &self.float_areas());
         let shown: HashSet<WinId> = visible.iter().map(|(id, _)| *id).collect();
@@ -202,7 +203,13 @@ impl Comp {
         // kiểu JetBrains Toolbox. Tính trước khi mượn `float_of_mut` ở dưới (borrow checker).
         let area = match (first, parent) {
             (true, Some(p)) => self.float_area_at(Point::from(((p.loc.x + p.size.w / 2) as f64, (p.loc.y + p.size.h / 2) as f64))),
-            (true, None) => self.popup_area(),
+            // Cửa sổ mới của màn hình phụ: màn hình đó (đã chọn theo con trỏ lúc xếp). Cửa sổ mới
+            // của Desktop 3: màn hình chính. Lớp nổi: màn hình đang có con trỏ.
+            (true, None) => match self.desks.side_of(id).map(str::to_string) {
+                Some(name) => self.side_screens().into_iter().find(|(n, _)| *n == name).map_or(area, |(_, a)| a),
+                None if self.desks.is_popup(id) => self.popup_area(),
+                None => float_area(self.usable_rect()),
+            },
             _ => area,
         };
         let Some(f) = self.desks.float_of_mut(id) else { return };
@@ -237,6 +244,58 @@ impl Comp {
         let size = pw.geometry().size;
         let top = self.deco_top(pid);
         Some(Rectangle::new((loc.x, loc.y - top).into(), (size.w, size.h + top).into()))
+    }
+
+    /// Xếp cửa sổ vừa mở (commit đầu): trên màn hình có con trỏ. Màn hình phụ: cửa sổ tự do của
+    /// màn hình đó; màn hình chính: vào desktop đang xem. `maximize`: mở phóng to sẵn (cửa sổ X11 cỡ
+    /// màn hình).
+    pub fn place_new(&mut self, id: WinId, maximize: bool) {
+        let usable = self.usable_rect();
+        self.sync_screens();
+        let side = self.seat.get_pointer().and_then(|p| self.side_at(p.current_location()));
+        if let Some(name) = side {
+            if maximize {
+                self.desks.maximize_on_place(id, true);
+            }
+            self.desks.place_side(id, &name);
+            if self.desks.is_placed(id) {
+                return;
+            }
+        }
+        if maximize {
+            self.desks.place_maximized(id, usable);
+        } else {
+            self.desks.place(id, usable);
+        }
+    }
+
+    /// `Super+Shift+4`: cửa sổ đang chọn sang màn hình phụ (màn hình phụ đầu tiên, hay màn hình phụ
+    /// kế tiếp nếu nó đã ở một màn hình phụ và còn màn hình phụ khác); đang ở màn hình phụ duy nhất
+    /// thì về desktop đang xem của màn hình chính. Không có màn hình phụ thì không làm gì.
+    pub fn move_focused_to_other_screen(&mut self) {
+        let Some(id) = self.desks.focused() else { return };
+        if self.desks.is_popup(id) {
+            return;
+        }
+        self.sync_screens();
+        let sides: Vec<String> = self.side_screens().into_iter().map(|(n, _)| n).collect();
+        let next = match self.desks.side_of(id) {
+            None => sides.first().cloned(),
+            Some(cur) => sides.iter().position(|n| n == cur).and_then(|i| sides.get(i + 1)).cloned(),
+        };
+        match next {
+            Some(name) => {
+                self.desks.move_to_side(id, &name);
+            }
+            None if self.desks.side_of(id).is_some() => {
+                let usable = self.usable_rect();
+                let desk = self.desks.desk;
+                self.desks.move_to(id, desk, usable);
+                self.desks.focus(id);
+            }
+            None => return,
+        }
+        self.arrange();
     }
 
     /// Chuyển cửa sổ sang desktop `to`.

@@ -91,7 +91,7 @@ impl Comp {
     /// Cửa sổ dùng thanh tiêu đề của compositor: đang ở Desktop 3 hoặc lớp nổi, và đã đồng ý để
     /// compositor vẽ viền (xdg-decoration).
     pub fn has_ssd(&self, id: WinId) -> bool {
-        (self.desks.desk_of(id) == Some(Desk::Three) || self.desks.is_popup(id))
+        (self.desks.desk_of(id) == Some(Desk::Three) || self.desks.is_popup(id) || self.desks.side_of(id).is_some())
             && !self.desks.is_fullscreen(id)
             && self
                 .desks
@@ -116,7 +116,8 @@ impl Comp {
     /// Phần trang trí dưới con trỏ, theo đúng thứ tự chồng: nội dung của cửa sổ ở trên che thanh
     /// tiêu đề của cửa sổ ở dưới và ngược lại.
     pub fn deco_at(&self, pos: Point<f64, Logical>) -> Option<(WinId, DecoHit)> {
-        let any_floating = self.desks.desk == Desk::Three || !self.desks.popups.is_empty();
+        let any_floating =
+            self.desks.desk == Desk::Three || !self.desks.popups.is_empty() || !self.desks.side_windows().is_empty();
         if self.lock.active() || !any_floating || self.top_layer_under(pos) {
             return None;
         }
@@ -219,8 +220,9 @@ impl Comp {
         let focused = self.desks.focused();
         let mut wanted = Vec::new();
         if !self.lock.active() {
-            // Cửa sổ tự do đang hiện: của Desktop 3 (khi đang xem nó), rồi lớp nổi.
+            // Cửa sổ tự do đang hiện: của Desktop 3 (khi đang xem nó), của các màn hình phụ, rồi lớp nổi.
             let mut ids = if self.desks.desk == Desk::Three { self.desks.floating.list() } else { Vec::new() };
+            ids.extend(self.desks.side_windows().into_iter().map(|(id, _)| id));
             ids.extend(self.desks.popups.list());
             for id in ids {
                 if !self.has_ssd(id) {
@@ -248,7 +250,9 @@ impl Comp {
         let area = self.preview_area.unwrap_or_else(|| float_area(self.usable_rect()));
         let snapping = self.snap_preview.filter(|(id, _)| self.desks.is_floating(*id)).map(|(_, snap)| snap.rect(area));
         let splitting = self.split_preview.filter(|(id, _)| self.desks.is_floating(*id)).map(|(_, d)| d.mine.rect(area));
-        let preview = snapping.or(splitting).map(|r| {
+        // Kéo ô của Desktop 2 sang màn hình phụ: khung chỗ nó sẽ nằm.
+        let to_side = self.tile_to_side.as_ref().map(|(_, _, g)| *g);
+        let preview = snapping.or(splitting).or(to_side).map(|r| {
             let i = PREVIEW_INSET;
             Rectangle::new((r.x + i, r.y + i).into(), ((r.w - 2 * i).max(1), (r.h - 2 * i).max(1)).into())
         });

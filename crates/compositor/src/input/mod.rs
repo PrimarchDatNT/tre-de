@@ -15,7 +15,7 @@ pub mod pointer;
 
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, KeyState,
-    KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+    KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
 };
 use smithay::input::keyboard::{FilterResult, keysyms};
 use smithay::input::pointer::{AxisFrame, ButtonEvent};
@@ -187,6 +187,10 @@ impl Comp {
                 let pointer = self.seat.get_pointer().expect("chuột");
                 pointer.axis(self, frame);
                 pointer.frame(self);
+            }
+            // Gập / mở nắp laptop: tắt / bật màn hình laptop khi đang cắm màn hình ngoài.
+            InputEvent::SwitchToggle { event } if event.switch() == Some(Switch::Lid) => {
+                self.lid_changed(event.state() == SwitchState::On);
             }
             _ => {}
         }

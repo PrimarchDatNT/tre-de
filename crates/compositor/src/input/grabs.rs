@@ -218,7 +218,11 @@ impl Comp {
         if let Some((id, drop)) = self.tile_drop.take() {
             self.desks.apply_drop(id, drop);
         }
-        self.moving = None;
+        // Thả ô của Desktop 2 trên màn hình phụ: thành cửa sổ tự do của màn hình đó.
+        if let Some((id, name, geo)) = self.tile_to_side.take() {
+            self.desks.drop_to_side(id, &name, geo);
+        }
+        let moved = self.moving.take();
         // Thả chuột khi đang giữ Shift: chia đôi màn hình (hay ô của cửa sổ dưới con trỏ).
         // Không hỏi vị trí chuột ở đây (Smithay đang giữ khoá của chuột): dùng vùng đã nhớ lúc xem trước.
         let preview_area = self.preview_area.take();
@@ -233,6 +237,21 @@ impl Comp {
             let area = preview_area.unwrap_or_else(|| self.float_area_of(id));
             if let Some(f) = self.desks.float_of_mut(id) {
                 f.set_snap(id, Some(snap), area);
+            }
+        }
+        // Thả cửa sổ tự do sang màn hình khác: màn hình phụ thì thành cửa sổ của màn hình đó (giữ chỗ
+        // đang hiện); về màn hình chính thì vào desktop đang xem (Desktop 1, 2: thành tab, ô).
+        if let (Some(id), Some(area)) = (moved, preview_area) {
+            match self.side_by_area(area) {
+                Some(name) => {
+                    let geo = self.desks.float_of(id).and_then(|f| f.geo(id)).unwrap_or(area);
+                    self.desks.drop_to_side(id, &name, geo);
+                }
+                None if self.desks.side_of(id).is_some() => {
+                    let usable = self.usable_rect();
+                    self.desks.drop_to_main(id, usable);
+                }
+                None => {}
             }
         }
         self.grab_cursor = None;
@@ -383,6 +402,19 @@ impl PointerGrab<Comp> for TileMoveGrab {
             data.update_cursor();
         }
         let usable = data.usable_rect();
+        // Con trỏ sang màn hình phụ: thả ra thì ô thành cửa sổ tự do ở đó, cỡ của ô, thanh tiêu đề
+        // dưới con trỏ.
+        let area = data.float_area_at(pos);
+        if let Some(name) = data.side_by_area(area) {
+            let (w, h) = data.desks.target(self.id).map_or((800, 600), |r| (r.size.w, r.size.h));
+            let (w, h) = (w.min(area.w), h.min(area.h));
+            let x = (pos.x.round() as i32 - w / 2).clamp(area.x, area.right() - w);
+            let y = (pos.y.round() as i32 - 16).clamp(area.y, area.bottom() - h);
+            data.tile_to_side = Some((self.id, name, Geo::new(x, y, w, h)));
+            data.tile_drop = None;
+            return;
+        }
+        data.tile_to_side = None;
         // Khung xem trước được vẽ ở khung hình tới (chuột di chuyển là đã hẹn vẽ lại).
         data.tile_drop = data.desks.drop_target(self.id, (pos.x, pos.y), usable).map(|d| (self.id, d));
     }

@@ -20,6 +20,8 @@ pub enum Action {
     Move,
     /// Chuyển cửa sổ đang chọn sang một desktop.
     MoveTo(Desk),
+    /// Chuyển cửa sổ đang chọn sang màn hình phụ, hay từ màn hình phụ về màn hình chính.
+    MoveToScreen,
     /// Shift+mũi tên. Desktop 2: đổi chỗ cửa sổ đang chọn với ô bên cạnh. Desktop 3: xếp cửa sổ
     /// đang chọn vào nửa / một phần tư màn hình, phóng to, thôi xếp.
     Shove(Direction),
@@ -59,6 +61,7 @@ pub enum Action {
 /// |---|---|
 /// | `1` `2` `3` | Chuyển Desktop 1 / 2 / 3 |
 /// | `Shift+1` `Shift+2` `Shift+3` | Chuyển cửa sổ đang chọn sang Desktop 1 / 2 / 3 |
+/// | `Shift+4` | Chuyển cửa sổ đang chọn sang màn hình phụ; đang ở màn hình phụ thì về màn hình chính |
 /// | `V` | Mở / đóng lịch sử clipboard (như KDE) |
 /// | `Enter` | Mở terminal |
 /// | `W` hoặc `Q` | Đóng cửa sổ đang chọn |
@@ -105,6 +108,7 @@ fn binding(sym: Option<u32>, shift: bool, ctrl: bool) -> Option<Action> {
         keysyms::KEY_1 if shift => Action::MoveTo(Desk::One),
         keysyms::KEY_2 if shift => Action::MoveTo(Desk::Two),
         keysyms::KEY_3 if shift => Action::MoveTo(Desk::Three),
+        keysyms::KEY_4 if shift => Action::MoveToScreen,
         keysyms::KEY_1 => Action::Desk(Desk::One),
         keysyms::KEY_2 => Action::Desk(Desk::Two),
         keysyms::KEY_3 => Action::Desk(Desk::Three),
@@ -208,6 +212,10 @@ mod tests {
         assert_eq!(classify(&key(keysyms::KEY_2), false), None, "không giữ phím chính: gửi cho app");
         assert_eq!(classify(&KeyCombo { held: true, ..key(keysyms::KEY_2) }, false), Some(Action::Desk(Desk::Two)));
         assert_eq!(classify(&KeyCombo { held: true, shift: true, ..key(keysyms::KEY_3) }, false), Some(Action::MoveTo(Desk::Three)));
+        // Shift+4 gõ ra "$", nhưng phím tắt theo phím Latin không Shift.
+        let dollar = KeyCombo { sym: keysyms::KEY_dollar, latin: Some(keysyms::KEY_4), held: true, shift: true, ..Default::default() };
+        assert_eq!(classify(&dollar, false), Some(Action::MoveToScreen));
+        assert_eq!(classify(&KeyCombo { held: true, ..key(keysyms::KEY_4) }, false), None, "Super+4 chưa dùng");
         assert_eq!(classify(&KeyCombo { held: true, ctrl: true, ..key(keysyms::KEY_minus) }, false), Some(Action::Scale(ScaleStep::Down)));
         // Kiểu bàn phím khác (ví dụ tiếng Nga): theo vị trí phím Latin.
         let cyrillic = KeyCombo { sym: keysyms::KEY_Cyrillic_tse, latin: Some(keysyms::KEY_w), held: true, ..Default::default() };

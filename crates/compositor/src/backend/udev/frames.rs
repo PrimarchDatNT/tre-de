@@ -399,6 +399,7 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     let overlay = state.overlay_elements();
     state.prepare_decorations();
     let shape = state.cursor;
+    let (hide_bar, mirror_of) = (state.bar_hidden(), state.mirror_source());
     let Some(udev) = udev_of(&mut state.backend) else { return };
     let Udev { renderer, screens, cursor, cursor_buffers, loop_handle, .. } = udev;
     let Some(screen) = screens.get_mut(&crtc) else { return };
@@ -414,7 +415,7 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     // Vạch xanh trên khe đang kéo: desktop nằm trên màn hình đầu tiên (toạ độ 0, 0).
     let overlay = if out_geo.loc == (0, 0).into() { overlay } else { Vec::new() };
     // Cửa sổ và thanh bar, hoặc màn khoá.
-    let scene = Scene { space: &state.space, lock: &state.lock, decor: &state.deco_cache, hide_bar: state.desks.shown_fullscreen().is_some() };
+    let scene = Scene { space: &state.space, lock: &state.lock, decor: &state.deco_cache, hide_bar, mirror_of };
     match scene.elements(renderer, &output, overlay) {
         Ok(scene) => elements.extend(scene),
         Err(e) => {

@@ -10,7 +10,6 @@ pub mod input;
 pub mod kde_outputs;
 pub mod night_light;
 pub mod pacing;
-pub mod popup;
 pub mod shot;
 pub mod stats;
 pub mod tv;

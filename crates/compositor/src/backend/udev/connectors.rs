@@ -265,6 +265,8 @@ fn connector_disconnected(state: &mut Comp, crtc: crtc::Handle) {
     // Thanh bar và các bề mặt layer-shell khác trên màn hình này chuyển sang màn hình còn lại (hay
     // chờ màn hình cắm vào sau), không thì chúng mất theo màn hình (`Comp::outputs_changed`).
     state.orphan_layers_of(&screen.output);
+    // Cửa sổ đang lấy nó làm màn hình chính: chuyển sang màn hình còn lại ở lần vẽ tới.
+    state.forget_primary_output(&screen.output);
     state.space.unmap_output(&screen.output);
     retire_global(state, screen.global);
 }

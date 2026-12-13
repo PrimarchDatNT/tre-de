@@ -9,8 +9,22 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle};
 use smithay::wayland::shell::wlr_layer::Layer;
 
+use layout::Geo;
+use smithay::output::Output;
+
 use crate::state::Comp;
-use crate::state::desks::Rectangle32;
+use crate::state::desks::{Rectangle32, float_area};
+
+/// Vùng dùng được của màn hình `output` (đang ở `out`): trừ chỗ các bề mặt layer-shell trên nó giữ
+/// riêng (thanh bar).
+fn usable_of(output: &Output, out: Rectangle32) -> Rectangle32 {
+    let mut zone = layer_map_for_output(output).non_exclusive_zone();
+    if zone.size.w <= 0 || zone.size.h <= 0 {
+        return out;
+    }
+    zone.loc += out.loc;
+    zone
+}
 
 /// Một khe kéo được: giữa ô `index` và `index + 1` của nhóm `split`.
 
@@ -22,22 +36,80 @@ impl Comp {
             .unwrap_or_else(|| Rectangle::from_size((1280, 800).into()))
     }
 
-    /// Vùng còn lại cho cửa sổ: mọi màn hình đang bật trừ dải thanh bar. Thanh bar nằm trên màn
-    /// hình chính; để vùng vẫn là một hình chữ nhật, chừa dải cao bằng thanh bar ở đỉnh desktop
-    /// (cửa sổ không dùng dải đó trên màn hình phụ).
+    /// Vùng còn lại cho cửa sổ trên màn hình chính: màn hình trừ chỗ thanh bar (và bề mặt
+    /// layer-shell khác) giữ riêng. Desktop 1, 2 xếp trong vùng này, nên nhiều màn hình thì cửa sổ
+    /// không vắt qua ranh giới hai màn hình, không lọt xuống khe dưới màn hình thấp hơn. Cửa sổ tự do
+    /// dùng vùng của từng màn hình (`float_areas`).
     pub fn usable_rect(&self) -> Rectangle32 {
-        let out = self.desktop_rect();
-        let Some(output) = self.main_output() else { return out };
-        let zone = layer_map_for_output(&output).non_exclusive_zone();
-        if zone.size.w <= 0 || zone.size.h <= 0 {
-            return out;
+        let out = self.output_rect();
+        match self.main_output() {
+            Some(output) => usable_of(&output, out),
+            None => out,
         }
-        let primary = self.space.output_geometry(&output).unwrap_or(out);
-        let top = (primary.size.h - zone.size.h).clamp(0, out.size.h - 1);
-        if top <= 0 {
-            return out;
+    }
+
+    /// Từng màn hình đang bật, màn hình chính trước. Soi gương thì chỉ màn hình chính: các màn hình
+    /// khác trùng chỗ và đã được chỉnh tỉ lệ để hiện trọn nó (`Comp::outputs_changed`).
+    pub fn screen_rects(&self) -> Vec<Rectangle32> {
+        self.screens().into_iter().map(|(_, g)| g).collect()
+    }
+
+    /// Như `screen_rects`, kèm màn hình.
+    fn screens(&self) -> Vec<(Output, Rectangle32)> {
+        let main = self.main_output();
+        let mut list: Vec<(Output, Rectangle32)> = Vec::new();
+        if let Some(m) = &main {
+            if let Some(g) = self.space.output_geometry(m) {
+                list.push((m.clone(), g));
+            }
         }
-        Rectangle::new((out.loc.x, out.loc.y + top).into(), (out.size.w, out.size.h - top).into())
+        if self.mirror && !list.is_empty() {
+            return list;
+        }
+        for o in self.enabled_outputs() {
+            if Some(&o) == main.as_ref() {
+                continue;
+            }
+            if let Some(g) = self.space.output_geometry(&o) {
+                list.push((o, g));
+            }
+        }
+        list
+    }
+
+    /// Vùng cho cửa sổ tự do (Desktop 3, lớp nổi) trên từng màn hình đang bật, màn hình chính trước:
+    /// màn hình trừ chỗ layer-shell giữ (thanh bar trên màn hình chính).
+    pub fn float_areas(&self) -> Vec<Geo> {
+        let list: Vec<Geo> = self.screens().iter().map(|(o, g)| float_area(usable_of(o, *g))).collect();
+        if list.is_empty() { vec![float_area(self.usable_rect())] } else { list }
+    }
+
+    /// Vùng cho cửa sổ tự do ở điểm `pos` (đang kéo, vừa thả, mở lần đầu dưới con trỏ): vùng của màn
+    /// hình chứa điểm đó, không có thì màn hình gần nhất.
+    pub fn float_area_at(&self, pos: Point<f64, Logical>) -> Geo {
+        let areas = self.float_areas();
+        layout::area_for(Geo::new(pos.x.floor() as i32, pos.y.floor() as i32, 1, 1), &areas).unwrap_or(areas[0])
+    }
+
+    /// Vùng của màn hình đang chứa cửa sổ tự do `id` (theo tâm của nó); chưa có chỗ thì màn hình chính.
+    pub fn float_area_of(&self, id: WinId) -> Geo {
+        let areas = self.float_areas();
+        self.desks
+            .float_of(id)
+            .and_then(|f| f.geo(id))
+            .and_then(|g| layout::area_for(g, &areas))
+            .unwrap_or(areas[0])
+    }
+
+    /// Vùng giữ cửa sổ tự do trong lúc kéo: hình chữ nhật bao các vùng của mọi màn hình (kéo qua lại
+    /// được giữa hai màn hình). Thả ra thì `Floating::visible_in` kéo nó vào trong màn hình của nó.
+    pub fn float_drag_area(&self) -> Geo {
+        let areas = self.float_areas();
+        let x = areas.iter().map(|a| a.x).min().unwrap_or(0);
+        let y = areas.iter().map(|a| a.y).min().unwrap_or(0);
+        let r = areas.iter().map(|a| a.right()).max().unwrap_or(1);
+        let b = areas.iter().map(|a| a.bottom()).max().unwrap_or(1);
+        Geo::new(x, y, (r - x).max(1), (b - y).max(1))
     }
 
     /// Giữ con trỏ trong phạm vi các màn hình đang bật (khi chuột di chuyển tương đối, trên phần cứng).
@@ -70,9 +142,10 @@ impl Comp {
             || layers.layer_under(Layer::Top, local).is_some_and(|l| !crate::render::elements::hidden_layer(l, hide_bar))
     }
 
-    /// Thanh bar đang bị cửa sổ toàn màn hình che (không vẽ, không nhận chuột).
+    /// Thanh bar đang bị cửa sổ toàn màn hình che (không vẽ, không nhận chuột): cửa sổ đó phủ màn
+    /// hình chính (cửa sổ toàn màn hình ở màn hình khác thì thanh bar vẫn hiện).
     pub fn bar_hidden(&self) -> bool {
-        self.desks.shown_fullscreen().is_some()
+        self.desks.fullscreen_covers(self.output_rect())
     }
 
     /// Bề mặt dưới con trỏ: lớp Overlay/Top (thanh bar) trước, rồi cửa sổ, rồi lớp Bottom/Background.

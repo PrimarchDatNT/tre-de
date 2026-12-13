@@ -124,6 +124,9 @@ pub struct Comp {
     pub mirror: bool,
     /// Màn hình người dùng tắt (chế độ "chỉ màn hình kia"). Còn cắm nhưng không vẽ gì lên.
     pub outputs_off: HashSet<String>,
+    /// Soi gương: tỉ lệ cũ của các màn hình phụ đã đổi tỉ lệ để hiện trọn màn hình chính, trả lại khi
+    /// thôi soi gương (`Comp::apply_mirror_scales`).
+    pub mirror_scales: HashMap<String, f64>,
     pub lock: Lock,
 
     pub desks: Desks,
@@ -155,6 +158,8 @@ pub struct Comp {
     pub snap_preview: Option<(WinId, layout::Snap)>,
     /// Đang giữ Shift kéo cửa sổ tự do: chia đôi màn hình với cửa sổ dưới con trỏ khi thả chuột.
     pub split_preview: Option<(WinId, layout::SplitDrop)>,
+    /// Vùng (màn hình dưới con trỏ) của `snap_preview` / `split_preview`: thả ra thì xếp theo vùng đó.
+    pub preview_area: Option<layout::Geo>,
     /// Cửa sổ tự do đang được kéo di chuyển (đã kéo đi thật), để nhấn / nhả Shift đổi khung xem trước.
     pub moving: Option<WinId>,
     /// Đang kéo một cửa sổ ở Desktop 2: chỗ nó sẽ vào khi thả chuột.
@@ -183,6 +188,9 @@ pub struct Comp {
     /// Bề mặt layer-shell (thanh bar…) chưa có màn hình nào để hiện: màn hình của nó vừa rút, hay
     /// nó mở lúc không có màn hình. Cắm màn hình vào thì đặt lên đó (`outputs_changed`).
     pub orphan_layers: Vec<smithay::desktop::LayerSurface>,
+    /// Bề mặt layer-shell không xin màn hình nào (thanh bar, bảng của nó, menu ứng dụng…): luôn nằm trên
+    /// màn hình chính, đổi màn hình chính thì chuyển theo (`Comp::outputs_changed`).
+    pub follow_main: Vec<smithay::desktop::LayerSurface>,
     /// Lần gần nhất người dùng bấm vào thanh bar (biểu tượng ở khay…).
     pub bar_clicked_at: Option<std::time::Instant>,
     /// Số liệu khung hình, số lần app vẽ (`domain::stats`; `tre --stats`).
@@ -286,6 +294,7 @@ impl Comp {
             primary: None,
             mirror: false,
             outputs_off: HashSet::new(),
+            mirror_scales: HashMap::new(),
             lock: Lock::new(lock_command),
             desks: Desks::new(),
             mod_key,
@@ -303,6 +312,7 @@ impl Comp {
             resizing: None,
             snap_preview: None,
             split_preview: None,
+            preview_area: None,
             moving: None,
             tile_drop: None,
             arrange_queued: false,
@@ -316,6 +326,7 @@ impl Comp {
             xdg_activation_state,
             xdg_foreign_state,
             orphan_layers: Vec::new(),
+            follow_main: Vec::new(),
             bar_clicked_at: None,
             stats: crate::domain::stats::FrameStats::default(),
             launcher,

@@ -33,3 +33,28 @@ vào `Slot::rect` (không chạm hàng trên dưới), thêm vào `redraw_compon
   `TRE_BENCH=60 ./bar --preview-panel /tmp/p.png --scale 1`, xong thì bỏ đoạn đo (không commit).
 - Số đo ở 0.44.1 trên HP: vẽ cả bảng ~35 ms, vẽ riêng thanh âm lượng 1,6 ms (gồm chép ảnh gửi
   compositor), bo góc cả bảng 1,5 ms (trước là 16,8 ms vì tính khoảng cách cho từng điểm ảnh).
+
+## Nhiều màn hình (0.49.1)
+
+- **Báo vẽ (frame callback) chỉ từ màn hình chính của bề mặt.** `Comp::send_frames(output)` chạy sau
+  mỗi lần vẽ của *từng* màn hình. Cửa sổ chỉ nhận báo vẽ từ màn hình chính của nó
+  (`surface_primary_scanout_output`, Smithay ghi lại sau mỗi lần vẽ ở `presentation_feedback`), cửa sổ
+  không hiện ở đâu thì mỗi giây một lần. Trước 0.49.1 mọi cửa sổ được báo sau lần vẽ của mọi màn hình:
+  laptop 60 Hz + màn ngoài 75 Hz thì video trên màn ngoài nhận ~135 lần báo/giây lệch nhịp, Brave vẽ theo
+  nhịp đó và video giật (trace 13-12: commit của Brave cách nhau 0–10 ms khi cả hai màn bật, đều 13,4 ms
+  khi tắt màn laptop). Tắt một màn hình thì phải `forget_primary_output`, không thì cửa sổ đang "thuộc"
+  màn hình 75 Hz đã tắt chỉ còn 1 khung/giây (Smithay chỉ đổi sang màn hình tần số thấp hơn khi diện
+  tích hiện ở đó gấp đôi). Backend lồng (winit) phải tự `update_primary_outputs` sau mỗi lần vẽ.
+- **Desktop 1, 2 nằm trên màn hình chính, không trải qua nhiều màn hình.** `usable_rect` là màn hình
+  chính trừ thanh bar. Đừng gộp mọi màn hình thành một hình chữ nhật: hai màn khác cỡ (1366×768 cạnh
+  1920×1080) thì cửa sổ vắt qua ranh giới và phần dưới lọt xuống khe không có màn hình nào. Cửa sổ tự do
+  (Desktop 3, lớp nổi) ở trên màn hình chứa tâm của nó: `float_areas` (từng màn hình, chính trước),
+  `Floating::visible_in`, `layout::area_for`; kéo dùng `float_drag_area` (bao mọi màn hình), chạm mép /
+  phóng to theo màn hình dưới con trỏ (`float_area_at`) hay của cửa sổ (`float_area_of`). Toàn màn hình
+  phủ màn hình của cửa sổ (`Desks::fullscreen_screen`), thanh bar chỉ ẩn khi nó phủ màn hình chính.
+- **Thanh bar đi theo màn hình chính.** Bề mặt layer-shell không xin màn hình (`follow_main`: bar, bảng,
+  menu, cửa sổ chọn Super+P) được chuyển sang màn hình chính mỗi lần `outputs_changed`. Chuột chỉ dò
+  layer-shell của màn hình chính (`surface_under`), nên bar nằm lại màn hình cũ là không bấm được.
+- **Soi gương:** màn hình phụ đổi tỉ lệ cho cỡ logic vừa chứa màn hình chính
+  (`domain::display_modes::mirror_scale`, tỉ lệ cũ nhớ ở `mirror_scales`) và vẽ thêm layer-shell của
+  màn hình chính (`Scene::mirror_of`). Màn hình đang tắt xếp sau các màn hình đang bật, không chồng lên.

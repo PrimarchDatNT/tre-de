@@ -204,7 +204,8 @@ impl Comp {
     }
 
     fn toggle_maximized(&mut self, id: WinId) {
-        let area = float_area(self.usable_rect());
+        // Phóng to trên màn hình đang chứa cửa sổ.
+        let area = self.float_area_of(id);
         let Some(f) = self.desks.float_of_mut(id) else { return };
         let on = !f.is_maximized(id);
         f.set_maximized(id, on, area);
@@ -244,7 +245,7 @@ impl Comp {
         }
 
         // Khung xem trước ô sẽ xếp vào (đang kéo chạm mép màn hình, hay giữ Shift chia đôi màn hình).
-        let area = float_area(self.usable_rect());
+        let area = self.preview_area.unwrap_or_else(|| float_area(self.usable_rect()));
         let snapping = self.snap_preview.filter(|(id, _)| self.desks.is_floating(*id)).map(|(_, snap)| snap.rect(area));
         let splitting = self.split_preview.filter(|(id, _)| self.desks.is_floating(*id)).map(|(_, d)| d.mine.rect(area));
         let preview = snapping.or(splitting).map(|r| {
@@ -267,7 +268,7 @@ impl Comp {
     /// đang ở một ô, không phóng to tạm, không có cửa sổ toàn màn hình.
     fn tile_ring(&self) -> Option<(Window, Rectangle32)> {
         let d = &self.desks;
-        if self.lock.active() || d.desk != Desk::Two || d.zoomed().is_some() || d.shown_fullscreen().is_some() {
+        if self.lock.active() || d.desk != Desk::Two || d.zoomed().is_some() || d.fullscreen_covers(self.output_rect()) {
             return None;
         }
         let id = d.focused().filter(|&id| d.tree.contains(id))?;

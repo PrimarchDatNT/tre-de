@@ -31,7 +31,10 @@ impl WlrLayerShellHandler for Comp {
         namespace: String,
     ) {
         let layer = LayerSurface::new(surface, namespace);
-        // Không ghi màn hình thì đặt lên màn hình chính (thanh bar đi theo màn hình chính khi đổi).
+        // Không ghi màn hình thì đặt lên màn hình chính, và đi theo màn hình chính khi đổi.
+        if wl_output.is_none() {
+            self.follow_main.push(layer.clone());
+        }
         let Some(output) = wl_output.as_ref().and_then(Output::from_resource).or_else(|| self.main_output())
         else {
             // Chưa có màn hình nào (vừa rút màn hình duy nhất): chờ màn hình cắm vào.
@@ -46,6 +49,7 @@ impl WlrLayerShellHandler for Comp {
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
         self.orphan_layers.retain(|l| l.layer_surface() != &surface);
+        self.follow_main.retain(|l| l.layer_surface() != &surface);
         let found = self.space.outputs().find_map(|o| {
             let map = layer_map_for_output(o);
             let layer = map.layers().find(|l| l.layer_surface() == &surface).cloned();

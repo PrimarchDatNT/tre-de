@@ -50,6 +50,19 @@ pub fn power_needs_change(currently_off: bool, turn_on: bool) -> bool {
     currently_off == turn_on
 }
 
+/// Soi gương: tỉ lệ cho màn hình phụ có `pixels` điểm ảnh thật (đã xoay) để cỡ logic của nó vừa đủ
+/// chứa trọn màn hình chính cỡ logic `main` (desktop, thanh bar hiện đủ trên mọi màn hình, kiểu
+/// "Replica of" của KDE). Làm tròn xuống tới bậc 1/120 (bậc của wp_fractional_scale) để cỡ logic không
+/// nhỏ hơn màn hình chính; giữ trong khoảng tỉ lệ cho phép.
+pub fn mirror_scale(pixels: (i32, i32), main: (i32, i32), (min, max): (f64, f64)) -> f64 {
+    if main.0 <= 0 || main.1 <= 0 || pixels.0 <= 0 || pixels.1 <= 0 {
+        return 1.0;
+    }
+    let fit = (pixels.0 as f64 / main.0 as f64).min(pixels.1 as f64 / main.1 as f64);
+    // Bớt một chút trước khi làm tròn xuống: phép chia số thực ra 1,0000000002 vẫn là 1.
+    ((fit * 120.0 + 1e-6).floor() / 120.0).clamp(min, max)
+}
+
 /// Trạng thái màn hình gọn, chỉ để tính chế độ: tên mọi màn hình đang cắm, màn hình chính, đang
 /// soi gương không, và các màn hình đang tắt.
 pub struct Displays<'a> {
@@ -100,6 +113,25 @@ impl Displays<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mirror_scale_fits_the_main_screen_inside_the_other() {
+        let limits = (0.5, 4.0);
+        // Màn ngoài 1920×1080 soi màn laptop 1366×768: tỉ lệ 1,4 (168/120), cỡ logic 1371×771 ≥ 1366×768.
+        let s = mirror_scale((1920, 1080), (1366, 768), limits);
+        assert_eq!(s, 168.0 / 120.0);
+        assert!((1920.0 / s).round() >= 1366.0 && (1080.0 / s).round() >= 768.0);
+        // Màn laptop soi màn ngoài: thu nhỏ, cỡ logic vẫn chứa được 1920×1080.
+        let s = mirror_scale((1366, 768), (1920, 1080), limits);
+        assert!(s < 1.0 && (1366.0 / s).round() >= 1920.0 && (768.0 / s).round() >= 1080.0, "{s}");
+        // Cùng cỡ: giữ 1, không bị làm tròn xuống 119/120.
+        assert_eq!(mirror_scale((1920, 1080), (1920, 1080), limits), 1.0);
+        // Màn chính đã phóng 2× (cỡ logic 960×540): màn phụ cùng độ phân giải cũng 2×.
+        assert_eq!(mirror_scale((1920, 1080), (960, 540), limits), 2.0);
+        // Cỡ lạ: không chia cho 0, giữ trong khoảng cho phép.
+        assert_eq!(mirror_scale((1920, 1080), (0, 0), limits), 1.0);
+        assert_eq!(mirror_scale((640, 480), (3840, 2160), limits), 0.5);
+    }
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|n| n.to_string()).collect()

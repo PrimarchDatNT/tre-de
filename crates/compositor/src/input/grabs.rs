@@ -25,7 +25,6 @@ use smithay::utils::{Logical, Point, Serial};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface};
 
-use crate::state::desks::float_area;
 use crate::domain::input::CursorShape;
 use crate::state::Comp;
 
@@ -198,7 +197,9 @@ impl Comp {
     /// phóng to.
     /// Gọi khi chuột di, và khi nhấn / nhả Shift lúc đang kéo.
     pub fn drag_preview(&mut self, id: WinId, pos: Point<f64, Logical>) {
-        let area = float_area(self.usable_rect());
+        // Màn hình dưới con trỏ: kéo sang màn hình ngoài rồi chạm mép là xếp trên màn hình đó.
+        let area = self.float_area_at(pos);
+        self.preview_area = Some(area);
         let shift = self.seat.get_keyboard().is_some_and(|k| k.modifier_state().shift);
         let split = if shift { self.desks.float_of(id).and_then(|f| f.split_target(id, pos.x, pos.y, area)) } else { None };
         self.split_preview = split.map(|d| (id, d));
@@ -219,15 +220,17 @@ impl Comp {
         }
         self.moving = None;
         // Thả chuột khi đang giữ Shift: chia đôi màn hình (hay ô của cửa sổ dưới con trỏ).
+        // Không hỏi vị trí chuột ở đây (Smithay đang giữ khoá của chuột): dùng vùng đã nhớ lúc xem trước.
+        let preview_area = self.preview_area.take();
         if let Some((id, drop)) = self.split_preview.take() {
-            let area = float_area(self.usable_rect());
+            let area = preview_area.unwrap_or_else(|| self.float_area_of(id));
             if let Some(f) = self.desks.float_of_mut(id) {
                 f.apply_split(id, drop, area);
             }
         }
         // Thả chuột khi đang chạm mép màn hình: xếp cửa sổ vào ô đang xem trước.
         if let Some((id, snap)) = self.snap_preview.take() {
-            let area = float_area(self.usable_rect());
+            let area = preview_area.unwrap_or_else(|| self.float_area_of(id));
             if let Some(f) = self.desks.float_of_mut(id) {
                 f.set_snap(id, Some(snap), area);
             }
@@ -318,7 +321,10 @@ impl PointerGrab<Comp> for MoveGrab {
     ) {
         handle.motion(data, None, event);
         let pos = event.location;
-        let area = float_area(data.usable_rect());
+        // Màn hình dưới con trỏ (mép dính, thôi xếp ô) và vùng bao mọi màn hình (kéo qua lại giữa
+        // các màn hình; thả ra thì cửa sổ được kéo vào trong màn hình của nó).
+        let area = data.float_area_at(pos);
+        let drag = data.float_drag_area();
         if self.snapped {
             let d = pos - self.origin;
             if d.x.hypot(d.y) < UNSNAP_DRAG {
@@ -334,7 +340,7 @@ impl PointerGrab<Comp> for MoveGrab {
                 let fx = (self.origin.x - before.x as f64) / before.w.max(1) as f64;
                 let x = pos.x - fx * target.w as f64;
                 let y = pos.y - (self.origin.y - before.y as f64).min(20.0);
-                floating.move_to(self.id, x.round() as i32, y.round() as i32, area);
+                floating.move_to(self.id, x.round() as i32, y.round() as i32, drag);
             }
             if let Some(g) = floating.geo(self.id) {
                 self.initial = (g.x, g.y);
@@ -348,7 +354,7 @@ impl PointerGrab<Comp> for MoveGrab {
         let y = (self.initial.1 as f64 + delta.y).round() as i32;
         let Some(floating) = data.desks.float_of_mut(self.id) else { return };
         let (x, y) = floating.magnet(self.id, x, y, area, MAGNET);
-        floating.move_to(self.id, x, y, area);
+        floating.move_to(self.id, x, y, drag);
         data.moving = Some(self.id);
         data.drag_preview(self.id, pos);
         data.arrange_soon();

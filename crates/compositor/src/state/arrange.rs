@@ -32,8 +32,8 @@ impl Comp {
         // Khe giữa các ô (mặc định không có, hoặc theo cấu hình): đặt trước khi tính bố cục.
         self.desks.tree.params.gap = crate::domain::config::gap_for(self.config.gaps) as f32;
         let usable = self.usable_rect();
-        // Toàn màn hình phủ cả desktop (một màn hình hoặc mọi màn hình đang bật).
-        let visible = self.desks.visible(usable, self.desktop_rect());
+        // Desktop 1, 2 trên màn hình chính; cửa sổ tự do và cửa sổ toàn màn hình theo màn hình của nó.
+        let visible = self.desks.visible(usable, &self.screen_rects(), &self.float_areas());
         let shown: HashSet<WinId> = visible.iter().map(|(id, _)| *id).collect();
         let hidden: Vec<Window> =
             self.desks.windows().filter(|(id, _)| !shown.contains(id)).map(|(_, w)| w.clone()).collect();
@@ -186,7 +186,7 @@ impl Comp {
         // Mô hình tính theo khung: cộng thêm thanh tiêu đề của compositor (nếu có).
         let top = self.deco_top(id);
         let (fw, fh) = (size.w, if size.h > 0 { size.h + top } else { 0 });
-        let area = float_area(self.usable_rect());
+        let area = self.float_area_of(id);
         // Desktop 3 đang ẩn: chỉ ghi lần vẽ đầu (để biết cỡ app chọn). Các lần khác có thể là cỡ cũ
         // từ desktop trước, chưa theo cỡ mới (app chưa nhận configure khi đang ẩn).
         if !self.desks.is_floating(id) {
@@ -197,16 +197,16 @@ impl Comp {
         }
         let parent = self.parent_frame(&w);
         let first = self.desks.float_of(id).is_some_and(|f| f.geo(id).is_none());
-        // Cửa sổ nổi không cha (trình quản lý tiến trình, hộp công cụ) mở lần đầu trên màn hình
-        // chứa con trỏ; hộp thoại có cha thì vào giữa cửa sổ cha như cũ. Tính trước khi mượn
-        // `float_of_mut` ở dưới (borrow checker).
-        let first_area = if first && parent.is_none() && self.desks.is_popup(id) {
-            self.popup_area()
-        } else {
-            area
+        // Mở lần đầu: hộp thoại vào giữa cửa sổ cha, trên màn hình của cửa sổ cha; cửa sổ không cha
+        // (trình quản lý tiến trình, hộp công cụ, cửa sổ mới ở Desktop 3) trên màn hình chứa con trỏ,
+        // kiểu JetBrains Toolbox. Tính trước khi mượn `float_of_mut` ở dưới (borrow checker).
+        let area = match (first, parent) {
+            (true, Some(p)) => self.float_area_at(Point::from(((p.loc.x + p.size.w / 2) as f64, (p.loc.y + p.size.h / 2) as f64))),
+            (true, None) => self.popup_area(),
+            _ => area,
         };
         let Some(f) = self.desks.float_of_mut(id) else { return };
-        let mut changed = f.committed(id, fw, fh, first_area);
+        let mut changed = f.committed(id, fw, fh, area);
         if let (true, Some(p), Some(g)) = (first, parent, f.geo(id)) {
             // Hộp thoại mở lần đầu: vào giữa cửa sổ cha (vẫn giữ trong màn hình).
             f.move_to(id, p.loc.x + (p.size.w - g.w) / 2, p.loc.y + (p.size.h - g.h) / 2, area);
@@ -219,25 +219,13 @@ impl Comp {
         }
     }
 
-    /// Vùng (màn hình) cho cửa sổ nổi mở lần đầu: màn hình chứa con trỏ cắt theo vùng dùng được,
-    /// không có con trỏ thì cả vùng. Phần luật thuần ở `domain::popup`.
+    /// Vùng (màn hình) cho cửa sổ nổi mở lần đầu: màn hình chứa con trỏ (trừ thanh bar), không có
+    /// con trỏ thì màn hình chính.
     fn popup_area(&self) -> layout::Geo {
-        use crate::domain::popup;
-        use layout::Geo;
-        let usable = self.usable_rect();
-        let base = popup::Rect { x: usable.loc.x, y: usable.loc.y, w: usable.size.w, h: usable.size.h };
-        let screens: Vec<popup::Rect> = self
-            .space
-            .outputs()
-            .filter_map(|o| self.space.output_geometry(o))
-            .map(|g| popup::Rect { x: g.loc.x, y: g.loc.y, w: g.size.w, h: g.size.h })
-            .collect();
-        let pointer = self.seat.get_pointer().map(|p| {
-            let l = p.current_location();
-            (l.x as i32, l.y as i32)
-        });
-        let r = popup::popup_area(base, &screens, pointer);
-        Geo::new(r.x, r.y, r.w, r.h)
+        match self.seat.get_pointer() {
+            Some(p) => self.float_area_at(p.current_location()),
+            None => float_area(self.usable_rect()),
+        }
     }
 
     /// Khung đang hiện của cửa sổ cha (hộp thoại), nếu cửa sổ cha đang hiện.

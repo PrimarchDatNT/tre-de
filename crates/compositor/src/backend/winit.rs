@@ -106,7 +106,9 @@ pub fn init_winit(event_loop: &mut EventLoop<LoopData>, data: &mut LoopData) -> 
                             return;
                         }
                     }
-                    damage_tracker.render_output(renderer, &mut framebuffer, 0, &elements, CLEAR).expect("vẽ màn hình");
+                    let states = damage_tracker.render_output(renderer, &mut framebuffer, 0, &elements, CLEAR).expect("vẽ màn hình").states;
+                    // Màn hình chính của từng cửa sổ, để `send_frames` báo vẽ đúng nhịp.
+                    state.update_primary_outputs(&output, &states);
                 }
                 backend.submit(Some(&[damage])).expect("đưa khung hình lên");
                 if state.lock.awaiting(&output) {

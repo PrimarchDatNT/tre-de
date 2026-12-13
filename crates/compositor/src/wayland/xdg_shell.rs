@@ -12,7 +12,7 @@ use smithay::input::Seat;
 use smithay::reexports::wayland_server::protocol::wl_seat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay::utils::Serial;
+use smithay::utils::{Point, Serial};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler, XdgShellState,
@@ -20,7 +20,7 @@ use smithay::wayland::shell::xdg::{
 };
 use smithay::delegate_xdg_shell;
 
-use crate::state::desks::{Desk, float_area};
+use crate::state::desks::Desk;
 use crate::input::grabs::Edges;
 use crate::state::Comp;
 use layout::WinId;
@@ -227,7 +227,8 @@ impl Comp {
 
     fn set_maximized(&mut self, surface: &ToplevelSurface, on: bool) {
         if let Some(id) = self.desks.id_of(surface.wl_surface()) {
-            let area = float_area(self.usable_rect());
+            // Phóng to trên màn hình đang chứa cửa sổ.
+            let area = self.float_area_of(id);
             if !self.desks.is_placed(id) {
                 // Xin trước lần commit đầu (app nhớ lần trước đang phóng to; app X11 ghi sẵn
                 // `_NET_WM_STATE`, xwayland-satellite đi kèm TRE chuyển thành yêu cầu này): xếp ở
@@ -369,7 +370,10 @@ impl Comp {
         let Some(id) = self.desks.id_of(&root) else { return };
         let Some(window) = self.desks.window(id) else { return };
         let Some(window_geo) = self.space.element_geometry(window) else { return };
-        let mut target = self.desktop_rect();
+        // Menu giữ trong màn hình chứa cửa sổ của nó (không lọt sang màn hình kia hay xuống khe dưới
+        // màn hình thấp hơn).
+        let center = Point::from((window_geo.loc.x + window_geo.size.w / 2, window_geo.loc.y + window_geo.size.h / 2));
+        let mut target = self.screen_rects().into_iter().find(|r| r.contains(center)).unwrap_or_else(|| self.output_rect());
         target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
         target.loc -= window_geo.loc;
         popup.with_pending_state(|state| {

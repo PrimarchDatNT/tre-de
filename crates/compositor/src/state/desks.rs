@@ -496,12 +496,17 @@ impl<W> Desks<W> {
     }
 
     /// Các cửa sổ đang hiện và vị trí của chúng trên màn hình, dưới cùng trước: cửa sổ của desktop
-    /// đang xem, rồi tới lớp nổi. Có cửa sổ toàn màn hình thì chỉ nó, phủ cả màn hình `full`.
-    pub fn visible(&mut self, usable: Rectangle32, full: Rectangle32) -> Vec<(WinId, Rectangle32)> {
-        if let Some(id) = self.shown_fullscreen() {
-            self.targets = [(id, full)].into_iter().collect();
-            return vec![(id, full)];
-        }
+    /// đang xem, rồi tới lớp nổi.
+    ///
+    /// Nhiều màn hình: `usable` là vùng của màn hình chính (Desktop 1, 2 xếp trên đó); `screens` là
+    /// cả từng màn hình đang bật, màn hình chính trước; `floats` là vùng dùng được của từng màn hình
+    /// cho cửa sổ tự do (Desktop 3, lớp nổi), mỗi cửa sổ ở trên màn hình chứa tâm của nó. `screens`,
+    /// `floats` rỗng thì chỉ có `usable`.
+    ///
+    /// Có cửa sổ toàn màn hình thì nó phủ màn hình của nó ([`Desks::fullscreen_screen`]); các cửa sổ
+    /// khác trên màn hình đó ẩn, màn hình khác vẫn hiện như thường.
+    pub fn visible(&mut self, usable: Rectangle32, screens: &[Rectangle32], floats: &[Geo]) -> Vec<(WinId, Rectangle32)> {
+        let floats: Vec<Geo> = if floats.is_empty() { vec![float_area(usable)] } else { floats.to_vec() };
         let mut list = match self.desk {
             Desk::One => self.tabs.active().map(|id| vec![(id, usable)]).unwrap_or_default(),
             // Phóng to tạm: như Desktop 1, cửa sổ đang chọn chiếm cả vùng, không chừa lề.
@@ -518,12 +523,35 @@ impl<W> Desks<W> {
                     .collect()
             }
             Desk::Three => {
-                self.floating.visible(float_area(usable)).into_iter().map(|p| (p.id, from_geo(p.geo))).collect()
+                self.floating.visible_in(&floats).into_iter().map(|p| (p.id, from_geo(p.geo))).collect()
             }
         };
-        list.extend(self.popups.visible(float_area(usable)).into_iter().map(|p| (p.id, from_geo(p.geo))));
+        list.extend(self.popups.visible_in(&floats).into_iter().map(|p| (p.id, from_geo(p.geo))));
+        if let Some(id) = self.shown_fullscreen() {
+            let full = self.fullscreen_screen(id, usable, screens);
+            let covered = |r: &Rectangle32| {
+                let c = (r.loc.x + r.size.w / 2, r.loc.y + r.size.h / 2);
+                full.contains(c)
+            };
+            list.retain(|(w, r)| *w != id && !covered(r));
+            list.push((id, full));
+        }
         self.targets = list.iter().copied().collect();
         list
+    }
+
+    /// Màn hình mà cửa sổ toàn màn hình `id` phủ: cửa sổ tự do (Desktop 3, lớp nổi) trên màn hình
+    /// đang chứa nó, cửa sổ Desktop 1, 2 trên màn hình chính (`screens[0]`, không có thì `usable`).
+    pub fn fullscreen_screen(&self, id: WinId, usable: Rectangle32, screens: &[Rectangle32]) -> Rectangle32 {
+        let main = screens.first().copied().unwrap_or(usable);
+        let Some(g) = self.float_of(id).and_then(|f| f.geo(id)) else { return main };
+        let geos: Vec<Geo> = screens.iter().map(|r| float_area(*r)).collect();
+        layout::area_for(g, &geos).map_or(main, from_geo)
+    }
+
+    /// Cửa sổ toàn màn hình đang hiện phủ màn hình `screen` (để ẩn thanh bar trên màn hình đó).
+    pub fn fullscreen_covers(&self, screen: Rectangle32) -> bool {
+        self.shown_fullscreen().and_then(|id| self.targets.get(&id)).is_some_and(|r| *r == screen)
     }
 
     pub fn target(&self, id: WinId) -> Option<Rectangle32> {
@@ -600,7 +628,7 @@ mod tests {
 
     fn visible(d: &mut Desks<&'static str>) -> Vec<(WinId, Rectangle32)> {
         let ((x, y, w, h), (fx, fy, fw, fh)) = (USABLE, FULL);
-        d.visible(rect(x, y, w, h), rect(fx, fy, fw, fh))
+        d.visible(rect(x, y, w, h), &[rect(fx, fy, fw, fh)], &[])
     }
 
     #[test]
@@ -745,6 +773,47 @@ mod tests {
         assert_eq!(d.shown_fullscreen(), None);
         assert_eq!(d.remove_with_parent(b, None), Some("b"));
         assert!(!d.set_fullscreen(b, true), "cửa sổ không còn thì thôi");
+    }
+
+    /// Màn hình chính 1000×700 (thanh bar 34 px) bên trái, màn hình ngoài 1920×1080 bên phải.
+    fn two_screens(d: &mut Desks<&'static str>) -> Vec<(WinId, Rectangle32)> {
+        let (x, y, w, h) = USABLE;
+        let screens = [rect(0, 0, 1000, 700), rect(1000, 0, 1920, 1080)];
+        let floats = [Geo::new(x, y, w, h), Geo::new(1000, 0, 1920, 1080)];
+        d.visible(rect(x, y, w, h), &screens, &floats)
+    }
+
+    #[test]
+    fn two_screens_keep_tiles_on_the_main_screen_and_fullscreen_on_its_own_screen() {
+        let mut d = Desks::new();
+        let a = open(&mut d, "a");
+        let b = open(&mut d, "b");
+        // Desktop 2 xếp ô trên màn hình chính, không vắt sang màn hình ngoài.
+        let main = rect(0, 0, 1000, 700);
+        for (_, r) in two_screens(&mut d) {
+            assert!(main.contains_rect(r), "{r:?}");
+        }
+        // Cửa sổ nổi (lớp nổi) kéo sang màn hình ngoài rồi xin toàn màn hình: phủ màn hình ngoài,
+        // các ô trên màn hình chính vẫn hiện, thanh bar trên màn hình chính không bị che.
+        let p = d.add("player");
+        assert!(d.make_popup(p));
+        d.popups.committed(p, 640, 360, Geo::new(0, 34, 1000, 666));
+        d.popups.move_to(p, 1500, 300, Geo::new(0, 0, 2920, 1080));
+        assert!(d.set_fullscreen(p, true));
+        let shown = two_screens(&mut d);
+        let external = rect(1000, 0, 1920, 1080);
+        assert_eq!(shown.last(), Some(&(p, external)));
+        assert!(shown.iter().any(|(id, _)| *id == a) && shown.iter().any(|(id, _)| *id == b));
+        assert!(d.fullscreen_covers(external) && !d.fullscreen_covers(main));
+        // Cửa sổ Desktop 2 xin toàn màn hình: phủ màn hình chính, che các ô ở đó.
+        assert!(d.set_fullscreen(p, false));
+        assert!(d.set_fullscreen(a, true));
+        d.focus(a);
+        let shown = two_screens(&mut d);
+        assert_eq!(shown.last(), Some(&(a, main)));
+        assert!(!shown.iter().any(|(id, _)| *id == b), "ô khác trên màn hình chính bị che");
+        assert!(shown.iter().any(|(id, _)| *id == p), "cửa sổ nổi ở màn hình ngoài vẫn hiện");
+        assert!(d.fullscreen_covers(main));
     }
     #[test]
     fn zoom_shows_the_focused_tile_over_the_whole_area() {

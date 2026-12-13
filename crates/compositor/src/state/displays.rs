@@ -254,7 +254,7 @@ impl Comp {
         }
         // Chọn một màn hình đang tắt: bật nó lên luôn (như KDE).
         if self.outputs_off.remove(&output.name()) {
-            self.backend.set_output_enabled(&output, true);
+            self.power_output(&output, true);
         }
         self.primary = Some(output.name());
         self.outputs_changed();
@@ -301,7 +301,7 @@ impl Comp {
             if !self.outputs_off.remove(&output.name()) {
                 return ConfigureResult { ok: true, message: format!("Màn hình {} vốn đang bật", output.name()), confirm_secs: None };
             }
-            self.backend.set_output_enabled(&output, true);
+            self.power_output(&output, true);
             self.outputs_changed();
             return ConfigureResult { ok: true, message: format!("Đã bật màn hình {}", output.name()), confirm_secs: None };
         }
@@ -309,7 +309,7 @@ impl Comp {
             return fail("không thể tắt màn hình cuối cùng đang bật");
         }
         self.outputs_off.insert(output.name());
-        self.backend.set_output_enabled(&output, false);
+        self.power_output(&output, false);
         // Thanh bar hay bề mặt layer-shell khác trên màn hình này chuyển sang màn hình chính.
         self.orphan_layers_of(&output);
         self.outputs_changed();
@@ -337,7 +337,9 @@ impl Comp {
             return fail("không có màn hình thứ hai");
         };
         eprintln!("Super+P: chế độ hiển thị {} → {}.", displays.current().name(), next.name());
-        self.apply_mode(next);
+        if !self.apply_mode(next) {
+            return fail("không đổi được chế độ hiển thị");
+        }
         ConfigureResult { ok: true, message: format!("Đã chuyển sang chế độ {}", next.name()), confirm_secs: None }
     }
 
@@ -354,71 +356,59 @@ impl Comp {
         if self.output_change.is_some() {
             self.revert_output(true);
         }
-        self.apply_mode(mode);
+        if !self.apply_mode(mode) {
+            return fail("cần ít nhất hai màn hình cho chế độ này");
+        }
         eprintln!("Chế độ hiển thị: {}.", mode.name());
         ConfigureResult { ok: true, message: format!("Đã chuyển sang chế độ {}", mode.name()), confirm_secs: None }
     }
 
     /// Áp một chế độ hiển thị: bật / tắt từng màn hình và đặt soi gương cho khớp (Super+P và lệnh
-    /// `set_mode` dùng chung).
-    fn apply_mode(&mut self, mode: crate::domain::display_modes::Mode) {
+    /// `set_mode` dùng chung). Màn hình chính là màn hình đã chọn nếu còn cắm, không thì màn hình đang
+    /// bật đầu tiên. Dưới hai màn hình thì "chỉ màn hình chính / ngoài" không làm gì (không bao giờ tắt
+    /// màn hình cuối cùng). Trả về `false` nếu không đổi được.
+    fn apply_mode(&mut self, mode: crate::domain::display_modes::Mode) -> bool {
         use crate::domain::display_modes::Mode;
-        let names: Vec<String> = self.space.outputs().map(|o| o.name()).collect();
+        let all: Vec<Output> = self.space.outputs().cloned().collect();
+        let names: Vec<String> = all.iter().map(|o| o.name()).collect();
         let primary = match &self.primary {
             Some(p) if names.contains(p) => p.clone(),
             _ => self.main_output().map(|o| o.name()).unwrap_or_default(),
         };
-        let all: Vec<Output> = self.space.outputs().cloned().collect();
-        match mode {
-            Mode::Extend => {
-                self.mirror = false;
-                for o in &all {
-                    if self.outputs_off.remove(&o.name()) {
-                        self.backend.set_output_enabled(o, true);
-                    }
-                }
-            }
-            Mode::Mirror => {
-                self.mirror = true;
-                for o in &all {
-                    if self.outputs_off.remove(&o.name()) {
-                        self.backend.set_output_enabled(o, true);
-                    }
-                }
-            }
-            Mode::OnlyPrimary => {
-                self.mirror = false;
-                for o in &all {
-                    let keep = Some(o.name().as_str()) == self.primary.as_deref() || (self.primary.is_none() && o.name() == primary);
-                    if !keep && self.outputs_off.insert(o.name()) {
-                        self.backend.set_output_enabled(o, false);
-                    } else if keep {
-                        self.outputs_off.remove(&o.name());
-                        self.backend.set_output_enabled(o, true);
-                    }
-                }
-            }
-            Mode::OnlyExternal => {
-                self.mirror = false;
-                for o in &all {
-                    let is_primary = Some(o.name().as_str()) == self.primary.as_deref() || (self.primary.is_none() && o.name() == primary);
-                    if is_primary && self.outputs_off.insert(o.name()) {
-                        self.backend.set_output_enabled(o, false);
-                    } else if !is_primary {
-                        self.outputs_off.remove(&o.name());
-                        self.backend.set_output_enabled(o, true);
-                    }
-                }
+        // Màn hình nào bật ở chế độ này.
+        let on = |name: &str| match mode {
+            Mode::Extend | Mode::Mirror => true,
+            Mode::OnlyPrimary => name == primary,
+            Mode::OnlyExternal => name != primary,
+        };
+        if !names.iter().any(|n| on(n)) || (matches!(mode, Mode::OnlyPrimary | Mode::OnlyExternal) && names.len() < 2) {
+            return false;
+        }
+        self.mirror = mode == Mode::Mirror;
+        // Bật trước rồi mới tắt: lúc nào cũng còn ít nhất một màn hình sáng.
+        for o in all.iter().filter(|o| on(&o.name())) {
+            if self.outputs_off.remove(&o.name()) {
+                self.power_output(o, true);
             }
         }
-        // Thanh bar ở màn hình vừa tắt: chuyển sang màn hình đang bật (màn hình chính nếu còn bật).
-        let on_names: std::collections::HashSet<String> = self.enabled_outputs().into_iter().map(|o| o.name()).collect();
-        for o in all {
-            if !on_names.contains(&o.name()) {
-                self.orphan_layers_of(&o);
+        for o in all.iter().filter(|o| !on(&o.name())) {
+            if self.outputs_off.insert(o.name()) {
+                self.power_output(o, false);
             }
+            // Bề mặt layer-shell xin riêng màn hình vừa tắt: chuyển sang màn hình chính.
+            self.orphan_layers_of(o);
         }
         self.outputs_changed();
+        true
+    }
+
+    /// Bật / tắt riêng một màn hình (đèn nền, CRTC). Tắt thì các bề mặt đang lấy nó làm màn hình chính
+    /// được chuyển sang màn hình còn bật (`forget_primary_output`), để vẫn được báo vẽ đúng nhịp.
+    fn power_output(&mut self, output: &Output, on: bool) {
+        self.backend.set_output_enabled(output, on);
+        if !on {
+            self.forget_primary_output(output);
+        }
     }
 
     /// Hết giờ mà chưa xác nhận (hoặc sắp đổi màn hình khác): quay về chế độ, tỉ lệ cũ. `cancel_timer`:

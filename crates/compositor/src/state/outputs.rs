@@ -14,7 +14,7 @@ use smithay::utils::IsAlive;
 use smithay::output::{Mode, Output, Scale};
 use smithay::reexports::wayland_server::backend::GlobalId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Rectangle, Transform};
+use smithay::utils::Transform;
 use smithay::wayland::compositor::{
     SurfaceData, TraversalAction, send_surface_state, with_surface_tree_downward,
 };
@@ -66,24 +66,6 @@ impl Comp {
             .into_iter()
             .find(|o| Some(o.name().as_str()) == primary.as_deref())
             .or_else(|| self.enabled_outputs().into_iter().next())
-    }
-
-    /// Vùng của mọi màn hình đang bật gộp lại: chế độ mở rộng thì desktop trải rộng các màn hình,
-    /// soi gương thì các màn hình trùng nhau nên vẫn chỉ là vùng màn hình chính.
-    pub fn desktop_rect(&self) -> Rectangle32 {
-        let geos: Vec<Rectangle32> = self
-            .enabled_outputs()
-            .into_iter()
-            .filter_map(|o| self.space.output_geometry(&o))
-            .collect();
-        if geos.is_empty() {
-            return Rectangle::from_size((1280, 800).into());
-        }
-        let min_x = geos.iter().map(|g| g.loc.x).min().unwrap_or(0);
-        let min_y = geos.iter().map(|g| g.loc.y).min().unwrap_or(0);
-        let max_x = geos.iter().map(|g| g.loc.x + g.size.w).max().unwrap_or(0);
-        let max_y = geos.iter().map(|g| g.loc.y + g.size.h).max().unwrap_or(0);
-        Rectangle::new((min_x, min_y).into(), ((max_x - min_x).max(1), (max_y - min_y).max(1)).into())
     }
 
     fn output_under_pointer(&self) -> Option<Output> {
@@ -148,6 +130,25 @@ impl Comp {
         self.orphan_layers.extend(layers);
     }
 
+    /// Bề mặt layer-shell đi theo màn hình chính (`follow_main`: thanh bar, bảng của nó…) đang nằm trên
+    /// màn hình khác (vừa đổi màn hình chính bằng ngôi sao, Super+P, hay màn hình chính vừa bật lại):
+    /// gỡ ra để `place_orphan_layers` đặt lên màn hình chính. Không thì thanh bar ở lại màn hình cũ mà
+    /// chuột chỉ dò bề mặt của màn hình chính (`surface_under`): thanh bar không bấm được.
+    fn rehome_main_layers(&mut self) {
+        self.follow_main.retain(|l| l.alive());
+        let Some(main) = self.main_output() else { return };
+        let others: Vec<Output> = self.space.outputs().filter(|o| **o != main).cloned().collect();
+        for o in others {
+            let mut map = layer_map_for_output(&o);
+            let moving: Vec<LayerSurface> = map.layers().filter(|l| self.follow_main.contains(l)).cloned().collect();
+            for layer in &moving {
+                map.unmap_layer(layer);
+            }
+            drop(map);
+            self.orphan_layers.extend(moving);
+        }
+    }
+
     /// Đặt các bề mặt layer-shell đang chờ lên màn hình chính (nếu đã có màn hình).
     pub fn place_orphan_layers(&mut self) {
         if self.orphan_layers.is_empty() {
@@ -165,9 +166,11 @@ impl Comp {
 
     /// Xếp các màn hình sau khi cắm/rút, đổi tỉ lệ, đổi màn hình chính, soi gương / mở rộng, tắt /
     /// bật một màn hình. Mở rộng: màn hình chính nằm bên trái, các màn hình còn lại xếp cạnh theo
-    /// tên cổng. Soi gương: mọi màn hình trùng nhau ở (0, 0). Màn hình đang tắt giữ nguyên vị trí
-    /// (không vẽ gì lên nó).
+    /// tên cổng. Soi gương: mọi màn hình trùng nhau ở (0, 0), màn hình phụ đổi tỉ lệ cho hiện trọn
+    /// màn hình chính (`apply_mirror_scales`). Màn hình đang tắt xếp tiếp bên phải các màn hình đang
+    /// bật, không chồng lên chúng (app không bị báo là đang nằm trên màn hình tắt).
     pub fn outputs_changed(&mut self) {
+        self.rehome_main_layers();
         self.place_orphan_layers();
         // Màn hình đã rút: quên việc nó từng bị tắt (cắm lại thì bật như thường).
         self.outputs_off.retain(|name| self.space.outputs().any(|o| &o.name() == name));
@@ -178,23 +181,65 @@ impl Comp {
             let b_primary = Some(b.name().as_str()) == primary.as_deref();
             b_primary.cmp(&a_primary).then_with(|| a.name().cmp(&b.name()))
         });
-        let mirror = self.mirror;
+        let mirror = self.mirror && outputs.len() > 1;
+        self.apply_mirror_scales(&outputs, mirror);
+        let off: Vec<Output> = self.space.outputs().filter(|o| !outputs.contains(o)).cloned().collect();
         let mut x = 0;
-        for o in &outputs {
-            let loc = if mirror { (0, 0) } else { (x, 0) };
+        for (i, o) in outputs.iter().chain(off.iter()).enumerate() {
+            let enabled = i < outputs.len();
+            let loc = if mirror && enabled { (0, 0) } else { (x, 0) };
             if o.current_location() != loc.into() {
                 o.change_current_state(None, None, None, Some(loc.into()));
             }
             if self.space.output_geometry(o).is_none_or(|g| g.loc != loc.into()) {
                 self.space.map_output(o, loc);
             }
-            x += self.space.output_geometry(o).map_or(0, |g: Rectangle32| g.size.w);
+            let w = self.space.output_geometry(o).map_or(0, |g: Rectangle32| g.size.w);
+            x = if mirror && enabled { x.max(w) } else { x + w };
             layer_map_for_output(o).arrange();
         }
         self.resize_lock_surfaces();
         self.check_lock_confirmed();
         self.arrange();
         self.queue_redraw();
+    }
+
+    /// Soi gương (`mirror`, `outputs[0]` là màn hình chính): các màn hình còn lại đổi tỉ lệ để cỡ logic
+    /// vừa đủ chứa màn hình chính (`domain::display_modes::mirror_scale`), nên desktop và thanh bar
+    /// hiện trọn trên mọi màn hình dù độ phân giải khác nhau. Tỉ lệ cũ được nhớ và trả lại khi thôi soi
+    /// gương (hay khi màn hình đó thành màn hình chính).
+    fn apply_mirror_scales(&mut self, outputs: &[Output], mirror: bool) {
+        use crate::domain::config::{MAX_SCALE, MIN_SCALE};
+        use crate::domain::display_modes::mirror_scale;
+        let set = |o: &Output, scale: f64| {
+            if (o.current_scale().fractional_scale() - scale).abs() > 1e-9 {
+                o.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
+            }
+        };
+        let keep: Vec<String> = if mirror { outputs.iter().skip(1).map(|o| o.name()).collect() } else { Vec::new() };
+        let restore: Vec<(String, f64)> = self.mirror_scales.iter().filter(|(n, _)| !keep.contains(n)).map(|(n, s)| (n.clone(), *s)).collect();
+        for (name, scale) in restore {
+            self.mirror_scales.remove(&name);
+            if let Some(o) = self.space.outputs().find(|o| o.name() == name).cloned() {
+                set(&o, scale);
+                eprintln!("Màn hình {name}: thôi soi gương, về tỉ lệ {scale}.");
+            }
+        }
+        if !mirror {
+            return;
+        }
+        let Some(main) = outputs.first() else { return };
+        let Some(main_size) = self.space.output_geometry(main).map(|g| g.size) else { return };
+        for o in &outputs[1..] {
+            let Some(mode) = o.current_mode() else { continue };
+            let px = o.current_transform().transform_size(mode.size);
+            let scale = mirror_scale((px.w, px.h), (main_size.w, main_size.h), (MIN_SCALE, MAX_SCALE));
+            self.mirror_scales.entry(o.name()).or_insert_with(|| o.current_scale().fractional_scale());
+            if (o.current_scale().fractional_scale() - scale).abs() > 1e-9 {
+                eprintln!("Màn hình {}: soi gương màn hình {}, tỉ lệ {scale}.", o.name(), main.name());
+            }
+            set(o, scale);
+        }
     }
 
     /// Báo tỉ lệ cho mọi bề mặt: cửa sổ (cả cửa sổ đang ẩn, để lúc hiện đã đúng tỉ lệ) kèm menu

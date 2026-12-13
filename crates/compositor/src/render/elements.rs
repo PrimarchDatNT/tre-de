@@ -41,19 +41,25 @@ pub struct Scene<'a> {
     pub decor: &'a DecoCache,
     /// Đang có cửa sổ toàn màn hình: ẩn thanh bar.
     pub hide_bar: bool,
+    /// Đang soi gương: màn hình chính. Các màn hình khác vẽ thêm bề mặt layer-shell của nó (thanh bar,
+    /// hình nền), vì mỗi bề mặt layer-shell chỉ thuộc một màn hình.
+    pub mirror_of: Option<Output>,
 }
 
 impl Scene<'_> {
     /// Phần cảnh của màn hình `output` (chưa có con trỏ), có thêm `overlay` (vạch trên khe) trên
     /// cùng. Đang khoá thì chỉ có bề mặt của chương trình khoá.
     pub fn elements(&self, renderer: &mut GlesRenderer, output: &Output, overlay: Vec<SolidColorRenderElement>) -> Result<Vec<OutputElement>, String> {
-        scene_elements(renderer, output, self.space, self.lock, overlay, self.decor, self.hide_bar)
+        let mirror_of = self.mirror_of.as_ref().filter(|m| *m != output);
+        scene_elements(renderer, output, mirror_of, self.space, self.lock, overlay, self.decor, self.hide_bar)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scene_elements(
     renderer: &mut GlesRenderer,
     output: &Output,
+    mirror_of: Option<&Output>,
     space: &Space<Window>,
     lock: &Lock,
     overlay: Vec<SolidColorRenderElement>,
@@ -81,12 +87,23 @@ fn scene_elements(
         .ok_or_else(|| format!("màn hình {} chưa có chế độ hiển thị", output.name()))?;
     elements.extend(overlay.into_iter().map(OutputElement::Solid));
 
-    let layers = layer_map_for_output(output);
-    let (lower, upper): (Vec<&LayerSurface>, Vec<&LayerSurface>) =
-        layers.layers().rev().partition(|l| matches!(l.layer(), Layer::Background | Layer::Bottom));
-    let layer_elements = |renderer: &mut GlesRenderer, list: Vec<&LayerSurface>, elements: &mut Vec<OutputElement>| {
-        for layer in list.into_iter().filter(|l| !hidden_layer(l, hide_bar)) {
-            let Some(geo) = layers.layer_geometry(layer) else { continue };
+    // Bề mặt layer-shell của màn hình này, rồi (soi gương) của màn hình chính: cùng toạ độ vì mọi màn
+    // hình nằm ở (0, 0).
+    let maps: Vec<_> = std::iter::once(output).chain(mirror_of).map(layer_map_for_output).collect();
+    let (mut lower, mut upper): (Vec<(&LayerSurface, Rectangle<i32, Logical>)>, Vec<(&LayerSurface, Rectangle<i32, Logical>)>) =
+        (Vec::new(), Vec::new());
+    for map in &maps {
+        for layer in map.layers().rev() {
+            let Some(geo) = map.layer_geometry(layer) else { continue };
+            if matches!(layer.layer(), Layer::Background | Layer::Bottom) {
+                lower.push((layer, geo));
+            } else {
+                upper.push((layer, geo));
+            }
+        }
+    }
+    let layer_elements = |renderer: &mut GlesRenderer, list: Vec<(&LayerSurface, Rectangle<i32, Logical>)>, elements: &mut Vec<OutputElement>| {
+        for (layer, geo) in list.into_iter().filter(|(l, _)| !hidden_layer(l, hide_bar)) {
             let els: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
                 layer.render_elements(renderer, geo.loc.to_physical_precise_round(scale), Scale::from(scale), 1.0);
             elements.extend(els.into_iter().map(OutputElement::Surface));

@@ -56,6 +56,27 @@ impl Geo {
         let h = (self.bottom().min(o.bottom()) - self.y.max(o.y)).max(0) as i64;
         w * h
     }
+
+    /// Tâm (làm tròn xuống).
+    pub fn center(&self) -> (i32, i32) {
+        (self.x + self.w / 2, self.y + self.h / 2)
+    }
+}
+
+/// Vùng (màn hình) mà khung `g` thuộc về trong `areas`: vùng chứa tâm của nó; tâm lọt ra ngoài mọi
+/// vùng (khe dưới màn hình thấp hơn khi hai màn hình khác cao, màn hình vừa tắt) thì vùng gần tâm
+/// nhất. `None` khi `areas` rỗng.
+pub fn area_for(g: Geo, areas: &[Geo]) -> Option<Geo> {
+    let (cx, cy) = g.center();
+    if let Some(a) = areas.iter().find(|a| a.contains(cx, cy)) {
+        return Some(*a);
+    }
+    let dist = |a: &Geo| {
+        let dx = (a.x - cx).max(cx - (a.right() - 1)).max(0) as i64;
+        let dy = (a.y - cy).max(cy - (a.bottom() - 1)).max(0) as i64;
+        dx * dx + dy * dy
+    };
+    areas.iter().min_by_key(|a| dist(a)).copied()
 }
 
 /// Ô cố định trong vùng mà một cửa sổ có thể được xếp vào.
@@ -577,6 +598,12 @@ impl Floating {
     /// Các cửa sổ đang hiện, dưới cùng trước. Cỡ trong `geo` là cỡ cần báo cho app. Cửa sổ xếp ô
     /// luôn theo ô của vùng (kể cả khi vùng đổi), cửa sổ khác được kéo vào trong vùng nếu lọt ra.
     pub fn visible(&mut self, area: Geo) -> Vec<Placed> {
+        self.visible_in(&[area])
+    }
+
+    /// Như [`Floating::visible`] khi có nhiều màn hình: mỗi cửa sổ ở trong vùng của màn hình chứa
+    /// tâm của nó ([`area_for`]), xếp ô (nửa, phóng to…) theo vùng đó. `areas` rỗng thì không hiện gì.
+    pub fn visible_in(&mut self, areas: &[Geo]) -> Vec<Placed> {
         let mut out = Vec::new();
         for &id in &self.stack {
             let Some(e) = self.entries.iter_mut().find(|e| e.id == id) else { continue };
@@ -584,6 +611,8 @@ impl Floating {
             if e.minimized {
                 continue;
             }
+            let (w, h) = e.size(geo);
+            let Some(area) = area_for(Geo::new(geo.x, geo.y, w, h), areas) else { continue };
             let g = match e.snap {
                 Some(t) => {
                     let r = t.rect(area);
@@ -1030,5 +1059,48 @@ mod tests {
     fn a_split_rect_stays_inside_a_smaller_area() {
         let r = Snap::Rect(Geo::new(0, 0, 800, 1000)).rect(Geo::new(0, 40, 1600, 960));
         assert_eq!(r, Geo::new(0, 40, 800, 960));
+    }
+
+    /// Màn laptop 1366×768 (trừ thanh bar 34) bên trái, màn ngoài 1920×1080 bên phải.
+    const LAPTOP: Geo = Geo::new(0, 34, 1366, 734);
+    const EXTERNAL: Geo = Geo::new(1366, 0, 1920, 1080);
+
+    #[test]
+    fn area_for_picks_the_screen_under_the_center() {
+        let areas = [LAPTOP, EXTERNAL];
+        assert_eq!(area_for(Geo::new(100, 100, 400, 300), &areas), Some(LAPTOP));
+        assert_eq!(area_for(Geo::new(2000, 200, 400, 300), &areas), Some(EXTERNAL));
+        // Vắt qua ranh giới: theo tâm.
+        assert_eq!(area_for(Geo::new(1200, 100, 400, 300), &areas), Some(EXTERNAL));
+        // Tâm lọt xuống khe dưới màn laptop (không màn hình nào): màn gần nhất.
+        assert_eq!(area_for(Geo::new(100, 800, 400, 300), &areas), Some(LAPTOP));
+        assert_eq!(area_for(Geo::new(1000, 900, 600, 200), &areas), Some(EXTERNAL));
+        assert_eq!(area_for(Geo::new(0, 0, 10, 10), &[]), None);
+    }
+
+    #[test]
+    fn floating_windows_stay_on_their_own_screen() {
+        let mut f = Floating::new();
+        let areas = [LAPTOP, EXTERNAL];
+        open(&mut f, 1, 400, 300);
+        open(&mut f, 2, 400, 300);
+        f.move_to(2, 2000, 200, Geo::new(0, 0, 3286, 1080));
+        // Cửa sổ 2 kéo sang màn ngoài: ở đó, không bị kéo về màn laptop.
+        let placed: Vec<(WinId, Geo)> = f.visible_in(&areas).into_iter().map(|p| (p.id, p.geo)).collect();
+        assert_eq!(placed[1], (2, Geo::new(2000, 200, 400, 300)));
+        assert!(LAPTOP.contains(placed[0].1.x, placed[0].1.y));
+        // Phóng to / xếp nửa theo màn hình của nó.
+        f.set_snap(2, Some(Snap::Left), EXTERNAL);
+        let placed: Vec<(WinId, Geo)> = f.visible_in(&areas).into_iter().map(|p| (p.id, p.geo)).collect();
+        assert_eq!(placed[1], (2, Geo::new(1366, 0, 960, 1080)));
+        // Cửa sổ rơi xuống khe dưới màn laptop: kéo lên lại trong màn laptop.
+        open(&mut f, 3, 300, 200);
+        f.move_to(3, 200, 900, Geo::new(0, 0, 3286, 1080));
+        let placed: Vec<(WinId, Geo)> = f.visible_in(&areas).into_iter().map(|p| (p.id, p.geo)).collect();
+        let g = placed.iter().find(|(id, _)| *id == 3).unwrap().1;
+        assert!(g.bottom() <= LAPTOP.bottom() && g.y >= LAPTOP.y, "{g:?}");
+        // Màn ngoài tắt: mọi cửa sổ về màn còn lại.
+        let placed: Vec<(WinId, Geo)> = f.visible_in(&[LAPTOP]).into_iter().map(|p| (p.id, p.geo)).collect();
+        assert!(placed.iter().all(|(_, g)| g.intersect(&LAPTOP) == Some(*g)), "{placed:?}");
     }
 }

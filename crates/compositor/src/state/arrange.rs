@@ -177,7 +177,8 @@ impl Comp {
     }
 
     /// Cửa sổ tự do (Desktop 3 hoặc lớp nổi) vừa vẽ: cập nhật cỡ thật (lần đầu thì đặt vào chỗ
-    /// trống; hộp thoại thì vào giữa cửa sổ cha). Vị trí đổi thì xếp lại cả desktop, vì đặt riêng
+    /// trống; hộp thoại thì vào giữa cửa sổ cha; cửa sổ nổi mở lần đầu thì trên màn hình chứa
+    /// con trỏ, kiểu JetBrains Toolbox). Vị trí đổi thì xếp lại cả desktop, vì đặt riêng
     /// một cửa sổ sẽ đưa nó lên trên cùng, sai thứ tự chồng.
     fn floating_committed(&mut self, id: WinId) {
         let Some(w) = self.desks.window(id).cloned() else { return };
@@ -195,9 +196,17 @@ impl Comp {
             return;
         }
         let parent = self.parent_frame(&w);
+        let first = self.desks.float_of(id).is_some_and(|f| f.geo(id).is_none());
+        // Cửa sổ nổi không cha (trình quản lý tiến trình, hộp công cụ) mở lần đầu trên màn hình
+        // chứa con trỏ; hộp thoại có cha thì vào giữa cửa sổ cha như cũ. Tính trước khi mượn
+        // `float_of_mut` ở dưới (borrow checker).
+        let first_area = if first && parent.is_none() && self.desks.is_popup(id) {
+            self.popup_area()
+        } else {
+            area
+        };
         let Some(f) = self.desks.float_of_mut(id) else { return };
-        let first = f.geo(id).is_none();
-        let mut changed = f.committed(id, fw, fh, area);
+        let mut changed = f.committed(id, fw, fh, first_area);
         if let (true, Some(p), Some(g)) = (first, parent, f.geo(id)) {
             // Hộp thoại mở lần đầu: vào giữa cửa sổ cha (vẫn giữ trong màn hình).
             f.move_to(id, p.loc.x + (p.size.w - g.w) / 2, p.loc.y + (p.size.h - g.h) / 2, area);
@@ -208,6 +217,27 @@ impl Comp {
         if changed || (mapped.is_some() && mapped != wanted) {
             self.arrange();
         }
+    }
+
+    /// Vùng (màn hình) cho cửa sổ nổi mở lần đầu: màn hình chứa con trỏ cắt theo vùng dùng được,
+    /// không có con trỏ thì cả vùng. Phần luật thuần ở `domain::popup`.
+    fn popup_area(&self) -> layout::Geo {
+        use crate::domain::popup;
+        use layout::Geo;
+        let usable = self.usable_rect();
+        let base = popup::Rect { x: usable.loc.x, y: usable.loc.y, w: usable.size.w, h: usable.size.h };
+        let screens: Vec<popup::Rect> = self
+            .space
+            .outputs()
+            .filter_map(|o| self.space.output_geometry(o))
+            .map(|g| popup::Rect { x: g.loc.x, y: g.loc.y, w: g.size.w, h: g.size.h })
+            .collect();
+        let pointer = self.seat.get_pointer().map(|p| {
+            let l = p.current_location();
+            (l.x as i32, l.y as i32)
+        });
+        let r = popup::popup_area(base, &screens, pointer);
+        Geo::new(r.x, r.y, r.w, r.h)
     }
 
     /// Khung đang hiện của cửa sổ cha (hộp thoại), nếu cửa sổ cha đang hiện.

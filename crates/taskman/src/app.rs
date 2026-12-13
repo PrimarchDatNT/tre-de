@@ -1,5 +1,6 @@
-//! Cửa sổ nổi giữa màn hình (lớp Overlay), bàn phím + chuột, tự vẽ bằng CPU. Không dùng GPU:
-//! mở nhẹ và không phụ thuộc driver đồ hoạ — máy quá tải tới đâu cửa sổ này vẫn lên được.
+//! Cửa sổ toplevel cỡ cố định (popup như JetBrains Toolbox: nổi trên mọi desktop, không theo
+//! rule xếp ô, có thanh tiêu đề do compositor vẽ), bàn phím + chuột, tự vẽ bằng CPU. Không dùng
+//! GPU: mở nhẹ và không phụ thuộc driver đồ hoạ — máy quá tải tới đâu cửa sổ này vẫn lên được.
 //!
 //! Ba cơ chế sinh tồn (cần capability đặt lúc đóng gói, xem PKGBUILD):
 //! - `nice -10`: luôn có CPU trước các app khác (compositor cũng là -10).
@@ -25,8 +26,9 @@ use smithay_client_toolkit::seat::keyboard::{KeyEvent, KeyboardHandler, Keysym, 
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
-use smithay_client_toolkit::shell::wlr_layer::{
-    Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+use smithay_client_toolkit::shell::xdg::XdgShell;
+use smithay_client_toolkit::shell::xdg::window::{
+    Window, WindowConfigure, WindowDecorations, WindowHandler,
 };
 use smithay_client_toolkit::shm::slot::SlotPool;
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
@@ -63,7 +65,7 @@ fn single_instance() -> Option<std::fs::File> {
 struct App {
     registry_state: RegistryState,
     compositor: CompositorState,
-    layer_shell: LayerShell,
+    xdg: XdgShell,
     shm: Shm,
     pool: SlotPool,
     seat_state: SeatState,
@@ -73,7 +75,7 @@ struct App {
     scale: f32,
     loop_handle: LoopHandle<'static, App>,
 
-    layer: Option<LayerSurface>,
+    window: Option<Window>,
     configured: bool,
     width: u32,
     height: u32,
@@ -122,7 +124,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let qh = event_queue.handle();
     let compositor = CompositorState::bind(&globals, &qh)?;
     let shm = Shm::bind(&globals, &qh)?;
-    let layer_shell = LayerShell::bind(&globals, &qh)?;
+    let xdg = XdgShell::bind(&globals, &qh)?;
     let seat_state = SeatState::new(&globals, &qh);
     let output_state = OutputState::new(&globals, &qh);
     let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
@@ -131,7 +133,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App {
         registry_state: RegistryState::new(&globals),
         compositor,
-        layer_shell,
+        xdg,
         shm,
         pool,
         seat_state,
@@ -140,7 +142,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         output_state,
         scale: 1.0,
         loop_handle: event_loop.handle(),
-        layer: None,
+        window: None,
         configured: false,
         width: draw::WIDTH as u32,
         height: draw::HEIGHT as u32,
@@ -158,13 +160,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let surface = app.compositor.create_surface(&qh);
-    let layer = app.layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("tre-taskman"), None);
-    // Không neo mép nào: giao thức đặt bề mặt vào giữa màn hình.
-    layer.set_anchor(Anchor::empty());
-    layer.set_size(app.width, app.height);
-    layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-    layer.commit();
-    app.layer = Some(layer);
+    // Cửa sổ toplevel cỡ cố định (min = max): compositor cho nổi trên mọi desktop như hộp công
+    // cụ JetBrains Toolbox, không theo rule xếp ô, và vẽ thanh tiêu đề cho nó (server-side).
+    let window = app.xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
+    window.set_title("Task Manager");
+    window.set_app_id("tre-taskman");
+    window.set_min_size(Some((app.width, app.height)));
+    window.set_max_size(Some((app.width, app.height)));
+    window.commit();
+    app.window = Some(window);
     app.rescan();
 
     app.loop_handle.insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, app| {
@@ -317,7 +321,7 @@ impl App {
     }
 
     fn redraw(&mut self) {
-        let Some(layer) = &self.layer else { return };
+        let Some(window) = &self.window else { return };
         if !self.configured {
             return;
         }
@@ -330,14 +334,16 @@ impl App {
             sort: self.sort,
         };
         let canvas = draw::draw(&mut self.fonts, &v, self.width, self.height, self.scale);
-        let argb = to_bgra(&canvas, 14.0);
+        // Cửa sổ có thanh tiêu đề do compositor vẽ: góc vuông, không bo (khung của compositor
+        // bao quanh nội dung).
+        let argb = to_bgra(&canvas, 0.0);
         let (w, h) = (canvas.width as i32, canvas.height as i32);
         let Some(buffer) = wl::argb_buffer(&mut self.pool, &argb, w, h) else { return };
-        let surface = layer.wl_surface();
+        let surface = window.wl_surface();
         wl::set_scale(surface, None, (self.width as i32, self.height as i32), self.scale);
         surface.damage_buffer(0, 0, w, h);
         if buffer.attach_to(surface).is_ok() {
-            layer.commit();
+            window.commit();
         }
     }
 }
@@ -384,23 +390,15 @@ impl OutputHandler for App {
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
-impl LayerShellHandler for App {
-    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        if self.layer.as_ref() == Some(layer) {
-            self.exit = true;
-        }
+impl WindowHandler for App {
+    /// Nút đóng trên thanh tiêu đề (do compositor vẽ) hay phím tắt của desktop: thoát.
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+        self.exit = true;
     }
-    fn configure(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        layer: &LayerSurface,
-        _: smithay_client_toolkit::shell::wlr_layer::LayerSurfaceConfigure,
-        _: u32,
-    ) {
-        if self.layer.as_ref() != Some(layer) {
-            return;
-        }
+
+    /// Compositor báo cỡ/trạng thái: vẽ lại. Cỡ do mình chọn (cửa sổ cỡ cố định) nên không
+    /// cần theo `configure.new_size`.
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window, _: WindowConfigure, _: u32) {
         self.configured = true;
         self.redraw();
     }

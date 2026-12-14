@@ -149,6 +149,12 @@ compositor lỡ nhịp vẽ. Luật đưa compositor, xwayland-satellite, màn k
 (nice -12, như kwin_wayland, sway, niri); compositor tự đặt nice 0 cho app nó mở. Cài xong chạy
 `sudo systemctl restart ananicy-cpp` để nạp luật.
 
+**Compositor giữ bộ nhớ của nó trong RAM** (`mlockall`, `crates/compositor/src/app/memlock.rs`): máy
+thiếu RAM thì kernel không đẩy code, thư viện đồ hoạ hay dữ liệu của compositor ra swap / khỏi bộ nhớ
+đệm, nên màn hình không đứng vài giây chờ đọc lại từ ổ (đo trên HP có ổ HDD lúc build Rust và RAM còn
+0,4 GB). Gói đặt quyền `cap_ipc_lock` cho `/usr/bin/tre` (`getcap /usr/bin/tre` để xem); thiếu quyền
+thì log phiên ghi một dòng và compositor chạy như cũ. `TRE_NO_MLOCK=1` để tắt.
+
 **Card NVIDIA (driver độc quyền):** cần bật kernel mode setting, `nvidia-drm.modeset=1` (CachyOS
 thường bật sẵn; kiểm tra bằng `cat /sys/module/nvidia_drm/parameters/modeset`, phải ra `Y`).
 

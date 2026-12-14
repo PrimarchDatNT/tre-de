@@ -76,6 +76,12 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   là kẻ vừa nhả khoá. `trace-cmd report` chỉ in 8 tầng stack; muốn đủ thì đọc `report -R` (mảng địa chỉ
   đầy đủ) với kallsyms lưu sẵn trong trace.dat (`trace-cmd dump --kallsyms`). Ghi trace ra ổ đĩa, đừng
   ra `/tmp` (tmpfs nằm trong RAM, làm máy thiếu RAM thêm).
+- **Thiếu RAM thì compositor bị đẩy khỏi RAM (0.54.0).** `tools/stress.sh` trên HP (ổ HDD) với hai bản
+  build và 4 GB bị giữ (RAM còn 0,4 GB): compositor còn 24 MB trong RAM, dựng cảnh đứng 0,2–3,4 s chờ
+  đọc lại code / thư viện từ swap hay ổ (`folio_wait_bit_common`, `blk_mq_get_tag`); ưu tiên CPU (nice,
+  ananicy) không giữ được bộ nhớ. Từ 0.54.0 compositor `mlockall` (`app/memlock.rs`, cần `cap_ipc_lock`
+  đặt trong PKGBUILD): cùng phép thử nặng hơn (áp lực RAM 78%) không còn lần nào chờ ổ, lâu nhất 68 ms
+  (chờ CPU); giá là ~75 MB RAM luôn bị giữ (`VmLck` báo lớn hơn nhiều vì tính cả vùng mới đặt chỗ).
 
 ## Nhiều màn hình (0.49.1, 0.50.0)
 

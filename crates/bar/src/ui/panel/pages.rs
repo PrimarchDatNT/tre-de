@@ -14,8 +14,8 @@ use crate::ui::glyphs::{
 
 use super::*;
 
-/// Nút quay lại và tên trang; trả về chỗ bắt đầu nội dung.
-pub(super) fn back_title(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, title: &str) -> f32 {
+/// Nút quay lại và tên trang.
+pub(super) fn back_title(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, title: &str) {
     let y = PAD - 2.0;
     if p.hovered(PanelHit::Back) {
         p.round_rect(PAD - 4.0, y, 32.0, 32.0, 16.0, HOVER);
@@ -24,11 +24,10 @@ pub(super) fn back_title(p: &mut PanelPainter, r: &mut Renderer, b: &mut Rendere
     p.region(PAD - 4.0, y, 32.0, 32.0, PanelHit::Back);
     let base = p.mid(b, 14.0, y + 16.0);
     p.text(b, title, 14.0, PAD + 34.0, base, FG);
-    y + 32.0 + 10.0
 }
 
 /// Đầu trang con: nút quay lại, tên trang, công tắc, nút tìm (`scan`: biểu tượng, đang tìm) khi bật.
-pub(super) fn header(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, title: &str, on: bool, scan: Option<(&str, bool)>) -> f32 {
+pub(super) fn switch_header(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, title: &str, on: bool, scan: Option<(&str, bool)>) {
     let y = PAD - 2.0;
     back_title(p, r, b, title);
     // Công tắc.
@@ -47,14 +46,40 @@ pub(super) fn header(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, t
         p.centered(r, scan_icon, 13.0, bx + 16.0, y + 16.0, if scanning { accent() } else { MUTED });
         p.region(bx, y, 32.0, 32.0, PanelHit::Scan);
     }
-    y + 32.0 + 10.0
 }
 
 /// Trang menu của một app trong khay.
-pub(super) fn tray_page(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, tray: &[TrayItem], menu: Option<&[MenuItem]>, ui: &Ui) -> f32 {
+pub(super) fn tray_page(c: &mut Nodes, tray: &[TrayItem], menu: Option<&[MenuItem]>, ui: &Ui) -> f32 {
     let item = ui.tray_key.as_ref().and_then(|k| tray.iter().find(|t| t.key == *k));
-    let title = item.map_or("App", |t| t.name());
-    // Đầu trang: nút quay lại, biểu tượng và tên app.
+    let name = item.map_or("App", |t| t.name()).to_string();
+    let y = PAD - 2.0;
+    put(c, 0.0, y, FULL, 32.0, Part::TrayHeader { name, icon: item.and_then(|t| t.icon.clone()) });
+    let mut y = y + 42.0;
+
+    let Some(menu) = menu else {
+        text(c, Text::center("Loading menu…", 12.0, MUTED, WIDTH / 2.0, y + 20.0));
+        return y + 44.0 + PAD;
+    };
+    let items: Vec<&MenuItem> = submenu(menu, &ui.menu_path).iter().filter(|m| m.visible).collect();
+    if items.iter().all(|m| m.separator) {
+        text(c, Text::center("This app has no menu", 12.0, MUTED, WIDTH / 2.0, y + 20.0));
+        return y + 44.0 + PAD;
+    }
+    for m in items {
+        if m.separator {
+            line(c, y + 4.0);
+            y += 9.0;
+            continue;
+        }
+        let row = MenuRow { y, id: m.id, label: m.label.clone(), enabled: m.enabled, toggle: m.toggle, has_children: !m.children.is_empty() };
+        put(c, PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, MENU_ROW_H, Part::MenuRow(row));
+        y += MENU_ROW_H;
+    }
+    y + PAD
+}
+
+/// Đầu trang menu của app: nút quay lại, biểu tượng và tên app.
+pub(super) fn tray_header(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, title: &str, icon: Option<&ui_kit::Icon>) {
     let y = PAD - 2.0;
     if p.hovered(PanelHit::Back) {
         p.round_rect(PAD - 4.0, y, 32.0, 32.0, 16.0, HOVER);
@@ -62,84 +87,85 @@ pub(super) fn tray_page(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer
     p.centered(r, I_LEFT, 15.0, PAD + 12.0, y + 16.0, FG);
     p.region(PAD - 4.0, y, 32.0, 32.0, PanelHit::Back);
     let mut tx = PAD + 34.0;
-    if let Some(icon) = item.and_then(|t| t.icon.as_ref()) {
+    if let Some(icon) = icon {
         p.icon(icon, tx, y + 6.0, 20.0);
         tx += 28.0;
     }
     let name = p.fit(b, title, 14.0, WIDTH - PAD - tx);
     let base = p.mid(b, 14.0, y + 16.0);
     p.text(b, &name, 14.0, tx, base, FG);
-    let mut y = y + 42.0;
-
-    let Some(menu) = menu else {
-        p.centered(r, "Loading menu…", 12.0, WIDTH / 2.0, y + 20.0, MUTED);
-        return y + 44.0 + PAD;
-    };
-    let items: Vec<&MenuItem> = submenu(menu, &ui.menu_path).iter().filter(|m| m.visible).collect();
-    if items.iter().all(|m| m.separator) {
-        p.centered(r, "This app has no menu", 12.0, WIDTH / 2.0, y + 20.0, MUTED);
-        return y + 44.0 + PAD;
-    }
-    for m in items {
-        if m.separator {
-            p.separator(y + 4.0);
-            y += 9.0;
-            continue;
-        }
-        let h = 34.0;
-        let hit = PanelHit::MenuItem(m.id);
-        if m.enabled && p.hovered(hit) {
-            p.round_rect(PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, h, 8.0, TILE);
-        }
-        let cy = y + h / 2.0;
-        let color = if m.enabled { FG } else { DIM };
-        match m.toggle {
-            Toggle::Check(true) => p.centered(r, I_CHECK, 13.0, PAD + 8.0, cy, accent()),
-            Toggle::Radio(on) => p.centered(r, if on { lucide::CIRCLE_DOT } else { lucide::CIRCLE }, 13.0, PAD + 8.0, cy, if on { accent() } else { DIM }),
-            _ => {}
-        }
-        let has_children = !m.children.is_empty();
-        let label = p.fit(r, &m.label, 13.0, WIDTH - 2.0 * PAD - 28.0 - if has_children { 20.0 } else { 0.0 });
-        let base = p.mid(r, 13.0, cy);
-        p.text(r, &label, 13.0, PAD + 24.0, base, color);
-        if has_children {
-            p.centered(r, I_RIGHT, 12.0, WIDTH - PAD - 8.0, cy, DIM);
-        }
-        if m.enabled {
-            p.region(PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, h, hit);
-        }
-        y += h;
-    }
-    y + PAD
 }
 
-pub(super) fn wifi_page(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, sys: &System, ui: &Ui) -> f32 {
+const MENU_ROW_H: f32 = 34.0;
+
+/// Một mục trong menu của app.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuRow {
+    y: f32,
+    id: i32,
+    label: String,
+    enabled: bool,
+    toggle: Toggle,
+    has_children: bool,
+}
+
+pub(super) fn menu_row(p: &mut PanelPainter, r: &mut Renderer, m: &MenuRow) {
+    let (y, h) = (m.y, MENU_ROW_H);
+    let hit = PanelHit::MenuItem(m.id);
+    if m.enabled && p.hovered(hit) {
+        p.round_rect(PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, h, 8.0, TILE);
+    }
+    let cy = y + h / 2.0;
+    let color = if m.enabled { FG } else { DIM };
+    match m.toggle {
+        Toggle::Check(true) => p.centered(r, I_CHECK, 13.0, PAD + 8.0, cy, accent()),
+        Toggle::Radio(on) => p.centered(r, if on { lucide::CIRCLE_DOT } else { lucide::CIRCLE }, 13.0, PAD + 8.0, cy, if on { accent() } else { DIM }),
+        _ => {}
+    }
+    let label = p.fit(r, &m.label, 13.0, WIDTH - 2.0 * PAD - 28.0 - if m.has_children { 20.0 } else { 0.0 });
+    let base = p.mid(r, 13.0, cy);
+    p.text(r, &label, 13.0, PAD + 24.0, base, color);
+    if m.has_children {
+        p.centered(r, I_RIGHT, 12.0, WIDTH - PAD - 8.0, cy, DIM);
+    }
+    if m.enabled {
+        p.region(PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, h, hit);
+    }
+}
+
+pub(super) fn wifi_page(c: &mut Nodes, sys: &System, ui: &Ui) -> f32 {
     let Some(wifi) = &sys.wifi else {
-        let mut y = header(p, r, b, "Wi-Fi", false, Some((I_REFRESH, false)));
-        p.centered(r, "No Wi-Fi adapter (or NetworkManager is missing)", 12.0, WIDTH / 2.0, y + 20.0, MUTED);
+        let mut y = header(c, "Wi-Fi", Some(false), Some((I_REFRESH, false)));
+        text(c, Text::center("No Wi-Fi adapter (or NetworkManager is missing)", 12.0, MUTED, WIDTH / 2.0, y + 20.0));
         y += 44.0;
         return y + PAD;
     };
-    let mut y = header(p, r, b, "Wi-Fi", wifi.enabled, Some((I_REFRESH, false)));
+    let mut y = header(c, "Wi-Fi", Some(wifi.enabled), Some((I_REFRESH, false)));
     if !wifi.enabled {
-        p.centered(r, "Wi-Fi is off", 12.0, WIDTH / 2.0, y + 20.0, MUTED);
+        text(c, Text::center("Wi-Fi is off", 12.0, MUTED, WIDTH / 2.0, y + 20.0));
         y += 44.0;
     } else if wifi.networks.is_empty() {
-        p.centered(r, "No networks found", 12.0, WIDTH / 2.0, y + 20.0, MUTED);
+        text(c, Text::center("No networks found", 12.0, MUTED, WIDTH / 2.0, y + 20.0));
         y += 44.0;
     } else {
         for (i, net) in wifi.networks.iter().take(10).enumerate() {
-            y = network_row(p, r, b, y, i, net, ui);
+            let password = ui.password.as_ref().filter(|(ssid, _)| *ssid == net.ssid).map(|(_, typed)| *typed);
+            // Mạng đang hỏi mật khẩu: thêm ô nhập ngay dưới.
+            let h = if password.is_some() { 40.0 + 46.0 } else { 40.0 };
+            put(c, PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, h, Part::Network { y, i, net: net.clone(), password });
+            y += h;
         }
     }
-    status_line(p, r, sys, &mut y);
+    status_line(c, sys, &mut y);
     y + PAD
 }
 
-pub(super) fn network_row(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, y: f32, i: usize, net: &Network, ui: &Ui) -> f32 {
+/// Một mạng; `password`: đang hỏi mật khẩu của mạng này, đã gõ chừng này ký tự (mật khẩu không bao
+/// giờ vào phần vẽ).
+pub(super) fn network_row(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, y: f32, i: usize, net: &Network, password: Option<usize>) {
     let h = 40.0;
     let hit = PanelHit::Network(i);
-    let asking = ui.password.as_ref().is_some_and(|(ssid, _)| *ssid == net.ssid);
+    let asking = password.is_some();
     if p.hovered(hit) || asking {
         p.round_rect(PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, if asking { h + 46.0 } else { h }, 10.0, TILE);
     }
@@ -165,24 +191,24 @@ pub(super) fn network_row(p: &mut PanelPainter, r: &mut Renderer, b: &mut Render
     let base = p.mid(font, 13.0, cy);
     p.text(font, &name, 13.0, PAD + 30.0, base, FG);
     p.region(PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, h, hit);
-    let mut y = y + h;
-    if let Some((_, typed)) = ui.password.as_ref().filter(|_| asking) {
+    let y = y + h;
+    if let Some(typed) = password {
         // Ô mật khẩu (chỉ hiện chấm) với nút Kết nối, Huỷ.
         let fx = PAD + 4.0;
         let bw = 64.0;
         let fw = WIDTH - 2.0 * PAD - 8.0 - 2.0 * (bw + 6.0);
         p.round_rect(fx, y, fw, 34.0, 8.0, FIELD);
-        if *typed == 0 {
+        if typed == 0 {
             let base = p.mid(r, 12.0, y + 17.0);
             p.text(r, "Password", 12.0, fx + 10.0, base, DIM);
         } else {
-            let n = (*typed).min(((fw - 30.0) / 11.0) as usize);
+            let n = typed.min(((fw - 30.0) / 11.0) as usize);
             for j in 0..n {
                 p.round_rect(fx + 12.0 + j as f32 * 11.0, y + 13.0, 7.0, 7.0, 3.5, FG);
             }
         }
         // Con trỏ nhập.
-        let caret_x = fx + 12.0 + (*typed).min(((fw - 30.0) / 11.0) as usize) as f32 * 11.0;
+        let caret_x = fx + 12.0 + typed.min(((fw - 30.0) / 11.0) as usize) as f32 * 11.0;
         p.round_rect(caret_x, y + 8.0, 1.5, 18.0, 0.0, accent());
         let bx = fx + fw + 6.0;
         for (hit, label, bg, fg, x) in [
@@ -193,92 +219,74 @@ pub(super) fn network_row(p: &mut PanelPainter, r: &mut Renderer, b: &mut Render
             p.centered(b, label, 12.0, x + bw / 2.0, y + 17.0, fg);
             p.region(x, y, bw, 34.0, hit);
         }
-        y += 46.0;
     }
-    y
 }
 
-pub(super) fn bt_page(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, sys: &System, ui: &Ui) -> f32 {
-    let _ = ui;
+pub(super) fn bt_page(c: &mut Nodes, sys: &System) -> f32 {
     let Some(bt) = &sys.bluetooth else {
-        let mut y = header(p, r, b, "Bluetooth", false, Some((I_SEARCH, false)));
-        p.centered(r, "No Bluetooth adapter", 12.0, WIDTH / 2.0, y + 20.0, MUTED);
+        let mut y = header(c, "Bluetooth", Some(false), Some((I_SEARCH, false)));
+        text(c, Text::center("No Bluetooth adapter", 12.0, MUTED, WIDTH / 2.0, y + 20.0));
         y += 44.0;
         return y + PAD;
     };
-    let mut y = header(p, r, b, "Bluetooth", bt.powered, Some((I_SEARCH, bt.scanning)));
+    let mut y = header(c, "Bluetooth", Some(bt.powered), Some((I_SEARCH, bt.scanning)));
     if !bt.powered {
-        p.centered(r, "Bluetooth is off", 12.0, WIDTH / 2.0, y + 20.0, MUTED);
+        text(c, Text::center("Bluetooth is off", 12.0, MUTED, WIDTH / 2.0, y + 20.0));
         y += 44.0;
     } else {
         let paired: Vec<(usize, &BtDevice)> = bt.devices.iter().enumerate().filter(|(_, d)| d.paired).collect();
         let fresh: Vec<(usize, &BtDevice)> = bt.devices.iter().enumerate().filter(|(_, d)| !d.paired).collect();
         if paired.is_empty() && fresh.is_empty() {
-            let text = if bt.scanning { "Searching for devices…" } else { "No devices yet. Click the magnifier to search." };
-            p.centered(r, text, 12.0, WIDTH / 2.0, y + 20.0, MUTED);
+            let msg = if bt.scanning { "Searching for devices…" } else { "No devices yet. Click the magnifier to search." };
+            text(c, Text::center(msg, 12.0, MUTED, WIDTH / 2.0, y + 20.0));
             y += 44.0;
         }
         for (title, list) in [("My devices", paired), ("New devices", fresh)] {
             if list.is_empty() {
                 continue;
             }
-            let base = p.mid(r, 11.0, y + 10.0);
-            p.text(r, title, 11.0, PAD + 2.0, base, DIM);
+            text(c, Text::left(title, 11.0, DIM, PAD + 2.0, y + 10.0));
             y += 22.0;
             for (i, d) in list {
-                y = device_row(p, r, b, y, i, d);
+                put(c, PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, 40.0, Part::Device { y, i, device: d.clone() });
+                y += 40.0;
             }
             y += 4.0;
         }
         if bt.scanning && !bt.devices.iter().all(|d| d.paired) {
-            p.centered(r, "Searching for devices…", 11.0, WIDTH / 2.0, y + 10.0, MUTED);
+            text(c, Text::center("Searching for devices…", 11.0, MUTED, WIDTH / 2.0, y + 10.0));
             y += 22.0;
         }
     }
-    status_line(p, r, sys, &mut y);
+    status_line(c, sys, &mut y);
     y + PAD
 }
 
 /// Trang Night Light: công tắc, trạng thái lúc này, thanh trượt nhiệt độ màu ban đêm, lịch.
-/// Dòng trạng thái của trang Night Light ở hàng `y`; vẽ lại riêng được ([`Component::NightStatus`]).
-pub(super) fn night_status_line(p: &mut PanelPainter, r: &mut Renderer, y: f32, night: &ipc::NightLight) {
-    let status = night_status(night);
-    p.text_mid(r, &status, 12.0, PAD + 2.0, y + 8.0, if night.active { accent() } else { MUTED });
-    p.component(Component::NightStatus, y);
-}
-
-/// Thanh nhiệt độ màu Night Light ở hàng `y`; vẽ lại riêng được ([`Component::NightTemp`]).
-pub(super) fn night_slider(p: &mut PanelPainter, r: &mut Renderer, y: f32, night: &ipc::NightLight) {
+pub(super) fn night_page(c: &mut Nodes, night: &ipc::NightLight) -> f32 {
+    let mut y = header(c, "Night Light", Some(night.enabled && night.available), None);
+    if !night.available {
+        text(c, Text::center("Only available in a real session (not nested)", 12.0, MUTED, WIDTH / 2.0, y + 20.0));
+        return y + 44.0 + PAD;
+    }
+    text(c, Text::left(night_status(night), 12.0, if night.active { accent() } else { MUTED }, PAD + 2.0, y + 8.0));
+    y += 24.0;
     let span = (NIGHT_MAX - NIGHT_MIN) as f32;
     let value = (night.temperature.clamp(NIGHT_MIN, NIGHT_MAX) - NIGHT_MIN) as f32 / span;
     let label = format!("{}K", night.temperature);
-    super::main_page::slider_labeled(p, r, y, I_NIGHT, value, !night.enabled, None, PanelHit::NightTemp, &label);
-    p.component(Component::NightTemp, y);
-}
-
-pub(super) fn night_page(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, night: &ipc::NightLight) -> f32 {
-    let mut y = header(p, r, b, "Night Light", night.enabled && night.available, None);
-    if !night.available {
-        p.centered(r, "Only available in a real session (not nested)", 12.0, WIDTH / 2.0, y + 20.0, MUTED);
-        return y + 44.0 + PAD;
-    }
-    night_status_line(p, r, y, night);
-    y += 24.0;
-    night_slider(p, r, y, night);
+    super::main_page::Slider::put(c, y, I_NIGHT, value, !night.enabled, None, PanelHit::NightTemp, label);
     y += 32.0;
-    p.text_mid(r, "Warm", 10.0, PAD + 34.0, y + 4.0, DIM);
-    p.right(r, "Cool", 10.0, WIDTH - PAD - 46.0, y + 4.0, DIM);
+    text(c, Text::left("Warm", 10.0, DIM, PAD + 34.0, y + 4.0));
+    text(c, Text::right("Cool", 10.0, DIM, WIDTH - PAD - 46.0, y + 4.0));
     y += 20.0;
     let schedule = match (&night.schedule, night.sun) {
         (None, _) => "Schedule: always on".to_string(),
         (Some((from, until)), true) => format!("Schedule: sunset to sunrise ({from} – {until})"),
         (Some((from, until)), false) => format!("Schedule: {from} – {until}"),
     };
-    let schedule = p.fit(r, &schedule, 12.0, WIDTH - 2.0 * PAD);
-    p.text_mid(r, &schedule, 12.0, PAD + 2.0, y + 8.0, FG);
+    text(c, Text::left(schedule, 12.0, FG, PAD + 2.0, y + 8.0).fit(WIDTH - 2.0 * PAD));
     y += 22.0;
-    let hint = p.fit(r, "Set the schedule in KDE System Settings, Night Light", 11.0, WIDTH - 2.0 * PAD);
-    p.text_mid(r, &hint, 11.0, PAD + 2.0, y + 8.0, DIM);
+    text(c, Text::left("Set the schedule in KDE System Settings, Night Light", 11.0, DIM, PAD + 2.0, y + 8.0).fit(WIDTH - 2.0 * PAD));
     y + 18.0 + PAD
 }
 
@@ -297,7 +305,7 @@ pub(super) fn night_status(night: &ipc::NightLight) -> String {
     }
 }
 
-pub(super) fn device_row(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, y: f32, i: usize, d: &BtDevice) -> f32 {
+pub(super) fn device_row(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, y: f32, i: usize, d: &BtDevice) {
     let h = 40.0;
     let hit = PanelHit::Device(i);
     if p.hovered(hit) {
@@ -317,7 +325,6 @@ pub(super) fn device_row(p: &mut PanelPainter, r: &mut Renderer, b: &mut Rendere
     let base = p.mid(font, 13.0, cy);
     p.text(font, &name, 13.0, PAD + 30.0, base, FG);
     p.region(PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, h, hit);
-    y + h
 }
 
 pub(super) fn device_icon(d: &BtDevice) -> &'static str {

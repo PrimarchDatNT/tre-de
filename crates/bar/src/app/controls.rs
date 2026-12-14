@@ -72,7 +72,6 @@ impl Bar {
         self.ui.tab_menu = Some(id);
         // Esc đóng luôn, không về trang chính.
         self.ui.direct = true;
-        self.draw_panel();
     }
 
     /// Một mục trong menu của tab: gửi lệnh cho compositor rồi đóng menu.
@@ -104,11 +103,10 @@ impl Bar {
         self.open_panel(qh);
         self.ui.page = Page::Windows;
         self.ui.direct = !was_open;
-        self.draw_panel();
     }
 
-    /// Đặt giá trị thanh trượt theo vị trí con trỏ, gửi việc cho backend. Chỉ thanh đó được vẽ lại
-    /// (thành phần riêng của bảng), một lần sau loạt sự kiện chuột đang chờ (`flush_panel`): vẽ cả
+    /// Đặt giá trị thanh trượt theo vị trí con trỏ, gửi việc cho backend. Bảng chỉ vẽ lại thanh đó
+    /// (phần duy nhất đọc mức này), một lần sau loạt sự kiện chuột đang chờ (`render_panel`): vẽ cả
     /// bảng theo mỗi lần rê thì trên máy yếu thanh trượt tụt lại sau con trỏ.
     pub(super) fn slide(&mut self, region: PRegion, x: f32) {
         let v = panel::slider_value(&region, x);
@@ -121,7 +119,6 @@ impl Bar {
                 // Mức đọc từ máy giữa lúc kéo là mức của lần đặt trước: đừng để nó kéo thanh lùi lại.
                 self.media_hold = Some(Instant::now() + MEDIA_HOLD);
                 self.backend.send(Action::SetVolume(v));
-                self.invalidate_component(panel::Component::Volume);
                 // Biểu tượng loa trên thanh bar đổi theo nấc mức: chỉ khi đó mới vẽ lại thanh bar.
                 if bar_audio(self.system.audio) != shown {
                     self.draw();
@@ -131,7 +128,6 @@ impl Bar {
                 self.system.brightness = Some(v.max(0.02));
                 self.media_hold = Some(Instant::now() + MEDIA_HOLD);
                 self.backend.send(Action::SetBrightness(v));
-                self.invalidate_component(panel::Component::Brightness);
             }
             PanelHit::NightTemp => {
                 // Mỗi nấc 100 K; chỉ gửi khi đổi nấc.
@@ -141,8 +137,6 @@ impl Bar {
                     self.state.night_light.temperature = kelvin;
                     self.night_hold = Some(Instant::now() + MEDIA_HOLD);
                     self.link.send(ipc::Command::NightTemperature { kelvin });
-                    self.invalidate_component(panel::Component::NightTemp);
-                    self.invalidate_component(panel::Component::NightStatus);
                 }
             }
             _ => {}
@@ -235,17 +229,11 @@ impl Bar {
                     self.slide(region, x);
                     return;
                 }
-                let hover = panel::hit_test(&view.regions, x, y);
-                if hover != self.ui.hover {
-                    self.ui.hover = hover;
-                    self.draw_panel();
-                }
+                self.ui.hover = panel::hit_test(&view.regions, x, y);
             }
             PointerEventKind::Leave { .. } => {
                 view.slider = None;
-                if self.ui.hover.take().is_some() {
-                    self.draw_panel();
-                }
+                self.ui.hover = None;
             }
             PointerEventKind::Press { button: BTN_LEFT, .. } => {
                 if let Some(hit) = panel::hit_test(&view.regions, x, y) {
@@ -261,19 +249,18 @@ impl Bar {
                     self.clip_scroll_acc -= rows;
                     let len = self.clip_results().len();
                     panel::clipboard::scroll(&mut self.ui, len, rows as i32);
-                    self.draw_panel();
+                    // Vẽ ngay để biết dòng nào giờ nằm dưới con trỏ.
+                    self.render_panel();
                     if let Some(view) = self.panel.as_ref() {
                         self.ui.hover = panel::hit_test(&view.regions, x, y);
                     }
-                    self.draw_panel();
                 }
             }
             _ => {}
         }
     }
 
-    /// Bấm trong trung tâm điều khiển: chuyển cho phần của bảng chứa chỗ bấm, rồi vẽ lại bảng (việc
-    /// vừa bấm đã đóng bảng thì `draw_panel` không vẽ gì).
+    /// Bấm trong trung tâm điều khiển: chuyển cho phần của bảng chứa chỗ bấm.
     pub(super) fn panel_click(&mut self, hit: PanelHit, x: f32) {
         match hit {
             PanelHit::WifiToggle | PanelHit::WifiOpen | PanelHit::Network(_) | PanelHit::PasswordConnect | PanelHit::PasswordCancel => {
@@ -318,7 +305,6 @@ impl Bar {
             PanelHit::Power(p) => self.power(p),
             PanelHit::Back => self.back(),
         }
-        self.draw_panel();
     }
 
     /// Ô Wi-Fi và trang Wi-Fi: bật / tắt, mở trang (tìm lại mạng ngay), bấm một mạng, ô mật khẩu.
@@ -500,7 +486,6 @@ impl Bar {
             let _ = self.loop_handle.insert_source(timer, move |_, _, bar| {
                 if bar.ui.confirm == Some(p) {
                     bar.ui.confirm = None;
-                    bar.draw_panel();
                 }
                 TimeoutAction::Drop
             });
@@ -524,14 +509,9 @@ impl Bar {
         }
         let k = event.keysym;
         if self.ui.page == Page::Clipboard && self.clip_key(event) {
-            // Đã chọn một mục: bảng đã đóng.
-            if self.panel.is_some() {
-                self.draw_panel();
-            }
             return;
         }
         if self.ui.page == Page::Accent && self.accent_key(event) {
-            self.draw_panel();
             return;
         }
         if k == Keysym::Escape {
@@ -555,10 +535,7 @@ impl Bar {
             if let Some((_, count)) = self.ui.password.as_mut() {
                 *count = n;
             }
-        } else {
-            return;
         }
-        self.draw_panel();
     }
 
     pub(super) fn system_changed(&mut self, mut system: System) {
@@ -571,39 +548,21 @@ impl Bar {
             system.backlight_max = self.system.backlight_max;
         }
         // Mạng đang nhập mật khẩu vừa kết nối được: thôi hiện ô nhập.
-        let mut layout_changed = false;
         if let Some((ssid, _)) = &self.ui.password {
             if system.wifi.as_ref().and_then(|w| w.active()).is_some_and(|n| n.ssid == *ssid) {
                 self.ui.password = None;
                 wipe_string(&mut self.password);
-                layout_changed = true;
             }
         }
-        let old = std::mem::replace(&mut self.system, system);
-        let new = self.system.clone();
-        // Như recomposition: chỉ vẽ lại phần đọc state vừa đổi. Âm lượng, độ sáng là thành phần riêng
-        // của bảng (trên thanh bar chỉ có biểu tượng loa); đổi gì khác thì vẽ lại cả bảng và thanh bar.
-        // Đang kéo thanh trượt, backend báo về sau mỗi lần đặt mức mà không có gì mới: không vẽ gì.
-        let mut rest = new.clone();
-        rest.audio = old.audio;
-        rest.brightness = old.brightness;
-        if layout_changed || rest != old {
+        // Thanh bar không hiện mức âm lượng, độ sáng, chỉ biểu tượng loa theo nấc: đang kéo thanh
+        // trượt, backend báo về sau mỗi lần đặt mức thì không vẽ lại thanh bar. (Bảng tự vẽ lại phần đổi.)
+        let mut rest = system.clone();
+        rest.audio = self.system.audio;
+        rest.brightness = self.system.brightness;
+        let bar_changed = rest != self.system || bar_audio(system.audio) != bar_audio(self.system.audio);
+        self.system = system;
+        if bar_changed {
             self.draw();
-            self.invalidate_panel();
-            return;
-        }
-        if bar_audio(new.audio) != bar_audio(old.audio) {
-            self.draw();
-        }
-        let audio = (new.audio != old.audio, new.audio.is_some() == old.audio.is_some());
-        let brightness = (new.brightness != old.brightness, new.brightness.is_some() == old.brightness.is_some());
-        for ((changed, same_layout), component) in [(audio, panel::Component::Volume), (brightness, panel::Component::Brightness)] {
-            match (changed, same_layout) {
-                (false, _) => {}
-                (true, true) => self.invalidate_component(component),
-                // Thanh trượt hiện ra hay biến mất: các hàng dưới dịch chỗ, vẽ lại cả bảng.
-                (true, false) => self.invalidate_panel(),
-            }
         }
     }
 
@@ -626,7 +585,6 @@ impl Bar {
             TrayUpdate::Activated { pid } => self.link.send(ipc::Command::FocusPid { pid }),
         }
         self.draw();
-        self.draw_panel();
     }
 
     /// Mở bảng điều khiển ở trang menu của app `key`.
@@ -637,7 +595,6 @@ impl Bar {
         self.ui.menu_path.clear();
         self.tray_menu = None;
         self.tray.send(TrayAction::OpenMenu { key });
-        self.draw_panel();
     }
 
     /// Bấm biểu tượng app trên thanh bar: trái để mở app (hoặc menu, nếu app chỉ có menu), phải để

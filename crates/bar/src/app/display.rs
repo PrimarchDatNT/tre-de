@@ -26,7 +26,6 @@ impl Bar {
     /// Compositor báo danh sách màn hình.
     pub(super) fn outputs_received(&mut self, outputs: Vec<ipc::OutputInfo>) {
         self.outputs = outputs;
-        self.draw_panel();
         let wanted = std::mem::take(&mut self.picker_wanted);
         if self.picker.is_some() {
             // Cửa sổ chọn chế độ (Super+P) đang mở: vẽ lại theo chế độ vừa đổi.
@@ -53,7 +52,6 @@ impl Bar {
             None => {}
         }
         self.request_outputs();
-        self.draw_panel();
     }
 
     /// Mỗi giây cập nhật số giây còn lại; hết giờ thì compositor đã quay lại: hỏi lại màn hình.
@@ -77,11 +75,9 @@ impl Bar {
                     bar.request_outputs();
                     TimeoutAction::Drop
                 });
-                bar.draw_panel();
                 return TimeoutAction::Drop;
             }
             bar.ui.display_confirm = Some(left);
-            bar.draw_panel();
             TimeoutAction::ToDuration(Duration::from_secs(1))
         });
         if res.is_err() {

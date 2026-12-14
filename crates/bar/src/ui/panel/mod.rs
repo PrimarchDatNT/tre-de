@@ -13,8 +13,11 @@
 //! - Menu của một tab (bấm phải vào tab, bung ngay dưới tab, hẹp hơn bảng): tên, tiêu đề cửa sổ,
 //!   chuyển sang desktop khác, thu nhỏ, đóng (`tab_menu.rs`).
 //!
-//! File này chỉ vẽ (CPU, textrender) và cho biết vùng bấm; dùng chung cho bản chạy thật và bản xem
-//! trước PNG. Toạ độ tính bằng pixel logic, nhân `scale` khi vẽ.
+//! Như Compose: [`compose`] dựng bảng từ state thành danh sách [`Part`] (props và vùng vẽ của từng
+//! phần, chưa vẽ gì); [`draw_frame`] vẽ cả, [`update_frame`] chỉ vẽ lại phần có props đổi hay có chỗ
+//! rê chuột đổi (`ui_kit::retained`). App dựng lại bảng sau mỗi loạt sự kiện, không tự báo phần nào
+//! cần vẽ. Phần này chỉ vẽ (CPU, textrender) và cho biết vùng bấm; dùng chung cho bản chạy thật và
+//! bản xem trước PNG. Toạ độ tính bằng pixel logic, nhân `scale` khi vẽ.
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
@@ -23,18 +26,20 @@ pub mod clipboard;
 mod display;
 mod main_page;
 mod pages;
+pub mod sample;
 mod tab_menu;
 mod windows;
 
-use std::ops::{Deref, DerefMut};
-
 use chrono::NaiveDate;
-use textrender::{Canvas, Renderer};
+use textrender::{Canvas, Renderer, Rgb};
 use ui_kit::palette::{accent, LINE, MUTED, RED, SURFACE};
-use ui_kit::{Painter, Region};
+use ui_kit::retained::{Damage, Node, NodePainter, Rect};
+use ui_kit::{Icon, Region};
 
+use crate::model::display::{Mode, Resolution};
 use crate::model::player::Player;
-use crate::model::system::System;
+use crate::model::qr::Qr;
+use crate::model::system::{Battery, BtDevice, Network, System};
 use crate::model::tray::{MenuItem, TrayItem};
 use crate::ui::bar::Fonts;
 use crate::ui::glyphs::I_LOCK;
@@ -308,116 +313,204 @@ pub fn submenu<'a>(menu: &'a [MenuItem], path: &[i32]) -> &'a [MenuItem] {
     cur
 }
 
-/// Ảnh của bảng và các vùng bấm.
-pub struct Drawn {
-    pub canvas: Canvas,
-    pub regions: Vec<PRegion>,
-    /// Chỗ các thành phần vẽ lại riêng được ([`redraw_component`]).
-    pub components: Vec<Slot>,
-    /// Bề rộng, chiều cao bảng, pixel logic.
+/// Bút vẽ của một phần: vẽ như `Painter`, ghi vùng bấm, hỏi chỗ đang rê chuột.
+pub(super) type PanelPainter<'a> = NodePainter<'a, PanelHit>;
+
+/// Ảnh đang hiện của bảng và các phần đã vẽ lên nó.
+pub type Frame = ui_kit::retained::Frame<Part, PanelHit>;
+
+/// Danh sách phần đang dựng.
+pub(super) type Nodes = Vec<Node<Part>>;
+
+/// Bề rộng "hết bảng" cho vùng vẽ của một phần (cắt theo ảnh).
+pub(super) const FULL: f32 = 10_000.0;
+
+/// Một phần của bảng (như một composable): props là mọi thứ nó đọc khi vẽ ([`draw_part`]), toạ độ
+/// pixel logic. Đổi props thì chỉ phần đó được vẽ lại. Màu nhấn đọc thẳng từ `palette::accent()`:
+/// đổi màu nhấn thì vẽ lại cả bảng.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    /// Một dòng chữ.
+    Text(Text),
+    /// Đường kẻ ngang dày một pixel thật.
+    Line { x: f32, y: f32, w: f32 },
+    /// Đầu trang con: nút quay lại, tên trang; có `switch` thì thêm công tắc, có `scan` thì thêm nút
+    /// tìm (biểu tượng, đang tìm) khi công tắc bật.
+    Header { title: String, switch: Option<bool>, scan: Option<(&'static str, bool)> },
+    /// Thanh trượt: âm lượng, độ sáng, nhiệt độ màu Night Light.
+    Slider(main_page::Slider),
+
+    // Trang chính.
+    Tile(main_page::Tile),
+    /// Nút vuông mở trang Accent color.
+    AccentButton { x: f32, y: f32 },
+    Battery { y: f32, bat: Battery },
+    /// Ô "đang phát".
+    Media { y: f32, player: Player },
+    /// Một app trong mục "Background apps".
+    TrayApp(main_page::TrayApp),
+    /// Tên tháng (bấm để về tháng này khi `today_button`), nút tháng trước / sau.
+    MonthHead { y: f32, title: String, today_button: bool },
+    /// Tên các ngày trong tuần và lưới ngày của tháng.
+    MonthGrid { y: f32, year: i32, month: u32, today: NaiveDate },
+    /// Nút nguồn; `confirm`: đang chờ bấm lần hai.
+    Power { x: f32, y: f32, power: Power, confirm: bool },
+
+    // Wi-Fi, Bluetooth, menu của app trong khay.
+    /// Một mạng; `password`: đang nhập mật khẩu cho mạng này, đã gõ chừng này ký tự.
+    Network { y: f32, i: usize, net: Network, password: Option<usize> },
+    Device { y: f32, i: usize, device: BtDevice },
+    /// Đầu trang menu của app: nút quay lại, biểu tượng và tên app.
+    TrayHeader { name: String, icon: Option<Icon> },
+    MenuRow(pages::MenuRow),
+
+    // Clipboard.
+    /// Nút xoá hết lịch sử; `confirm`: đang chờ bấm lần hai.
+    ClipClear { confirm: bool },
+    ClipSearch { y: f32, query: String },
+    /// Lọc mọi mục / mục đã ghim.
+    ClipFilter { y: f32, starred: bool },
+    ClipRow(clipboard::Row),
+    /// Thanh cuộn mảnh của danh sách.
+    Scrollbar { y: f32, h: f32 },
+    Qr { y: f32, qr: Qr },
+    QrCopy { y: f32 },
+    EditField { y: f32, text: String, cursor: usize },
+    EditButtons { y: f32 },
+
+    // Display.
+    /// Hộp "Keep these display settings?", còn `secs` giây.
+    DisplayConfirm { y: f32, secs: u32 },
+    /// Hai chip Extend / Mirror.
+    DisplayModes { y: f32, current: Mode },
+    /// Tên một màn hình, nút ngôi sao (màn hình chính), nút nguồn.
+    OutputHead(display::Head),
+    /// Tỉ lệ − / + của màn hình thứ `i`.
+    OutputScale { y: f32, i: usize, scale: f64 },
+    RateChip(display::Chip),
+    Resolution { y: f32, i: usize, res: Resolution, waiting: bool },
+
+    // Accent color.
+    Swatch { i: usize, x: f32, y: f32, color: Rgb, selected: bool },
+    /// Ô gõ mã màu và nút Apply; `input`: mã đang gõ.
+    AccentField { y: f32, input: Option<String> },
+
+    // Windows, menu của tab.
+    /// Đầu nhóm cửa sổ của một màn hình phụ.
+    ScreenLabel { y: f32, screen: String },
+    WindowRow(windows::Row),
+    TabHead(tab_menu::Head),
+    TabRow(tab_menu::Row),
+}
+
+/// Một dòng chữ.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Text {
+    s: String,
+    size: f32,
+    bold: bool,
+    color: Rgb,
+    at: At,
+    fit: Fit,
+}
+
+/// Chỗ đặt chữ, nằm giữa theo chiều dọc quanh `cy`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum At {
+    Center { cx: f32, cy: f32 },
+    Left { x: f32, cy: f32 },
+    Right { x_end: f32, cy: f32 },
+}
+
+/// Cắt bớt chữ dài cho vừa bề rộng (`Painter::fit`, `fit_trimmed`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fit {
+    No,
+    Shrink(f32),
+    Trim(f32),
+}
+
+impl Text {
+    fn new(s: impl Into<String>, size: f32, color: Rgb, at: At) -> Self {
+        Self { s: s.into(), size, bold: false, color, at, fit: Fit::No }
+    }
+
+    /// Căn giữa quanh (cx, cy).
+    pub(super) fn center(s: impl Into<String>, size: f32, color: Rgb, cx: f32, cy: f32) -> Self {
+        Self::new(s, size, color, At::Center { cx, cy })
+    }
+
+    /// Bắt đầu từ `x`.
+    pub(super) fn left(s: impl Into<String>, size: f32, color: Rgb, x: f32, cy: f32) -> Self {
+        Self::new(s, size, color, At::Left { x, cy })
+    }
+
+    /// Kết thúc ở `x_end`.
+    pub(super) fn right(s: impl Into<String>, size: f32, color: Rgb, x_end: f32, cy: f32) -> Self {
+        Self::new(s, size, color, At::Right { x_end, cy })
+    }
+
+    pub(super) fn bold(self) -> Self {
+        Self { bold: true, ..self }
+    }
+
+    pub(super) fn fit(self, max: f32) -> Self {
+        Self { fit: Fit::Shrink(max), ..self }
+    }
+
+    pub(super) fn trim(self, max: f32) -> Self {
+        Self { fit: Fit::Trim(max), ..self }
+    }
+}
+
+/// Bảng đã dựng: các phần theo thứ tự vẽ, bề rộng, chiều cao (pixel logic).
+pub struct Composed {
+    pub nodes: Vec<Node<Part>>,
     pub width: f32,
     pub height: f32,
 }
 
-/// Bút vẽ của bảng: vẽ như [`Painter`], ghi lại vùng bấm, biết chỗ đang rê chuột.
-pub(super) struct PanelPainter<'a> {
-    p: Painter<'a>,
-    regions: Vec<PRegion>,
-    components: Vec<Slot>,
-    hover: Option<PanelHit>,
-}
-
-/// Thành phần của bảng có state riêng (như một composable): khi chỉ state của nó đổi, bố cục giữ
-/// nguyên, thì vẽ lại riêng vùng của nó ([`redraw_component`]) thay vì cả bảng. Vẽ cả bảng mất
-/// ~34 ms trên i5-2450M, quá lâu để vẽ theo mỗi lần rê chuột khi kéo thanh trượt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Component {
-    /// Thanh âm lượng: đọc `sys.audio`.
-    Volume,
-    /// Thanh độ sáng: đọc `sys.brightness`.
-    Brightness,
-    /// Thanh nhiệt độ màu Night Light: đọc `night.temperature`, `night.enabled`.
-    NightTemp,
-    /// Dòng trạng thái ở trang Night Light ("On · 4500K"): cũng đọc `night.temperature`, nên đổi nhiệt
-    /// độ thì vẽ lại cả nó lẫn thanh trượt.
-    NightStatus,
-}
-
-/// Chỗ của một thành phần trên bảng vừa vẽ: mép trên hàng của nó, pixel logic.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Slot {
-    pub component: Component,
-    pub y: f32,
-}
-
-/// Một vùng chữ nhật, pixel của ảnh.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PixelRect {
-    pub x: i32,
-    pub y: i32,
-    pub w: u32,
-    pub h: u32,
-}
-
-impl Slot {
-    /// Vùng thành phần vẽ lên, không chạm hàng trên dưới. Thanh trượt: icon, rãnh, núm (to nhất 18 px
-    /// khi rê, tâm ở `y + 16`) và chữ giá trị, trong `y + 4 .. y + 28` (chữ Warm / Cool của trang Night
-    /// Light nằm ngay dưới). Dòng trạng thái: chữ 12 px giữa `y + 8`; đầu trang kết thúc ở `y − 10`.
-    fn rect(self, scale: f32, canvas: &Canvas) -> PixelRect {
-        let (top, bottom) = match self.component {
-            Component::Volume | Component::Brightness | Component::NightTemp => (4.0, 28.0),
-            Component::NightStatus => (-4.0, 20.0),
-        };
-        let x0 = ((PAD - 6.0) * scale).floor().max(0.0);
-        let x1 = ((WIDTH - PAD + 6.0) * scale).ceil().min(canvas.width as f32);
-        let y0 = ((self.y + top) * scale).floor().max(0.0);
-        let y1 = ((self.y + bottom) * scale).ceil().min(canvas.height as f32);
-        PixelRect { x: x0 as i32, y: y0 as i32, w: (x1 - x0).max(0.0) as u32, h: (y1 - y0).max(0.0) as u32 }
+impl Composed {
+    /// Cỡ ảnh, pixel thật.
+    fn size(&self, scale: f32) -> (u32, u32) {
+        ((self.width * scale).round() as u32, ((self.height * scale).round() as u32).max(1))
     }
 }
 
-impl<'a> Deref for PanelPainter<'a> {
-    type Target = Painter<'a>;
-
-    fn deref(&self) -> &Painter<'a> {
-        &self.p
-    }
+/// Thêm phần `part` vẽ trong hình chữ nhật (x, y, w, h).
+pub(super) fn put(c: &mut Nodes, x: f32, y: f32, w: f32, h: f32, part: Part) {
+    c.push(Node { rect: Rect::new(x, y, w, h), props: part });
 }
 
-impl DerefMut for PanelPainter<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.p
-    }
+/// Thêm một dòng chữ. Vùng vẽ: hết bề ngang, `size` trên dưới tâm dòng (đủ cho dấu tiếng Việt).
+pub(super) fn text(c: &mut Nodes, t: Text) {
+    let cy = match t.at {
+        At::Center { cy, .. } | At::Left { cy, .. } | At::Right { cy, .. } => cy,
+    };
+    put(c, 0.0, cy - t.size, FULL, 2.0 * t.size, Part::Text(t));
 }
 
-impl PanelPainter<'_> {
-    pub(super) fn region(&mut self, x: f32, y: f32, w: f32, h: f32, hit: PanelHit) {
-        self.regions.push(Region::rect(x, y, w, h, hit));
-    }
-
-    /// Ghi chỗ của thành phần vừa vẽ ở hàng `y`.
-    pub(super) fn component(&mut self, component: Component, y: f32) {
-        self.components.push(Slot { component, y });
-    }
-
-    pub(super) fn hovered(&self, hit: PanelHit) -> bool {
-        self.hover == Some(hit)
-    }
-
-    /// Đường kẻ ngang hết bề rộng bảng (trừ lề).
-    pub(super) fn separator(&mut self, y: f32) {
-        let k = self.scale;
-        let t = k.round().max(1.0) as u32;
-        self.canvas.fill_rect((PAD * k).round() as i32, (y * k).round() as i32, ((WIDTH - 2.0 * PAD) * k).round() as u32, t, LINE);
-    }
+/// Đường kẻ ngang hết bề rộng bảng (trừ lề) ở `y`.
+pub(super) fn line(c: &mut Nodes, y: f32) {
+    line_at(c, PAD, y, WIDTH - 2.0 * PAD);
 }
 
+/// Đường kẻ ngang từ `x`, dài `w`. Dày một pixel thật làm tròn: nằm trong 2 pixel logic.
+pub(super) fn line_at(c: &mut Nodes, x: f32, y: f32, w: f32) {
+    put(c, x, y, w, 2.0, Part::Line { x, y, w });
+}
 
+/// Thêm đầu trang con (xem [`Part::Header`]); trả về chỗ bắt đầu nội dung.
+pub(super) fn header(c: &mut Nodes, title: impl Into<String>, switch: Option<bool>, scan: Option<(&'static str, bool)>) -> f32 {
+    let y = PAD - 2.0;
+    put(c, 0.0, y, FULL, 32.0, Part::Header { title: title.into(), switch, scan });
+    y + 32.0 + 10.0
+}
 
-/// Vẽ bảng điều khiển ở tỉ lệ `scale` cho trạng thái máy `sys`, khay `tray` (kèm menu của app
-/// đang xem, nếu đã lấy về) và giao diện `ui`; `today` để vẽ lịch.
+/// Dựng bảng điều khiển cho trạng thái máy `sys`, khay `tray` (kèm menu của app đang xem, nếu đã lấy
+/// về) và giao diện `ui`; `today` để vẽ lịch. `fonts`, `scale` để đo những chỗ bố cục theo bề rộng chữ.
 #[allow(clippy::too_many_arguments)]
-pub fn draw(
+pub fn compose(
     fonts: &mut Fonts,
     sys: &System,
     tray: &[TrayItem],
@@ -427,153 +520,253 @@ pub fn draw(
     ui: &Ui,
     today: NaiveDate,
     scale: f32,
-) -> Drawn {
-    let k = scale;
-    // Vẽ lên một ảnh đủ cao rồi cắt theo chiều cao thật.
-    let width = ui.page.width();
-    let mut canvas = Canvas::new((width * k).round() as u32, (1100.0 * k).round() as u32, SURFACE);
-    let mut p = PanelPainter { p: Painter::new(&mut canvas, k), regions: Vec::new(), components: Vec::new(), hover: ui.hover };
-    let Fonts { regular, bold } = fonts;
+) -> Composed {
+    let mut c = Vec::new();
     let y = match ui.page {
-        Page::Main => main_page::main_page(&mut p, regular, bold, sys, tray, player, extra, ui, today),
-        Page::Wifi => pages::wifi_page(&mut p, regular, bold, sys, ui),
-        Page::Bluetooth => pages::bt_page(&mut p, regular, bold, sys, ui),
-        Page::Tray => pages::tray_page(&mut p, regular, bold, tray, menu, ui),
-        Page::NightLight => pages::night_page(&mut p, regular, bold, extra.night),
-        Page::Clipboard => clipboard::clipboard_page(&mut p, regular, bold, extra.clip, extra.clip_available, ui),
-        Page::Display => display::display_page(&mut p, regular, bold, extra.outputs, ui),
-        Page::Accent => accent::accent_page(&mut p, regular, bold, ui),
-        Page::Windows => windows::windows_page(&mut p, regular, bold, extra.state, extra.names, extra.icons),
-        Page::TabMenu => tab_menu::tab_menu(&mut p, regular, bold, extra, ui),
+        Page::Main => main_page::main_page(&mut c, sys, tray, player, extra, ui, today),
+        Page::Wifi => pages::wifi_page(&mut c, sys, ui),
+        Page::Bluetooth => pages::bt_page(&mut c, sys),
+        Page::Tray => pages::tray_page(&mut c, tray, menu, ui),
+        Page::NightLight => pages::night_page(&mut c, extra.night),
+        Page::Clipboard => clipboard::clipboard_page(&mut c, extra.clip, extra.clip_available, ui, scale),
+        Page::Display => display::display_page(&mut c, &mut fonts.regular, scale, extra.outputs, ui),
+        Page::Accent => accent::accent_page(&mut c, ui),
+        Page::Windows => windows::windows_page(&mut c, extra.state, extra.names, extra.icons),
+        Page::TabMenu => tab_menu::tab_menu(&mut c, extra, ui),
     };
-    let height = y.ceil();
-    let regions = std::mem::take(&mut p.regions);
-    let components = std::mem::take(&mut p.components);
-    let h_px = ((height * k).round() as u32).max(1);
-    let canvas = canvas.crop(0, 0, canvas.width, h_px);
-    Drawn { canvas, regions, components, width, height }
+    Composed { nodes: c, width: ui.page.width(), height: y.ceil() }
 }
 
-/// Vẽ lại riêng thành phần ở `slot` lên ảnh `canvas` của lần vẽ trước (cùng tỉ lệ, cùng bố cục):
-/// xoá vùng của nó về màu nền rồi vẽ bằng đúng hàm đã vẽ nó trong cả bảng. Trả về vùng đã đổi.
-#[allow(clippy::too_many_arguments)]
-pub fn redraw_component(fonts: &mut Fonts, canvas: &mut Canvas, slot: Slot, sys: &System, extra: &Extra, ui: &Ui, scale: f32) -> PixelRect {
-    let rect = slot.rect(scale, canvas);
-    canvas.fill_rect(rect.x, rect.y, rect.w, rect.h, SURFACE);
-    let mut p = PanelPainter { p: Painter::new(canvas, scale), regions: Vec::new(), components: Vec::new(), hover: ui.hover };
-    let r = &mut fonts.regular;
-    match slot.component {
-        Component::Volume => {
-            if let Some(a) = sys.audio {
-                main_page::volume_slider(&mut p, r, slot.y, a);
+/// Vẽ cả bảng; `hover`: chỗ đang rê chuột.
+pub fn draw_frame(fonts: &mut Fonts, composed: Composed, scale: f32, hover: Option<PanelHit>) -> Frame {
+    let size = composed.size(scale);
+    Frame::new(composed.nodes, size, scale, SURFACE, hover, |p, part| draw_part(fonts, p, part))
+}
+
+/// Đưa ảnh đang hiện `frame` về bảng vừa dựng: chỉ vẽ lại phần đổi.
+pub fn update_frame(fonts: &mut Fonts, frame: &mut Frame, composed: Composed, scale: f32, hover: Option<PanelHit>) -> Damage {
+    let size = composed.size(scale);
+    frame.update(composed.nodes, size, scale, hover, |p, part| draw_part(fonts, p, part))
+}
+
+/// Tính lại ảnh BGRA bo góc gửi compositor (`argb`) theo phần vừa vẽ lại của `canvas`.
+pub fn refresh_argb(canvas: &Canvas, damage: &Damage, scale: f32, argb: &mut Vec<u8>) {
+    match damage {
+        Damage::None => {}
+        Damage::Full => *argb = crate::ui::popup_argb(canvas, scale, RADIUS),
+        Damage::Rects(rects) => {
+            for r in rects {
+                crate::ui::popup_argb_rows(canvas, scale, RADIUS, r.y as u32..r.y as u32 + r.h, argb);
             }
         }
-        Component::Brightness => {
-            if let Some(level) = sys.brightness {
-                main_page::brightness_slider(&mut p, r, slot.y, level);
-            }
-        }
-        Component::NightTemp => pages::night_slider(&mut p, r, slot.y, extra.night),
-        Component::NightStatus => pages::night_status_line(&mut p, r, slot.y, extra.night),
     }
-    rect
 }
 
+/// Vẽ một phần. Chỉ đọc props của nó (và màu nhấn).
+fn draw_part(fonts: &mut Fonts, p: &mut PanelPainter, part: &Part) {
+    let Fonts { regular: r, bold: b } = fonts;
+    match part {
+        Part::Text(t) => draw_text(p, r, b, t),
+        Part::Line { x, y, w } => {
+            let k = p.scale;
+            let t = k.round().max(1.0) as u32;
+            p.canvas.fill_rect((x * k).round() as i32, (y * k).round() as i32, (w * k).round() as u32, t, LINE);
+        }
+        Part::Header { title, switch: None, .. } => pages::back_title(p, r, b, title),
+        Part::Header { title, switch: Some(on), scan } => pages::switch_header(p, r, b, title, *on, *scan),
+        Part::Slider(s) => main_page::slider(p, r, s),
+        Part::Tile(t) => main_page::tile(p, r, b, t),
+        Part::AccentButton { x, y } => main_page::accent_button(p, r, *x, *y),
+        Part::Battery { y, bat } => main_page::battery(p, r, *y, bat),
+        Part::Media { y, player } => main_page::media_card(p, r, b, *y, player),
+        Part::TrayApp(a) => main_page::tray_app(p, r, a),
+        Part::MonthHead { y, title, today_button } => main_page::month_head(p, r, b, *y, title, *today_button),
+        Part::MonthGrid { y, year, month, today } => main_page::month_grid(p, r, *y, *year, *month, *today),
+        Part::Power { x, y, power, confirm } => main_page::power_button(p, r, *x, *y, *power, *confirm),
+        Part::Network { y, i, net, password } => pages::network_row(p, r, b, *y, *i, net, *password),
+        Part::Device { y, i, device } => pages::device_row(p, r, b, *y, *i, device),
+        Part::TrayHeader { name, icon } => pages::tray_header(p, r, b, name, icon.as_ref()),
+        Part::MenuRow(m) => pages::menu_row(p, r, m),
+        Part::ClipClear { confirm } => clipboard::clear_button(p, r, *confirm),
+        Part::ClipSearch { y, query } => clipboard::search_field(p, r, *y, query),
+        Part::ClipFilter { y, starred } => clipboard::filter_chips(p, r, *y, *starred),
+        Part::ClipRow(row) => clipboard::row_view(p, r, b, row),
+        Part::Scrollbar { y, h } => p.round_rect(WIDTH - PAD / 2.0 - 2.0, *y, 3.0, *h, 1.5, LINE),
+        Part::Qr { y, qr } => clipboard::qr_code(p, *y, qr),
+        Part::QrCopy { y } => clipboard::qr_copy(p, b, *y),
+        Part::EditField { y, text, cursor } => clipboard::edit_field(p, r, *y, text, *cursor),
+        Part::EditButtons { y } => clipboard::edit_buttons(p, b, *y),
+        Part::DisplayConfirm { y, secs } => display::confirm_box(p, r, b, *y, *secs),
+        Part::DisplayModes { y, current } => display::mode_chips(p, b, *y, *current),
+        Part::OutputHead(h) => display::output_head(p, r, b, h),
+        Part::OutputScale { y, i, scale } => display::scale_row(p, r, b, *y, *i, *scale),
+        Part::RateChip(chip) => display::rate_chip(p, r, chip),
+        Part::Resolution { y, i, res, waiting } => display::resolution_row(p, r, b, *y, *i, res, *waiting),
+        Part::Swatch { i, x, y, color, selected } => accent::swatch(p, r, *i, *x, *y, *color, *selected),
+        Part::AccentField { y, input } => accent::field(p, r, b, *y, input.as_deref()),
+        Part::ScreenLabel { y, screen } => windows::screen_label(p, r, *y, screen),
+        Part::WindowRow(row) => windows::window_row(p, r, b, row),
+        Part::TabHead(h) => tab_menu::head(p, r, b, h),
+        Part::TabRow(row) => tab_menu::row(p, r, row),
+    }
+}
 
+fn draw_text(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, t: &Text) {
+    let font = if t.bold { b } else { r };
+    let s = match t.fit {
+        Fit::No => t.s.clone(),
+        Fit::Shrink(max) => p.fit(font, &t.s, t.size, max),
+        Fit::Trim(max) => p.fit_trimmed(font, &t.s, t.size, max),
+    };
+    match t.at {
+        At::Center { cx, cy } => p.centered(font, &s, t.size, cx, cy, t.color),
+        At::Left { x, cy } => {
+            p.text_mid(font, &s, t.size, x, cy, t.color);
+        }
+        At::Right { x_end, cy } => p.right(font, &s, t.size, x_end, cy, t.color),
+    }
+}
 
 /// Dòng trạng thái ở cuối bảng: việc đang làm, hoặc kết quả việc vừa làm.
-pub(super) fn status_line(p: &mut PanelPainter, r: &mut Renderer, sys: &System, y: &mut f32) {
+pub(super) fn status_line(c: &mut Nodes, sys: &System, y: &mut f32) {
     let line = match (&sys.busy, &sys.message) {
         (Some(busy), _) => Some((busy.clone(), MUTED)),
         (None, Some((text, error))) => Some((text.clone(), if *error { RED } else { accent() })),
         _ => None,
     };
-    if let Some((text, color)) = line {
-        let text = p.fit(r, &text, 11.0, WIDTH - 2.0 * PAD);
-        p.centered(r, &text, 11.0, WIDTH / 2.0, *y + 16.0, color);
+    if let Some((s, color)) = line {
+        text(c, Text::center(s, 11.0, color, WIDTH / 2.0, *y + 16.0).fit(WIDTH - 2.0 * PAD));
         *y += 26.0;
     }
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sample::{PAGES, Sample};
+    use ui_kit::retained::PixelRect;
 
-    /// Vẽ lại riêng một thành phần lên ảnh của lần vẽ trước phải ra đúng từng điểm ảnh như vẽ lại cả
-    /// bảng: vùng của nó đủ rộng cho mọi thứ nó vẽ, và không đụng phần khác. Cả ảnh BGRA (bo góc)
-    /// tính lại theo hàng cũng phải khớp.
+    const SCALES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
+
+    fn today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 11).unwrap()
+    }
+
+    /// Mọi phần chỉ vẽ trong vùng của nó (điều kiện để vẽ lại riêng một phần ra đúng): vẽ riêng từng phần
+    /// lên ảnh trống, không rê chuột và rê vào từng chỗ nó hỏi; ngoài vùng của nó phải còn nguyên nền.
     #[test]
-    fn redrawn_component_matches_full_draw() {
+    fn parts_draw_inside_their_rect() {
         let Some(mut fonts) = Fonts::load() else { return };
-        let clip = crate::model::clipboard::sample();
-        let outputs = crate::model::display::sample();
-        let state = crate::ui::bar::sample_state();
-        let names = crate::model::apps::name_map(&crate::model::apps::sample_apps());
-        let icons = std::collections::HashMap::new();
-        let tray = crate::model::tray::sample_items();
-        let player = crate::model::player::sample_player();
-        let today = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
-        let night = |temperature, enabled| ipc::NightLight { available: true, enabled, active: enabled, temperature, schedule: None, sun: false };
-        let audio = |volume, muted| Some(crate::model::system::Audio { volume, muted });
-        type Case = (Component, Page, Option<PanelHit>, Option<crate::model::system::Audio>, Option<f32>, ipc::NightLight);
-        let cases: [(Case, Case); 7] = [
-            ((Component::Volume, Page::Main, None, audio(0.0, false), Some(0.5), night(4500, true)), (Component::Volume, Page::Main, None, audio(1.0, false), Some(0.5), night(4500, true))),
-            ((Component::Volume, Page::Main, Some(PanelHit::Volume), audio(0.73, false), Some(0.5), night(4500, true)), (Component::Volume, Page::Main, Some(PanelHit::Volume), audio(0.05, true), Some(0.5), night(4500, true))),
-            ((Component::Volume, Page::Main, Some(PanelHit::Mute), audio(1.0, true), Some(0.5), night(4500, true)), (Component::Volume, Page::Main, Some(PanelHit::Mute), audio(0.0, false), Some(0.5), night(4500, true))),
-            ((Component::Brightness, Page::Main, None, audio(0.4, false), Some(0.02), night(4500, true)), (Component::Brightness, Page::Main, None, audio(0.4, false), Some(1.0), night(4500, true))),
-            ((Component::Brightness, Page::Main, Some(PanelHit::Brightness), audio(0.4, false), Some(1.0), night(4500, true)), (Component::Brightness, Page::Main, Some(PanelHit::Brightness), audio(0.4, false), Some(0.3), night(4500, true))),
-            // Bật / tắt Night Light đổi cả công tắc ở đầu trang (vẽ lại cả bảng); thanh chỉ đổi nhiệt độ.
-            ((Component::NightTemp, Page::NightLight, Some(PanelHit::NightTemp), audio(0.4, false), Some(0.5), night(NIGHT_MIN, true)), (Component::NightTemp, Page::NightLight, Some(PanelHit::NightTemp), audio(0.4, false), Some(0.5), night(NIGHT_MAX, true))),
-            ((Component::NightTemp, Page::NightLight, None, audio(0.4, false), Some(0.5), night(NIGHT_MAX, false)), (Component::NightTemp, Page::NightLight, None, audio(0.4, false), Some(0.5), night(NIGHT_MIN, false))),
-        ];
-        for scale in [1.0, 1.25, 1.5, 2.0] {
-            for (before, after) in &cases {
-                let draw_case = |fonts: &mut Fonts, c: &Case| {
-                    let mut sys = crate::model::system::sample();
-                    sys.audio = c.3;
-                    sys.brightness = c.4;
-                    let ui = Ui { page: c.1, hover: c.2, ..Ui::default() };
-                    let extra = Extra { clip: &clip, clip_available: true, night: &c.5, outputs: &outputs, state: &state, names: &names, icons: &icons };
-                    let drawn = draw(fonts, &sys, &tray, None, Some(&player), &extra, &ui, today, scale);
-                    (drawn, sys, ui)
-                };
-                let (old, _, _) = draw_case(&mut fonts, before);
-                let (new, sys, ui) = draw_case(&mut fonts, after);
-                assert_eq!(old.components, new.components, "bố cục giữ nguyên");
-                let mut canvas = old.canvas.clone();
-                let mut argb = crate::ui::popup_argb(&canvas, scale, RADIUS);
-                let extra = Extra { clip: &clip, clip_available: true, night: &after.5, outputs: &outputs, state: &state, names: &names, icons: &icons };
-                let wanted: &[Component] = if after.0 == Component::NightTemp { &[Component::NightTemp, Component::NightStatus] } else { &[after.0] };
-                for component in wanted {
-                    let slot = *old.components.iter().find(|s| s.component == *component).expect("thành phần có trên bảng");
-                    let rect = redraw_component(&mut fonts, &mut canvas, slot, &sys, &extra, &ui, scale);
-                    crate::ui::popup_argb_rows(&canvas, scale, RADIUS, rect.y as u32..rect.y as u32 + rect.h, &mut argb);
+        for page in PAGES {
+            let sample = Sample::new(page);
+            for scale in SCALES {
+                let composed = sample.compose(&mut fonts, today(), scale);
+                let (w, h) = composed.size(scale);
+                for node in &composed.nodes {
+                    let px = PixelRect::cover(node.rect, scale, w, h);
+                    let mut hovers = vec![None];
+                    let mut i = 0;
+                    while i < hovers.len() {
+                        let mut canvas = Canvas::new(w, h, SURFACE);
+                        let mut p = PanelPainter::new(&mut canvas, scale, hovers[i]);
+                        draw_part(&mut fonts, &mut p, &node.props);
+                        if i == 0 {
+                            hovers.extend(p.asked().iter().map(|hit| Some(*hit)));
+                        }
+                        for y in 0..h as i32 {
+                            for x in 0..w as i32 {
+                                let o = (y as usize * w as usize + x as usize) * 3;
+                                assert!(
+                                    px.contains(x, y) || canvas.pixels[o..o + 3] == SURFACE,
+                                    "trang {page}, tỉ lệ {scale}, chuột ở {:?}: {:?} vẽ ra ngoài vùng {px:?} tại ({x}, {y})",
+                                    hovers[i],
+                                    node.props
+                                );
+                            }
+                        }
+                        i += 1;
+                    }
                 }
-                assert!(canvas.pixels == new.canvas.pixels, "{:?} ở tỉ lệ {scale}: ảnh khác vẽ cả bảng", after.0);
-                assert!(argb == crate::ui::popup_argb(&new.canvas, scale, RADIUS), "{:?} ở tỉ lệ {scale}: BGRA khác", after.0);
+            }
+        }
+    }
+
+    /// Vẽ `before` cả bảng rồi đưa về `after` bằng [`update_frame`]: ảnh, ảnh BGRA bo góc và vùng bấm
+    /// phải đúng như vẽ cả `after`. Trả về phần đã vẽ lại.
+    fn check(fonts: &mut Fonts, before: &Frame, after: &Sample, scale: f32, what: &str) -> Damage {
+        let mut frame = before.clone();
+        let mut argb = crate::ui::popup_argb(&frame.canvas, scale, RADIUS);
+        let composed = after.compose(fonts, today(), scale);
+        let damage = update_frame(fonts, &mut frame, composed, scale, after.ui.hover);
+        refresh_argb(&frame.canvas, &damage, scale, &mut argb);
+        let composed = after.compose(fonts, today(), scale);
+        let full = draw_frame(fonts, composed, scale, after.ui.hover);
+        assert!(frame.canvas.pixels == full.canvas.pixels, "{what} ở tỉ lệ {scale}: ảnh khác vẽ cả bảng");
+        assert!(argb == crate::ui::popup_argb(&full.canvas, scale, RADIUS), "{what} ở tỉ lệ {scale}: BGRA khác");
+        assert_eq!(frame.regions(), full.regions(), "{what} ở tỉ lệ {scale}: vùng bấm");
+        damage
+    }
+
+    /// Rê chuột vào từng vùng bấm của mọi trang: chỉ vẽ lại vài phần, ra đúng như vẽ cả bảng.
+    #[test]
+    fn hover_redraw_matches_full_draw() {
+        let Some(mut fonts) = Fonts::load() else { return };
+        for page in PAGES {
+            let base = Sample::new(page);
+            for scale in SCALES {
+                let composed = base.compose(&mut fonts, today(), scale);
+                let frame = draw_frame(&mut fonts, composed, scale, base.ui.hover);
+                let mut hits: Vec<PanelHit> = Vec::new();
+                for r in frame.regions() {
+                    if !hits.contains(&r.hit) {
+                        hits.push(r.hit);
+                    }
+                }
+                for hover in hits.into_iter().map(Some).chain([None]) {
+                    let mut after = base.clone();
+                    after.ui.hover = hover;
+                    let damage = check(&mut fonts, &frame, &after, scale, &format!("trang {page}, rê chuột {hover:?}"));
+                    assert!(damage != Damage::Full, "trang {page}, rê chuột {hover:?}: vẽ lại cả bảng");
+                }
+            }
+        }
+    }
+
+    /// Đổi state thường gặp (kéo thanh trượt, tắt tiếng, chọn mục, gõ…): ra đúng như vẽ cả bảng; thanh
+    /// trượt chỉ vẽ lại phần của nó.
+    #[test]
+    fn state_redraw_matches_full_draw() {
+        let Some(mut fonts) = Fonts::load() else { return };
+        fn audio(volume: f32, muted: bool) -> Option<crate::model::system::Audio> {
+            Some(crate::model::system::Audio { volume, muted })
+        }
+        type Edit = fn(&mut Sample);
+        let cases: [(&str, Edit, Edit, bool); 13] = [
+            ("main", |s| s.sys.audio = audio(0.0, false), |s| s.sys.audio = audio(1.0, false), true),
+            ("main", |s| (s.sys.audio, s.ui.hover) = (audio(0.73, false), Some(PanelHit::Volume)), |s| (s.sys.audio, s.ui.hover) = (audio(0.05, true), Some(PanelHit::Volume)), true),
+            ("main", |s| (s.sys.audio, s.ui.hover) = (audio(1.0, true), Some(PanelHit::Mute)), |s| (s.sys.audio, s.ui.hover) = (audio(0.0, false), Some(PanelHit::Mute)), true),
+            ("main", |s| s.sys.brightness = Some(0.02), |s| s.sys.brightness = Some(1.0), true),
+            ("main", |s| (s.sys.brightness, s.ui.hover) = (Some(1.0), Some(PanelHit::Brightness)), |s| (s.sys.brightness, s.ui.hover) = (Some(0.3), Some(PanelHit::Brightness)), true),
+            ("night", |s| (s.night.temperature, s.ui.hover) = (NIGHT_MIN, Some(PanelHit::NightTemp)), |s| (s.night.temperature, s.ui.hover) = (NIGHT_MAX, Some(PanelHit::NightTemp)), true),
+            ("night", |s| s.night.enabled = false, |s| (s.night.enabled, s.night.temperature) = (false, NIGHT_MIN), true),
+            ("night", |s| s.night.enabled = true, |s| s.night.enabled = false, false),
+            ("main", |s| s.ui.confirm = None, |s| s.ui.confirm = Some(Power::Reboot), false),
+            ("clipboard", |s| s.ui.clip_selected = 1, |s| s.ui.clip_selected = 2, false),
+            ("clipboard", |s| s.ui.clip_scroll = 0, |s| s.ui.clip_scroll = 1, false),
+            ("wifi", |s| s.ui.password = Some(("TP-Link_5G".into(), 6)), |s| s.ui.password = Some(("TP-Link_5G".into(), 7)), false),
+            ("display-keep", |s| s.ui.display_confirm = Some(12), |s| s.ui.display_confirm = Some(11), false),
+        ];
+        for (page, before, after, slider) in cases {
+            let (mut a, mut b) = (Sample::new(page), Sample::new(page));
+            before(&mut a);
+            after(&mut b);
+            for scale in SCALES {
+                let composed = a.compose(&mut fonts, today(), scale);
+                let frame = draw_frame(&mut fonts, composed, scale, a.ui.hover);
+                let damage = check(&mut fonts, &frame, &b, scale, &format!("trang {page}"));
+                if slider {
+                    assert!(matches!(&damage, Damage::Rects(r) if r.len() == 1), "trang {page}: thanh trượt vẽ lại {damage:?}");
+                }
             }
         }
     }

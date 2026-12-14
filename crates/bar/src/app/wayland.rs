@@ -82,7 +82,6 @@ impl CompositorHandler for Bar {
         if self.fractional.is_none() && factor != self.scale {
             self.scale = factor;
             self.draw();
-            self.draw_panel();
             self.draw_osd();
             self.draw_launcher();
         }
@@ -161,7 +160,6 @@ impl LayerShellHandler for Bar {
         let Some(view) = self.panel.as_mut() else { return };
         if layer == &view.layer {
             view.configured = true;
-            self.draw_panel();
         } else if layer == &view.catcher {
             fill_transparent(&mut self.pool, &view.catcher, view.catcher_viewport.as_ref(), configure.new_size);
         }

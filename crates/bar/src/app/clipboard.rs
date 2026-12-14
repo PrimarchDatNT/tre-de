@@ -146,9 +146,6 @@ impl Bar {
                 }
             }
         }
-        if self.panel.is_some() {
-            self.draw_panel();
-        }
     }
 
     /// Clipboard vừa đổi sang `offer` (`None`: trống).
@@ -285,10 +282,7 @@ impl Bar {
         self.ui.clip_confirm_clear = true;
         let timer = Timer::from_duration(Duration::from_secs(4));
         let _ = self.loop_handle.insert_source(timer, |_, _, bar| {
-            if bar.ui.clip_confirm_clear {
-                bar.ui.clip_confirm_clear = false;
-                bar.draw_panel();
-            }
+            bar.ui.clip_confirm_clear = false;
             TimeoutAction::Drop
         });
     }
@@ -400,7 +394,6 @@ impl Bar {
         self.open_panel(&qh);
         self.open_clipboard_page();
         self.ui.direct = !was_open;
-        self.draw_panel();
     }
 
     pub(super) fn open_clipboard_page(&mut self) {

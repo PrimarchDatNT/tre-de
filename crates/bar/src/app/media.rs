@@ -72,13 +72,11 @@ impl Bar {
         self.mpris.send(cmd);
         self.player_follow = Some((Instant::now() + OSD_TIMEOUT, key));
         self.show_osd(shown);
-        self.draw_panel();
     }
 
     /// Luồng MPRIS báo trình phát đang chọn (hoặc thông tin của nó) đổi.
     pub(super) fn player_changed(&mut self, player: Option<Player>) {
         self.player = player;
-        self.draw_panel();
         let Some((until, key)) = self.player_follow else { return };
         if Instant::now() > until || !self.osd.as_ref().is_some_and(|v| matches!(v.shown, Osd::Media { .. })) {
             self.player_follow = None;
@@ -162,6 +160,5 @@ impl Bar {
         self.media_hold = Some(Instant::now() + MEDIA_HOLD);
         self.show_osd(shown);
         self.draw();
-        self.draw_panel();
     }
 }

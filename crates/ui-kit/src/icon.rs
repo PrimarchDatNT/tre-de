@@ -2,8 +2,9 @@
 
 use textrender::Canvas;
 
-/// Ảnh RGBA đã nhân với độ trong suốt (premultiplied), theo hàng.
-#[derive(Clone, Debug, PartialEq)]
+/// Ảnh RGBA đã nhân với độ trong suốt (premultiplied), theo hàng. `Eq` để `Arc<Icon>` so bằng con trỏ
+/// trước (so props của node vẽ lại, [`crate::retained`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Icon {
     pub w: u32,
     pub h: u32,

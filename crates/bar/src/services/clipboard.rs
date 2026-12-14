@@ -45,7 +45,7 @@ pub fn image_entry(png: Arc<[u8]>) -> Option<Entry> {
     let (width, height) = (full.w, full.h);
     let thumb = crate::services::art::cover(&full, THUMB);
     let id = image_id(&png);
-    Some(Entry { content: Content::Image { png, width, height, id }, formats: Vec::new(), starred: false, thumb: Some(Arc::new(thumb)) })
+    Some(Entry { thumb: Some(Arc::new(thumb)), ..Entry::new(Content::Image { png, width, height, id }) })
 }
 
 /// Mục từ dữ liệu đọc được theo kiểu `want`.

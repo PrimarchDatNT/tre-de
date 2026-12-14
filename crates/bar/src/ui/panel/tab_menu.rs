@@ -20,60 +20,80 @@ fn desk_icon(desk: u8) -> &'static str {
     }
 }
 
-pub(super) fn tab_menu(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, extra: &Extra, ui: &Ui) -> f32 {
+pub(super) fn tab_menu(c: &mut Nodes, extra: &Extra, ui: &Ui) -> f32 {
     let w = MENU_WIDTH;
     let Some(win) = ui.tab_menu.and_then(|id| extra.state.windows.iter().find(|w| w.id == id)) else {
-        p.centered(r, "This window is gone", 12.0, w / 2.0, PAD_M + 20.0, MUTED);
+        text(c, Text::center("This window is gone", 12.0, MUTED, w / 2.0, PAD_M + 20.0));
         return PAD_M + 44.0;
     };
     let name = crate::model::apps::app_display_name(&win.app_id, extra.names);
-    // Đầu menu: biểu tượng, tên app · PID, tiêu đề cửa sổ.
+    // Đầu menu: biểu tượng, tên app · PID, tiêu đề cửa sổ (hai dòng giữa `y + 18`).
     let mut y = PAD_M + 4.0;
+    let head = Head {
+        y,
+        head: match win.pid {
+            Some(pid) => format!("{name} · {pid}"),
+            None => name.clone(),
+        },
+        title: win.title.clone(),
+        icon: extra.icons.get(&win.app_id).cloned().flatten(),
+        name: name.clone(),
+    };
+    put(c, 0.0, y - 2.0, FULL, 40.0, Part::TabHead(head));
+    y += 40.0;
+    line_at(c, PAD_M, y, MENU_WIDTH - 2.0 * PAD_M);
+    y += 6.0;
+    // Chuyển sang desktop khác (cửa sổ màn hình phụ có `desk` 0: cả ba desktop của màn hình chính);
+    // thu nhỏ (chỉ cửa sổ tự do: Desktop 3 và màn hình phụ).
+    for desk in (1..=3u8).filter(|d| *d != win.desk) {
+        y = row_node(c, y, desk_icon(desk), format!("Move to Desktop {desk}"), TabAction::MoveTo(desk), FG);
+    }
+    if minimizable(win) {
+        y = row_node(c, y, lucide::MINUS, "Minimize".into(), TabAction::Minimize, FG);
+    }
+    y += 2.0;
+    line_at(c, PAD_M, y, MENU_WIDTH - 2.0 * PAD_M);
+    y += 6.0;
+    y = row_node(c, y, lucide::X, "Close".into(), TabAction::Close, RED);
+    let same = extra.state.windows.iter().filter(|w| w.app_id == win.app_id).count();
+    if same > 1 {
+        y = row_node(c, y, lucide::X, format!("Close all {same} {name} windows"), TabAction::CloseApp, RED);
+    }
+    y + PAD_M
+}
+
+/// Đầu menu ở hàng `y`: biểu tượng (không có thì chữ cái đầu của `name`), "tên app · PID", tiêu đề.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Head {
+    y: f32,
+    name: String,
+    head: String,
+    title: String,
+    icon: Option<ui_kit::Icon>,
+}
+
+pub(super) fn head(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, h: &Head) {
+    let w = MENU_WIDTH;
     let ix = PAD_M + 6.0;
-    let cy = y + 18.0;
-    match extra.icons.get(&win.app_id).and_then(Option::as_ref) {
+    let cy = h.y + 18.0;
+    match &h.icon {
         Some(icon) => p.icon(icon, ix, cy - ICON / 2.0, ICON),
         None => {
-            let letter: String = name.chars().next().unwrap_or('?').to_uppercase().collect();
+            let letter: String = h.name.chars().next().unwrap_or('?').to_uppercase().collect();
             p.round_rect(ix, cy - ICON / 2.0, ICON, ICON, 5.0, RAISE);
             p.centered(r, &letter, 11.0, ix + ICON / 2.0, cy, FG);
         }
     }
     let tx = ix + ICON + 10.0;
     let max = w - tx - PAD_M - 4.0;
-    let head = match win.pid {
-        Some(pid) => format!("{name} · {pid}"),
-        None => name.clone(),
-    };
-    let head = p.fit_trimmed(b, &head, 13.0, max);
-    if win.title.is_empty() {
+    let head = p.fit_trimmed(b, &h.head, 13.0, max);
+    if h.title.is_empty() {
         p.text_mid(b, &head, 13.0, tx, cy, FG);
     } else {
         p.text_mid(b, &head, 13.0, tx, cy - 8.0, FG);
-        let title = p.fit_trimmed(r, &win.title, 11.0, max);
+        let title = p.fit_trimmed(r, &h.title, 11.0, max);
         p.text_mid(r, &title, 11.0, tx, cy + 10.0, MUTED);
     }
-    y += 40.0;
-    separator(p, y);
-    y += 6.0;
-
-    // Chuyển sang desktop khác (cửa sổ màn hình phụ có `desk` 0: cả ba desktop của màn hình chính);
-    // thu nhỏ (chỉ cửa sổ tự do: Desktop 3 và màn hình phụ).
-    for desk in (1..=3u8).filter(|d| *d != win.desk) {
-        y = row(p, r, y, desk_icon(desk), &format!("Move to Desktop {desk}"), TabAction::MoveTo(desk), FG);
-    }
-    if minimizable(win) {
-        y = row(p, r, y, lucide::MINUS, "Minimize", TabAction::Minimize, FG);
-    }
-    y += 2.0;
-    separator(p, y);
-    y += 6.0;
-    y = row(p, r, y, lucide::X, "Close", TabAction::Close, RED);
-    let same = extra.state.windows.iter().filter(|w| w.app_id == win.app_id).count();
-    if same > 1 {
-        y = row(p, r, y, lucide::X, &format!("Close all {same} {name} windows"), TabAction::CloseApp, RED);
-    }
-    y + PAD_M
 }
 
 /// Cửa sổ tự do (Desktop 3 hay màn hình phụ) đang hiện thì thu nhỏ được.
@@ -81,14 +101,23 @@ fn minimizable(win: &ipc::WindowInfo) -> bool {
     (win.desk == 3 || win.screen.is_some()) && !win.minimized
 }
 
-fn separator(p: &mut PanelPainter, y: f32) {
-    let k = p.scale;
-    let t = k.round().max(1.0) as u32;
-    p.canvas.fill_rect((PAD_M * k).round() as i32, (y * k).round() as i32, ((MENU_WIDTH - 2.0 * PAD_M) * k).round() as u32, t, ui_kit::palette::LINE);
+/// Một mục ở hàng `y`: biểu tượng và chữ; rê chuột thì tô nền (mục đóng thì chữ đỏ).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    y: f32,
+    icon: &'static str,
+    label: String,
+    action: TabAction,
+    hover_color: Rgb,
 }
 
-/// Một mục: biểu tượng và chữ; rê chuột thì tô nền (mục đóng thì chữ đỏ).
-fn row(p: &mut PanelPainter, r: &mut Renderer, y: f32, icon: &str, label: &str, action: TabAction, hover_color: textrender::Rgb) -> f32 {
+fn row_node(c: &mut Nodes, y: f32, icon: &'static str, label: String, action: TabAction, hover_color: Rgb) -> f32 {
+    put(c, PAD_M - 2.0, y, MENU_WIDTH - 2.0 * PAD_M + 4.0, ROW_H, Part::TabRow(Row { y, icon, label, action, hover_color }));
+    y + ROW_H
+}
+
+pub(super) fn row(p: &mut PanelPainter, r: &mut Renderer, row: &Row) {
+    let Row { y, icon, ref label, action, hover_color } = *row;
     let hit = PanelHit::TabMenu(action);
     let hovered = p.hovered(hit);
     let (x, w) = (PAD_M - 2.0, MENU_WIDTH - 2.0 * PAD_M + 4.0);
@@ -101,7 +130,6 @@ fn row(p: &mut PanelPainter, r: &mut Renderer, y: f32, icon: &str, label: &str, 
     let label = p.fit_trimmed(r, label, 13.0, MENU_WIDTH - PAD_M - 38.0 - PAD_M);
     p.text_mid(r, &label, 13.0, PAD_M + 32.0, cy, color);
     p.region(x, y, w, ROW_H, hit);
-    y + ROW_H
 }
 
 #[cfg(test)]

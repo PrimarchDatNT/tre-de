@@ -10,11 +10,13 @@
 //! - Bar đặt lại một mục vào clipboard (chọn trong lịch sử, hoặc app vừa chép đã đóng) thì kèm kiểu
 //!   [`OWN_MARK`], để lúc clipboard đổi bar biết đó là của chính nó.
 
-use std::sync::Arc;
+use std::fmt;
+use std::sync::{Arc, OnceLock};
 
 use ui_kit::Icon;
 
 use crate::model::apps::fold;
+use crate::model::qr::Qr;
 
 /// Giữ chừng này mục nếu cấu hình không ghi khác (như Klipper).
 pub const MAX_ITEMS: usize = 20;
@@ -134,11 +136,64 @@ pub struct Entry {
     pub starred: bool,
     /// Ảnh nhỏ để hiện trong danh sách (chỉ mục ảnh).
     pub thumb: Option<Arc<Icon>>,
+    /// Tính từ `content` lần đầu cần ([`Entry::folded`], [`Entry::qr`]): đổi `content` thì tạo
+    /// `Entry` mới.
+    pub memo: Memo,
+}
+
+/// Thứ tính ra từ chữ của một mục, tính một lần rồi giữ (như `remember` của Compose): trung tâm
+/// điều khiển dựng lại trang sau mỗi loạt sự kiện, tính lại thì mỗi lần rê chuột tốn tới vài chục ms
+/// với chữ dài. Không tính vào so sánh mục; bản sao bắt đầu rỗng.
+#[derive(Default)]
+pub struct Memo {
+    folded: OnceLock<String>,
+    qr: OnceLock<Option<Qr>>,
+}
+
+impl Clone for Memo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Memo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl fmt::Debug for Memo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Memo")
+    }
 }
 
 impl Entry {
     pub fn text(t: impl Into<String>) -> Self {
-        Self { content: Content::Text(t.into()), formats: Vec::new(), starred: false, thumb: None }
+        Self::new(Content::Text(t.into()))
+    }
+
+    pub fn new(content: Content) -> Self {
+        Self { content, formats: Vec::new(), starred: false, thumb: None, memo: Memo::default() }
+    }
+
+    /// Chữ thường bỏ dấu của mục chữ (để tìm), rỗng với mục ảnh.
+    pub fn folded(&self) -> &str {
+        self.memo.folded.get_or_init(|| match &self.content {
+            Content::Text(t) => fold(t),
+            Content::Image { .. } => String::new(),
+        })
+    }
+
+    /// Mã QR của mục chữ; `None` khi là ảnh hay chữ quá dài.
+    pub fn qr(&self) -> Option<&Qr> {
+        self.memo
+            .qr
+            .get_or_init(|| match &self.content {
+                Content::Text(t) => Qr::encode(t),
+                Content::Image { .. } => None,
+            })
+            .as_ref()
     }
 
     /// Kèm định dạng phụ.
@@ -348,7 +403,7 @@ impl History {
                 i -= 1;
             }
         }
-        self.items[i] = Entry { content, formats: Vec::new(), starred, thumb: None };
+        self.items[i] = Entry { starred, ..Entry::new(content) };
         Some(i)
     }
 
@@ -363,7 +418,7 @@ impl History {
             .filter(|(_, e)| {
                 q.is_empty()
                     || match &e.content {
-                        Content::Text(t) => fold(t).contains(&q) || e.files().iter().any(|f| fold(f).contains(&q)),
+                        Content::Text(_) => e.folded().contains(&q) || e.files().iter().any(|f| fold(f).contains(&q)),
                         Content::Image { .. } => "image".contains(q.as_str()),
                     }
             })
@@ -395,7 +450,7 @@ pub fn sample() -> History {
         items: vec![
             Entry::text("git push origin main"),
             Entry::text("Xin chào, đây là một đoạn chữ tiếng Việt khá dài để xem danh sách cắt bớt chữ thế nào khi không đủ chỗ"),
-            Entry { content: Content::Image { png: Arc::from(&[][..]), width: 1366, height: 768, id: 7 }, formats: Vec::new(), starred: false, thumb },
+            Entry { thumb, ..Entry::new(Content::Image { png: Arc::from(&[][..]), width: 1366, height: 768, id: 7 }) },
             Entry::text("/home/datnt/Pictures/tv.png\n/home/datnt/Pictures/tv2.png")
                 .with_format(URI_LIST, b"file:///home/datnt/Pictures/tv.png\r\nfile:///home/datnt/Pictures/tv2.png\r\n"),
             Entry::text("fn main() {\n    println!(\"hello\");\n}"),
@@ -532,5 +587,17 @@ mod tests {
         assert_eq!(max_items_from_config("clipboard-history = 0"), None);
         assert_eq!(max_items_from_config("clipboard-history = nhiều"), None);
         assert_eq!(max_items_from_config("# clipboard-history = 5"), None);
+    }
+
+    #[test]
+    fn memo_follows_edited_text() {
+        let mut h = History::default();
+        h.push(Entry::text("Tiếng Việt"));
+        assert_eq!(h.filter("tieng", false), [0]);
+        assert!(h.items[0].qr().is_some());
+        h.set_text(0, "khác".into());
+        assert!(h.filter("tieng", false).is_empty(), "sửa chữ thì tìm theo chữ mới");
+        assert_eq!(h.filter("khac", false), [0]);
+        assert_eq!(h.items[0].qr(), Qr::encode("khác").as_ref());
     }
 }

@@ -151,28 +151,9 @@ struct PanelView {
     catcher_viewport: Option<WpViewport>,
     /// Thanh trượt đang kéo.
     slider: Option<PRegion>,
-    /// Lần vẽ gần nhất: vẽ lại riêng một thành phần thì sửa thẳng trên đó.
-    frame: Option<PanelFrame>,
-}
-
-/// Ảnh đang hiện của trung tâm điều khiển: ảnh RGB, ảnh BGRA đã bo góc gửi compositor, chỗ các
-/// thành phần vẽ lại riêng được, và tỉ lệ đã vẽ.
-struct PanelFrame {
-    canvas: textrender::Canvas,
-    argb: Vec<u8>,
-    components: Vec<panel::Slot>,
-    scale: f32,
-}
-
-/// Phần nào của trung tâm điều khiển cần vẽ lại ở `flush_panel`, sau loạt sự kiện đang chờ (kéo
-/// thanh trượt sinh ra nhiều sự kiện rê chuột mỗi khung, chỉ cần vẽ trạng thái cuối).
-#[derive(Debug, Default, PartialEq)]
-enum PanelDirty {
-    #[default]
-    Clean,
-    /// Chỉ state của các thành phần này đổi (như recomposition): vẽ lại riêng chúng.
-    Components(Vec<panel::Component>),
-    Full,
+    /// Lần vẽ gần nhất (ảnh, các phần đã vẽ) và ảnh BGRA đã bo góc gửi compositor: lần sau chỉ vẽ lại
+    /// phần đổi lên đó.
+    frame: Option<(panel::Frame, Vec<u8>)>,
 }
 
 struct Bar {
@@ -229,8 +210,6 @@ struct Bar {
     picker_wanted: bool,
     /// Vừa bấm phím âm lượng / độ sáng: tới lúc này vẫn giữ mức đã đặt, không lấy mức đọc từ máy.
     media_hold: Option<Instant>,
-    /// Phần của trung tâm điều khiển chờ vẽ lại.
-    panel_dirty: PanelDirty,
     /// Vừa kéo thanh nhiệt độ Night Light: tới lúc này giữ mức đang kéo, không lấy mức compositor báo
     /// lại (là mức của lần đặt trước).
     night_hold: Option<Instant>,
@@ -387,7 +366,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         picker_timer: false,
         picker_wanted: false,
         media_hold: None,
-        panel_dirty: PanelDirty::Clean,
         night_hold: None,
         mpris,
         player: None,
@@ -458,10 +436,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         bar.redraw_all();
                     } else if !only_night {
                         bar.draw();
-                    }
-                    // Trang Windows đang mở: danh sách cửa sổ đổi theo (đóng, mở cửa sổ).
-                    if bar.ui.page == crate::ui::panel::Page::Windows {
-                        bar.draw_panel();
                     }
                 }
                 channel::Event::Msg(FromCompositor::Key(press)) => bar.media_key(press),
@@ -538,7 +512,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             if now != bar.clock {
                 bar.clock = now;
                 bar.draw();
-                bar.draw_panel();
             }
             TimeoutAction::ToDuration(Duration::from_secs(5))
         })
@@ -557,9 +530,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .map_err(|e| e.error)?;
 
+    // Trung tâm điều khiển dựng lại sau mỗi loạt sự kiện (một lần cho cả loạt: kéo thanh trượt sinh ra
+    // nhiều sự kiện rê chuột mỗi khung) và chỉ vẽ lại phần đổi; các handler chỉ đổi state.
     while !bar.exit {
         event_loop.dispatch(None, &mut bar)?;
-        bar.flush_panel();
+        bar.render_panel();
     }
     Ok(())
 }

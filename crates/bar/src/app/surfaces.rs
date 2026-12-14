@@ -27,6 +27,7 @@ use crate::services::icons::{self, IconFinder};
 use crate::ui::launcher::{self, Launcher};
 use crate::ui::osd::{self, Osd};
 use crate::ui::panel::{self};
+use ui_kit::retained::Damage;
 use crate::ui::picker;
 
 use super::*;
@@ -129,10 +130,10 @@ impl Bar {
         }
     }
 
-    /// Vẽ lại mọi bề mặt đang mở (đổi tỉ lệ, đổi màu nhấn).
+    /// Vẽ lại mọi bề mặt đang mở (đổi tỉ lệ, đổi màu nhấn). Trung tâm điều khiển tự vẽ lại theo tỉ lệ,
+    /// màu nhấn sau loạt sự kiện này (`render_panel`).
     pub(super) fn redraw_all(&mut self) {
         self.draw();
-        self.draw_panel();
         self.draw_osd();
         self.draw_launcher();
     }
@@ -142,7 +143,7 @@ impl Bar {
             return;
         }
         self.load_tab_icons();
-        // Nút clipboard tô nền khi trang Clipboard đang mở (`draw_panel` vẽ lại bar khi đổi).
+        // Nút clipboard tô nền khi trang Clipboard đang mở (`render_panel` vẽ lại bar khi đổi).
         self.clip_button_open = self.panel.is_some() && self.ui.page == panel::Page::Clipboard;
         let now = self.started.elapsed();
         let startup = self.startup.visible(now).then(|| crate::model::startup::Startup::dots(now));
@@ -178,72 +179,10 @@ impl Bar {
         }
     }
 
-    /// Vẽ lại trung tâm điều khiển (nếu đang mở). Nội dung đổi chiều cao thì xin compositor cỡ mới.
-    /// Cả trung tâm điều khiển cần vẽ lại (một lần, sau loạt sự kiện đang chờ).
-    pub(super) fn invalidate_panel(&mut self) {
-        self.panel_dirty = PanelDirty::Full;
-    }
-
-    /// Chỉ state của thành phần `component` đổi: vẽ lại riêng nó (sau loạt sự kiện đang chờ).
-    pub(super) fn invalidate_component(&mut self, component: panel::Component) {
-        match &mut self.panel_dirty {
-            PanelDirty::Clean => self.panel_dirty = PanelDirty::Components(vec![component]),
-            PanelDirty::Components(list) if !list.contains(&component) => list.push(component),
-            _ => {}
-        }
-    }
-
-    /// Vẽ phần trung tâm điều khiển đang chờ vẽ lại (`panel_dirty`).
-    pub(super) fn flush_panel(&mut self) {
-        match std::mem::take(&mut self.panel_dirty) {
-            PanelDirty::Clean => {}
-            PanelDirty::Full => self.draw_panel(),
-            PanelDirty::Components(list) => self.draw_panel_components(&list),
-        }
-    }
-
-    /// Vẽ lại riêng các thành phần `list` trên ảnh đang hiện, gửi compositor ảnh mới chỉ báo đổi vùng
-    /// của chúng. Chưa có ảnh vẽ ở tỉ lệ này, hay thành phần không có trên trang đang xem: vẽ cả bảng.
-    fn draw_panel_components(&mut self, list: &[panel::Component]) {
-        let scale = ui_kit::scale::buffer_scale(self.scale, self.viewport.is_some());
-        let slots: Option<Vec<panel::Slot>> = self
-            .panel
-            .as_ref()
-            .filter(|v| v.configured)
-            .and_then(|v| v.frame.as_ref())
-            .filter(|f| f.scale == scale)
-            .and_then(|f| list.iter().map(|c| f.components.iter().find(|s| s.component == *c).copied()).collect());
-        let Some(slots) = slots else { return self.draw_panel() };
-        let Some(view) = self.panel.as_mut() else { return };
-        let Some(frame) = view.frame.as_mut() else { return };
-        let extra = panel::Extra {
-            clip: &self.clip.history,
-            clip_available: self.clip.available(),
-            night: &self.state.night_light,
-            outputs: &self.outputs,
-            state: &self.state,
-            names: &self.app_names,
-            icons: &self.tab_icons,
-        };
-        let mut damage = Vec::with_capacity(slots.len());
-        for slot in slots {
-            let rect = panel::redraw_component(&mut self.fonts, &mut frame.canvas, slot, &self.system, &extra, &self.ui, scale);
-            crate::ui::popup_argb_rows(&frame.canvas, scale, panel::RADIUS, rect.y as u32..rect.y as u32 + rect.h, &mut frame.argb);
-            damage.push(rect);
-        }
-        let (w, h) = (frame.canvas.width as i32, frame.canvas.height as i32);
-        let Some(buffer) = wl::argb_buffer(&mut self.pool, &frame.argb, w, h) else { return };
-        let surface = view.layer.wl_surface();
-        for r in damage {
-            surface.damage_buffer(r.x, r.y, r.w as i32, r.h as i32);
-        }
-        if buffer.attach_to(surface).is_ok() {
-            view.layer.commit();
-        }
-    }
-
-    pub(super) fn draw_panel(&mut self) {
-        self.panel_dirty = PanelDirty::Clean;
+    /// Dựng lại trung tâm điều khiển (nếu đang mở) từ state hiện tại và chỉ vẽ lại phần đổi, như
+    /// recomposition: gọi sau mỗi loạt sự kiện, handler không cần báo gì. Không có gì đổi thì không gửi
+    /// gì cho compositor. Bảng đổi cỡ thì xin compositor cỡ mới.
+    pub(super) fn render_panel(&mut self) {
         let scale = ui_kit::scale::buffer_scale(self.scale, self.viewport.is_some());
         let Some(view) = self.panel.as_mut() else { return };
         if !view.configured {
@@ -264,24 +203,47 @@ impl Bar {
             names: &self.app_names,
             icons: &self.tab_icons,
         };
-        let drawn = panel::draw(&mut self.fonts, &self.system, &self.tray_items, menu, self.player.as_ref(), &extra, &self.ui, today, scale);
-        view.regions = drawn.regions;
-        let height = drawn.height as u32;
-        let width = drawn.width as u32;
-        if height != view.height || width != view.width {
-            (view.width, view.height) = (width, height);
-            view.layer.set_size(width, height);
+        let composed = panel::compose(&mut self.fonts, &self.system, &self.tray_items, menu, self.player.as_ref(), &extra, &self.ui, today, scale);
+        let (width, height) = (composed.width as u32, composed.height as u32);
+        let hover = self.ui.hover;
+        let (frame, argb, damage) = match view.frame.take() {
+            Some((mut frame, argb)) => {
+                let damage = panel::update_frame(&mut self.fonts, &mut frame, composed, scale, hover);
+                (frame, argb, damage)
+            }
+            None => (panel::draw_frame(&mut self.fonts, composed, scale, hover), Vec::new(), Damage::Full),
+        };
+        let (frame, argb) = &mut *view.frame.insert((frame, argb));
+        if damage == Damage::None {
+            return;
         }
-        let argb = crate::ui::popup_argb(&drawn.canvas, scale, panel::RADIUS);
-        let (w, h) = (drawn.canvas.width as i32, drawn.canvas.height as i32);
-        let Some(buffer) = wl::argb_buffer(&mut self.pool, &argb, w, h) else { return };
+        panel::refresh_argb(&frame.canvas, &damage, scale, argb);
+        view.regions = frame.regions();
         let surface = view.layer.wl_surface();
-        wl::set_scale(surface, view.viewport.as_ref(), (width as i32, height as i32), scale);
-        surface.damage_buffer(0, 0, w, h);
+        if damage == Damage::Full {
+            if height != view.height || width != view.width {
+                (view.width, view.height) = (width, height);
+                view.layer.set_size(width, height);
+            }
+            wl::set_scale(surface, view.viewport.as_ref(), (width as i32, height as i32), scale);
+        }
+        let (w, h) = (frame.canvas.width as i32, frame.canvas.height as i32);
+        let Some(buffer) = wl::argb_buffer(&mut self.pool, argb, w, h) else {
+            // Phần vừa vẽ chưa tới được compositor: lần sau vẽ và gửi cả.
+            view.frame = None;
+            return;
+        };
+        match &damage {
+            Damage::Rects(rects) => {
+                for r in rects {
+                    surface.damage_buffer(r.x, r.y, r.w as i32, r.h as i32);
+                }
+            }
+            _ => surface.damage_buffer(0, 0, w, h),
+        }
         if buffer.attach_to(surface).is_ok() {
             view.layer.commit();
         }
-        view.frame = Some(PanelFrame { canvas: drawn.canvas, argb, components: drawn.components, scale });
         // Vừa vào / ra trang Clipboard: nút clipboard trên bar đổi nền.
         if (self.ui.page == panel::Page::Clipboard) != self.clip_button_open {
             self.draw();

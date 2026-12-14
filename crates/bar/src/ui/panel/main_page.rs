@@ -7,7 +7,7 @@ use textrender::Renderer;
 use ui_kit::palette::{accent, CONTROL, DIM, FG, HOVER, MUTED, on_accent, RED, TILE, TRACK};
 
 use crate::model::player::{Playback, Player};
-use crate::model::system::{Audio, System};
+use crate::model::system::{Battery, System};
 use crate::model::tray::{Status, TrayItem};
 use crate::ui::glyphs::{
     I_BT, I_CLIP, I_MUSIC, I_NEXT, I_NIGHT, I_PAUSE, I_PLAY, I_PREV, I_SUN, I_WIFI, battery_icon, volume_icon,
@@ -15,16 +15,16 @@ use crate::ui::glyphs::{
 
 
 use super::*;
-use crate::model::calendar::{month_grid, shifted_month};
+use crate::model::calendar::{month_grid as days_of, shifted_month};
 
 /// Chiều cao ô "đang phát".
 const MEDIA_H: f32 = 64.0;
+/// Chiều cao một ô (Wi-Fi, Display…).
+const TILE_H: f32 = 58.0;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn main_page(
-    p: &mut PanelPainter,
-    r: &mut Renderer,
-    b: &mut Renderer,
+    c: &mut Nodes,
     sys: &System,
     tray: &[TrayItem],
     player: Option<&Player>,
@@ -42,7 +42,7 @@ pub(super) fn main_page(
     };
     // Ô Wi-Fi luôn hiện đủ vạch sóng: cường độ sóng đã có trên thanh bar và trong danh sách mạng.
     let wifi_on = sys.wifi.as_ref().is_some_and(|w| w.enabled);
-    tile(p, r, b, PAD, y, tw, I_WIFI, "Wi-Fi", &wifi_sub, wifi_on, sys.wifi.is_some(), PanelHit::WifiToggle, PanelHit::WifiOpen);
+    Tile::put(c, PAD, y, tw, I_WIFI, "Wi-Fi", wifi_sub, wifi_on, sys.wifi.is_some(), PanelHit::WifiToggle, PanelHit::WifiOpen);
     let bt_sub = match &sys.bluetooth {
         None => "Unavailable".to_string(),
         Some(bt) if !bt.powered => "Off".into(),
@@ -52,75 +52,60 @@ pub(super) fn main_page(
         }
     };
     let bt_on = sys.bluetooth.as_ref().is_some_and(|b| b.powered);
-    tile(p, r, b, PAD + tw + 10.0, y, tw, I_BT, "Bluetooth", &bt_sub, bt_on, sys.bluetooth.is_some(), PanelHit::BtToggle, PanelHit::BtOpen);
+    Tile::put(c, PAD + tw + 10.0, y, tw, I_BT, "Bluetooth", bt_sub, bt_on, sys.bluetooth.is_some(), PanelHit::BtToggle, PanelHit::BtOpen);
     y += 58.0 + 10.0;
     // Night Light và Clipboard.
     let night = extra.night;
     let night_sub = super::pages::night_status(night);
-    tile(p, r, b, PAD, y, tw, I_NIGHT, "Night Light", &night_sub, night.enabled && night.available, night.available, PanelHit::NightToggle, PanelHit::NightOpen);
+    Tile::put(c, PAD, y, tw, I_NIGHT, "Night Light", night_sub, night.enabled && night.available, night.available, PanelHit::NightToggle, PanelHit::NightOpen);
     let clip_sub = if !extra.clip_available {
         "Unavailable".to_string()
     } else {
         extra.clip.items.first().map_or("Empty".to_string(), |e| e.lines().0)
     };
-    tile(p, r, b, PAD + tw + 10.0, y, tw, I_CLIP, "Clipboard", &clip_sub, false, extra.clip_available, PanelHit::ClipOpen, PanelHit::ClipOpen);
+    Tile::put(c, PAD + tw + 10.0, y, tw, I_CLIP, "Clipboard", clip_sub, false, extra.clip_available, PanelHit::ClipOpen, PanelHit::ClipOpen);
     y += 58.0 + 10.0;
     // Display (chế độ, tỉ lệ của màn hình; chữ dài nên gần hết bề rộng) và nút vuông Accent color
     // (vòng tròn tô màu nhấn đang dùng).
     let display_sub = crate::model::display::summary(extra.outputs);
     let dw = WIDTH - 2.0 * PAD - 10.0 - TILE_H;
-    tile(p, r, b, PAD, y, dw, lucide::MONITOR, "Display", &display_sub, false, true, PanelHit::DisplayOpen, PanelHit::DisplayOpen);
-    accent_button(p, r, WIDTH - PAD - TILE_H, y);
+    Tile::put(c, PAD, y, dw, lucide::MONITOR, "Display", display_sub, false, true, PanelHit::DisplayOpen, PanelHit::DisplayOpen);
+    let ax = WIDTH - PAD - TILE_H;
+    put(c, ax, y, TILE_H, TILE_H, Part::AccentButton { x: ax, y });
     y += TILE_H + 12.0;
 
     // Thanh trượt.
     if let Some(a) = sys.audio {
-        volume_slider(p, r, y, a);
+        let v = a.volume.min(1.0);
+        Slider::put(c, y, volume_icon(a.volume, a.muted), v, a.muted, Some(PanelHit::Mute), PanelHit::Volume, percent(v));
         y += 34.0;
     }
     if let Some(level) = sys.brightness {
-        brightness_slider(p, r, y, level);
+        Slider::put(c, y, I_SUN, level, false, None, PanelHit::Brightness, percent(level));
         y += 34.0;
     }
     if let Some(bat) = sys.battery {
-        let cy = y + 11.0;
-        let icon_w = p.measure(r, battery_icon(bat.percent), 14.0);
-        let base = p.mid(r, 14.0, cy);
-        let color = if bat.percent <= 15 && !bat.charging { RED } else { MUTED };
-        p.text(r, battery_icon(bat.percent), 14.0, PAD + 2.0, base, color);
-        let mut x = PAD + 2.0 + icon_w + 10.0;
-        if bat.charging {
-            let base = p.mid(r, 12.0, cy);
-            x += p.text(r, I_BOLT, 13.0, x, base, accent()) + 6.0;
-        }
-        let text = if bat.full {
-            "Fully charged".to_string()
-        } else if bat.charging {
-            format!("{}% · Charging", bat.percent)
-        } else {
-            format!("{}% remaining", bat.percent)
-        };
-        let base = p.mid(r, 12.0, cy);
-        p.text(r, &text, 12.0, x, base, MUTED);
+        // Biểu tượng 14 px, chữ 12 px giữa `y + 11`.
+        put(c, 0.0, y - 3.0, FULL, 28.0, Part::Battery { y, bat });
         y += 26.0;
     }
 
     if let Some(pl) = player {
         y += 6.0;
-        media_card(p, r, b, y, pl);
+        put(c, PAD, y, WIDTH - 2.0 * PAD, MEDIA_H, Part::Media { y, player: pl.clone() });
         y += MEDIA_H + 6.0;
     }
 
     if !tray.is_empty() {
-        p.separator(y + 4.0);
+        line(c, y + 4.0);
         y += 14.0;
-        y = tray_section(p, r, y, tray);
+        y = tray_section(c, y, tray);
     }
 
-    p.separator(y + 4.0);
+    line(c, y + 4.0);
     y += 16.0;
-    y = calendar(p, r, b, y, ui, today);
-    p.separator(y + 4.0);
+    y = calendar(c, y, ui, today);
+    line(c, y + 4.0);
     y += 18.0;
 
     // Hàng nút nguồn.
@@ -129,44 +114,46 @@ pub(super) fn main_page(
     let gap = (WIDTH - 2.0 * PAD - n * d) / (n - 1.0);
     for (i, pw) in Power::ALL.iter().enumerate() {
         let x = PAD + i as f32 * (d + gap);
-        let confirm = ui.confirm == Some(*pw);
-        let bg = if confirm {
-            RED
-        } else if p.hovered(PanelHit::Power(*pw)) {
-            HOVER
-        } else {
-            TILE
-        };
-        p.round_rect(x, y, d, d, d / 2.0, bg);
-        p.centered(r, pw.icon(), 15.0, x + d / 2.0, y + d / 2.0, if confirm { FG } else { MUTED });
-        p.region(x, y, d, d, PanelHit::Power(*pw));
+        put(c, x, y, d, d, Part::Power { x, y, power: *pw, confirm: ui.confirm == Some(*pw) });
     }
     y += d;
     if let Some(pw) = ui.confirm {
-        p.centered(r, pw.confirm_text(), 11.0, WIDTH / 2.0, y + 14.0, RED);
+        text(c, Text::center(pw.confirm_text(), 11.0, RED, WIDTH / 2.0, y + 14.0));
         y += 22.0;
     }
-    status_line(p, r, sys, &mut y);
+    status_line(c, sys, &mut y);
     y + PAD
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn tile(
-    p: &mut PanelPainter,
-    r: &mut Renderer,
-    b: &mut Renderer,
+fn percent(value: f32) -> String {
+    format!("{}%", (value * 100.0).round() as i32)
+}
+
+/// Một ô: vòng tròn bật/tắt (`toggle`) có biểu tượng, tên, chữ nhỏ; bấm phần còn lại để mở (`open`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tile {
     x: f32,
     y: f32,
     w: f32,
-    icon: &str,
-    title: &str,
-    sub: &str,
+    icon: &'static str,
+    title: &'static str,
+    sub: String,
     on: bool,
     available: bool,
     toggle: PanelHit,
     open: PanelHit,
-) {
-    let h = 58.0;
+}
+
+impl Tile {
+    #[allow(clippy::too_many_arguments)]
+    fn put(c: &mut Nodes, x: f32, y: f32, w: f32, icon: &'static str, title: &'static str, sub: String, on: bool, available: bool, toggle: PanelHit, open: PanelHit) {
+        put(c, x, y, w, TILE_H, Part::Tile(Tile { x, y, w, icon, title, sub, on, available, toggle, open }));
+    }
+}
+
+pub(super) fn tile(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, t: &Tile) {
+    let Tile { x, y, w, icon, title, ref sub, on, available, toggle, open } = *t;
+    let h = TILE_H;
     let bg = if available && (p.hovered(open) || p.hovered(toggle)) { HOVER } else { TILE };
     p.round_rect(x, y, w, h, 12.0, bg);
     let d = 34.0;
@@ -194,11 +181,8 @@ pub(super) fn tile(
     }
 }
 
-/// Chiều cao một ô (Wi-Fi, Display…).
-const TILE_H: f32 = 58.0;
-
 /// Nút vuông mở trang Accent color: vòng tròn tô màu nhấn đang dùng, biểu tượng bảng màu.
-fn accent_button(p: &mut PanelPainter, r: &mut Renderer, x: f32, y: f32) {
+pub(super) fn accent_button(p: &mut PanelPainter, r: &mut Renderer, x: f32, y: f32) {
     let hit = PanelHit::AccentOpen;
     let bg = if p.hovered(hit) { HOVER } else { TILE };
     p.round_rect(x, y, TILE_H, TILE_H, 12.0, bg);
@@ -207,6 +191,29 @@ fn accent_button(p: &mut PanelPainter, r: &mut Renderer, x: f32, y: f32) {
     p.round_rect(c - d / 2.0, y + (TILE_H - d) / 2.0, d, d, d / 2.0, accent());
     p.centered(r, lucide::PALETTE, 16.0, c, y + TILE_H / 2.0, on_accent());
     p.region(x, y, TILE_H, TILE_H, hit);
+}
+
+/// Hàng pin: biểu tượng, đang sạc, phần trăm.
+pub(super) fn battery(p: &mut PanelPainter, r: &mut Renderer, y: f32, bat: &Battery) {
+    let cy = y + 11.0;
+    let icon_w = p.measure(r, battery_icon(bat.percent), 14.0);
+    let base = p.mid(r, 14.0, cy);
+    let color = if bat.percent <= 15 && !bat.charging { RED } else { MUTED };
+    p.text(r, battery_icon(bat.percent), 14.0, PAD + 2.0, base, color);
+    let mut x = PAD + 2.0 + icon_w + 10.0;
+    if bat.charging {
+        let base = p.mid(r, 12.0, cy);
+        x += p.text(r, I_BOLT, 13.0, x, base, accent()) + 6.0;
+    }
+    let text = if bat.full {
+        "Fully charged".to_string()
+    } else if bat.charging {
+        format!("{}% · Charging", bat.percent)
+    } else {
+        format!("{}% remaining", bat.percent)
+    };
+    let base = p.mid(r, 12.0, cy);
+    p.text(r, &text, 12.0, x, base, MUTED);
 }
 
 /// Ô "đang phát": ảnh bìa, tên bài, "ca sĩ · app", nút bài trước / phát-dừng / bài sau.
@@ -269,26 +276,31 @@ pub(super) fn media_card(p: &mut PanelPainter, r: &mut Renderer, b: &mut Rendere
     }
 }
 
-/// Thanh âm lượng ở hàng `y`; vẽ lại riêng được ([`Component::Volume`]).
-pub(super) fn volume_slider(p: &mut PanelPainter, r: &mut Renderer, y: f32, a: Audio) {
-    slider(p, r, y, volume_icon(a.volume, a.muted), a.volume.min(1.0), a.muted, Some(PanelHit::Mute), PanelHit::Volume);
-    p.component(Component::Volume, y);
+/// Thanh trượt ở hàng `y` kèm chữ `label` bên phải (giá trị đang chọn); bấm biểu tượng (`icon_hit`)
+/// để tắt tiếng.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Slider {
+    y: f32,
+    icon: &'static str,
+    value: f32,
+    muted: bool,
+    icon_hit: Option<PanelHit>,
+    hit: PanelHit,
+    label: String,
 }
 
-/// Thanh độ sáng ở hàng `y`; vẽ lại riêng được ([`Component::Brightness`]).
-pub(super) fn brightness_slider(p: &mut PanelPainter, r: &mut Renderer, y: f32, level: f32) {
-    slider(p, r, y, I_SUN, level, false, None, PanelHit::Brightness);
-    p.component(Component::Brightness, y);
+impl Slider {
+    /// Vùng vẽ: biểu tượng, rãnh, núm (to nhất 18 px khi rê, tâm ở `y + 16`) và chữ giá trị, trong
+    /// `y + 4 .. y + 28` (chữ Warm / Cool của trang Night Light nằm ngay dưới).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn put(c: &mut Nodes, y: f32, icon: &'static str, value: f32, muted: bool, icon_hit: Option<PanelHit>, hit: PanelHit, label: String) {
+        let slider = Slider { y, icon, value, muted, icon_hit, hit, label };
+        put(c, PAD - 6.0, y + 4.0, WIDTH - 2.0 * PAD + 12.0, 24.0, Part::Slider(slider));
+    }
 }
 
-pub(super) fn slider(p: &mut PanelPainter, r: &mut Renderer, y: f32, icon: &str, value: f32, muted: bool, icon_hit: Option<PanelHit>, hit: PanelHit) {
-    let label = format!("{}%", (value * 100.0).round() as i32);
-    slider_labeled(p, r, y, icon, value, muted, icon_hit, hit, &label);
-}
-
-/// Thanh trượt kèm chữ `label` bên phải (giá trị đang chọn).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn slider_labeled(p: &mut PanelPainter, r: &mut Renderer, y: f32, icon: &str, value: f32, muted: bool, icon_hit: Option<PanelHit>, hit: PanelHit, label: &str) {
+pub(super) fn slider(p: &mut PanelPainter, r: &mut Renderer, s: &Slider) {
+    let Slider { y, icon, value, muted, icon_hit, hit, ref label } = *s;
     let cy = y + 16.0;
     let icon_color = if icon_hit.is_some_and(|h| p.hovered(h)) { FG } else { MUTED };
     p.centered(r, icon, 16.0, PAD + 10.0, cy, icon_color);
@@ -309,14 +321,22 @@ pub(super) fn slider_labeled(p: &mut PanelPainter, r: &mut Renderer, y: f32, ico
     p.region(x0 - SLIDER_INSET, y, len + 2.0 * SLIDER_INSET, 32.0, hit);
 }
 
-pub(super) fn calendar(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, y: f32, ui: &Ui, today: NaiveDate) -> f32 {
+fn calendar(c: &mut Nodes, y: f32, ui: &Ui, today: NaiveDate) -> f32 {
     let (year, month) = shifted_month(today, ui.month);
     let title = format!("{} {year}", platform::time::MONTHS[month as usize - 1]);
-    let tw = p.measure(b, &title, 13.0);
+    put(c, 0.0, y, FULL, 28.0, Part::MonthHead { y, title, today_button: ui.month != 0 });
+    let y = y + 34.0;
+    // Tên ngày (chữ 11 px giữa `y + 9`) và 6 hàng ngày.
+    put(c, 0.0, y - 4.0, FULL, 4.0 + 24.0 + 30.0 * 6.0, Part::MonthGrid { y, year, month, today });
+    y + 24.0 + 30.0 * 6.0
+}
+
+pub(super) fn month_head(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, y: f32, title: &str, today_button: bool) {
+    let tw = p.measure(b, title, 13.0);
     let title_color = if p.hovered(PanelHit::MonthToday) { accent() } else { FG };
     let base = p.mid(b, 13.0, y + 14.0);
-    p.text(b, &title, 13.0, PAD + 2.0, base, title_color);
-    if ui.month != 0 {
+    p.text(b, title, 13.0, PAD + 2.0, base, title_color);
+    if today_button {
         p.region(PAD, y, tw + 8.0, 28.0, PanelHit::MonthToday);
     }
     for (hit, icon, x) in [(PanelHit::MonthPrev, I_LEFT, WIDTH - PAD - 62.0), (PanelHit::MonthNext, I_RIGHT, WIDTH - PAD - 28.0)] {
@@ -326,14 +346,16 @@ pub(super) fn calendar(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer,
         p.centered(r, icon, 14.0, x + 14.0, y + 14.0, MUTED);
         p.region(x, y, 28.0, 28.0, hit);
     }
-    let y = y + 34.0;
+}
+
+pub(super) fn month_grid(p: &mut PanelPainter, r: &mut Renderer, y: f32, year: i32, month: u32, today: NaiveDate) {
     let cw = (WIDTH - 2.0 * PAD) / 7.0;
     for (i, name) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
         p.centered(r, name, 11.0, PAD + cw * (i as f32 + 0.5), y + 9.0, DIM);
     }
     let y = y + 24.0;
     let ch = 30.0;
-    for (i, (date, inside)) in month_grid(year, month).iter().enumerate() {
+    for (i, (date, inside)) in days_of(year, month).iter().enumerate() {
         let (row, col) = (i / 7, i % 7);
         let cx = PAD + cw * (col as f32 + 0.5);
         let cy = y + ch * (row as f32 + 0.5);
@@ -348,13 +370,37 @@ pub(super) fn calendar(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer,
         };
         p.centered(r, &date.day().to_string(), 12.0, cx, cy, color);
     }
-    y + ch * 6.0
+}
+
+pub(super) fn power_button(p: &mut PanelPainter, r: &mut Renderer, x: f32, y: f32, pw: Power, confirm: bool) {
+    let d = 40.0;
+    let bg = if confirm {
+        RED
+    } else if p.hovered(PanelHit::Power(pw)) {
+        HOVER
+    } else {
+        TILE
+    };
+    p.round_rect(x, y, d, d, d / 2.0, bg);
+    p.centered(r, pw.icon(), 15.0, x + d / 2.0, y + d / 2.0, if confirm { FG } else { MUTED });
+    p.region(x, y, d, d, PanelHit::Power(pw));
+}
+
+/// Một app trong mục "Background apps" (thứ `i` trong khay).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrayApp {
+    i: usize,
+    x: f32,
+    y: f32,
+    w: f32,
+    name: String,
+    icon: Option<ui_kit::Icon>,
+    status: Status,
 }
 
 /// Mục "Background apps": lưới hai cột, mỗi ô một app (biểu tượng + tên).
-pub(super) fn tray_section(p: &mut PanelPainter, r: &mut Renderer, y: f32, tray: &[TrayItem]) -> f32 {
-    let base = p.mid(r, 11.0, y + 8.0);
-    p.text(r, "Background apps", 11.0, PAD + 2.0, base, DIM);
+fn tray_section(c: &mut Nodes, y: f32, tray: &[TrayItem]) -> f32 {
+    text(c, Text::left("Background apps", 11.0, DIM, PAD + 2.0, y + 8.0));
     let mut y = y + 22.0;
     let cw = (WIDTH - 2.0 * PAD - 8.0) / 2.0;
     let ch = 36.0;
@@ -362,20 +408,27 @@ pub(super) fn tray_section(p: &mut PanelPainter, r: &mut Renderer, y: f32, tray:
         let (col, row) = (i % 2, i / 2);
         let x = PAD + col as f32 * (cw + 8.0);
         let cy = y + row as f32 * (ch + 8.0);
-        let hit = PanelHit::TrayItem(i);
-        let bg = if p.hovered(hit) { HOVER } else { TILE };
-        p.round_rect(x, cy, cw, ch, 10.0, bg);
-        if let Some(icon) = &item.icon {
-            p.icon(icon, x + 10.0, cy + 9.0, 18.0);
-        }
-        let name = p.fit(r, item.name(), 12.0, cw - 44.0 - 10.0);
-        let base = p.mid(r, 12.0, cy + ch / 2.0);
-        p.text(r, &name, 12.0, x + 36.0, base, if item.status == Status::Passive { MUTED } else { FG });
-        if item.status == Status::NeedsAttention {
-            p.round_rect(x + cw - 14.0, cy + ch / 2.0 - 3.0, 6.0, 6.0, 3.0, accent());
-        }
-        p.region(x, cy, cw, ch, hit);
+        let app = TrayApp { i, x, y: cy, w: cw, name: item.name().to_string(), icon: item.icon.clone(), status: item.status };
+        put(c, x, cy, cw, ch, Part::TrayApp(app));
     }
     y += tray.len().div_ceil(2) as f32 * (ch + 8.0) - 8.0;
     y + 6.0
+}
+
+pub(super) fn tray_app(p: &mut PanelPainter, r: &mut Renderer, a: &TrayApp) {
+    let TrayApp { i, x, y: cy, w: cw, ref name, ref icon, status } = *a;
+    let ch = 36.0;
+    let hit = PanelHit::TrayItem(i);
+    let bg = if p.hovered(hit) { HOVER } else { TILE };
+    p.round_rect(x, cy, cw, ch, 10.0, bg);
+    if let Some(icon) = icon {
+        p.icon(icon, x + 10.0, cy + 9.0, 18.0);
+    }
+    let name = p.fit(r, name, 12.0, cw - 44.0 - 10.0);
+    let base = p.mid(r, 12.0, cy + ch / 2.0);
+    p.text(r, &name, 12.0, x + 36.0, base, if status == Status::Passive { MUTED } else { FG });
+    if status == Status::NeedsAttention {
+        p.round_rect(x + cw - 14.0, cy + ch / 2.0 - 3.0, 6.0, 6.0, 3.0, accent());
+    }
+    p.region(x, cy, cw, ch, hit);
 }

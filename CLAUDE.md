@@ -6,33 +6,46 @@ Bar, trung tâm điều khiển, menu, bảng mức vẽ bằng CPU (textrender)
 tốn ~16 ms trên desktop nhưng ~35–51 ms trên máy yếu (HP i5-2450M), dài hơn khoảng cách giữa hai sự
 kiện rê chuột. Vụ thanh âm lượng lag trên HP (0.44.1) cho thấy:
 
-- **Mỗi thành phần có state riêng, như composable của Compose.** State nào đổi thì chỉ vẽ lại vùng của
-  thành phần đọc state đó và chỉ báo compositor đổi vùng đó (`damage_buffer`). Không vẽ lại cả bảng
-  theo mỗi sự kiện. Cách làm sẵn ở `crates/bar/src/ui/panel/mod.rs`: `Component`, `Slot`,
-  `redraw_component`; app giữ ảnh đang hiện (`PanelFrame`) và `PanelDirty` (Clean / Components / Full).
-- **Một state có thể được đọc ở nhiều chỗ.** Nhiệt độ Night Light hiện ở cả thanh trượt lẫn dòng trạng
-  thái "On · 4500K": đổi nhiệt độ phải vẽ lại cả hai thành phần.
-- **Vẽ một lần sau loạt sự kiện đang chờ** (`flush_panel` sau `dispatch`), không vẽ trong từng handler.
+- **Dựng lại từ state, chỉ vẽ phần đổi, như Compose** (trung tâm điều khiển, từ 0.51.0).
+  `panel::compose` dựng cả bảng từ state thành danh sách `Part` (props + vùng vẽ của từng phần, chưa vẽ
+  gì, ~0,02 ms); `ui_kit::retained::Frame::update` so với lần trước theo vị trí và chỉ vẽ lại phần có
+  props đổi, rồi app chỉ báo compositor đổi các vùng đó (`damage_buffer`). Handler chỉ đổi state, không
+  gọi vẽ, không khai báo phần nào cần vẽ: state đọc ở hai chỗ (nhiệt độ Night Light ở thanh trượt lẫn
+  dòng "On · 4500K") nằm trong props của cả hai phần nên tự vẽ lại cả hai.
+- **Rê chuột cũng là state.** Phần hỏi `p.hovered(hit)` lúc vẽ được ghi lại; chuột đổi chỗ thì chỉ phần
+  có câu trả lời đổi được vẽ lại (bảng chính ở tỉ lệ 2: ~3 ms thay vì ~45 ms vẽ cả).
+- **Vẽ một lần sau loạt sự kiện đang chờ** (`render_panel` sau `dispatch`), không vẽ trong từng handler.
 - **Giá trị người dùng đang kéo là nguồn đúng.** Mức đọc lại từ máy (`wpctl`) hay compositor báo lại giữa
   lúc kéo là mức của lần đặt trước: giữ mức đang kéo thêm 1 giây (`media_hold`, `night_hold`), không để
   nó kéo thanh lùi. Backend báo về không có gì mới thì không vẽ gì.
 - **Chỉ vẽ phần thật sự đổi ở mọi nơi:** thanh bar chỉ vẽ lại khi biểu tượng loa đổi nấc; compositor
   chỉ đổi Night Light (thanh bar không hiện nó) thì không vẽ lại thanh bar.
 
-Thêm một thành phần mới: vẽ nó bằng một hàm riêng gọi `p.component(Component::X, y)`, thêm vùng của nó
-vào `Slot::rect` (không chạm hàng trên dưới), thêm vào `redraw_component`, và thêm ca vào test
-`redrawn_component_matches_full_draw`.
+Thêm một phần mới vào bảng:
+- thêm biến thể vào `Part` mang **mọi thứ hàm vẽ đọc** (trừ tỉ lệ, màu nhấn, chỗ rê chuột);
+- trong hàm dựng trang, `put(c, x, y, w, h, Part::X {..})` với vùng **bao hết mọi điểm ảnh nó vẽ**
+  (vòng sáng khi rê, viền...); vùng được chồng lên phần khác;
+- vẽ nó trong `draw_part`, dùng `p.hovered(hit)` để tô khi rê chuột, `p.region(..)` cho vùng bấm.
+
+Test `parts_draw_inside_their_rect` bắt phần vẽ tràn vùng; `hover_redraw_matches_full_draw` và
+`state_redraw_matches_full_draw` bắt phần đọc thứ không có trong props (thêm ca cho state mới vào test
+sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `--preview-panel` và test).
 
 ## Kiểm và đo
 
-- **Test đối chiếu từng điểm ảnh:** vẽ riêng một thành phần lên ảnh cũ phải ra đúng như vẽ lại cả bảng
-  (cả ảnh BGRA đã bo góc), ở tỉ lệ 1; 1,25; 1,5; 2. Test này bắt được state đọc ở hai chỗ nói trên.
+- **Test đối chiếu từng điểm ảnh:** vẽ lại phần đổi lên ảnh cũ phải ra đúng như vẽ lại cả bảng (cả ảnh
+  BGRA đã bo góc và vùng bấm), ở tỉ lệ 1; 1,25; 1,5; 2, với mọi chỗ rê chuột của mọi trang.
+- **Refactor phần vẽ:** so từng byte ảnh `--preview-panel` của mọi trang (`panel::sample::PAGES`) ở vài
+  tỉ lệ giữa bản cũ và bản mới; phải ra 0 ảnh khác.
 - **Đo trên máy yếu, không chỉ desktop.** Desktop nhanh gấp ~3 lần HP nên lag không lộ ra ở đây. Cách đo
   đã dùng: thêm tạm vòng lặp có `TRE_BENCH` vào `preview_panel` (`crates/bar/src/main.rs`), dựng
   `cargo build --release -p bar`, chép `target/release/bar` sang HP, chạy
   `TRE_BENCH=60 ./bar --preview-panel /tmp/p.png --scale 1`, xong thì bỏ đoạn đo (không commit).
 - Số đo ở 0.44.1 trên HP: vẽ cả bảng ~35 ms, vẽ riêng thanh âm lượng 1,6 ms (gồm chép ảnh gửi
   compositor), bo góc cả bảng 1,5 ms (trước là 16,8 ms vì tính khoảng cách cho từng điểm ảnh).
+- Số đo ở 0.51.0 trên desktop (p50, tỉ lệ 1 / 2): bảng chính vẽ cả 10,9 / 42,7 ms; rê chuột qua mọi nút
+  0,9 / 3,2 ms (trước là vẽ cả); kéo âm lượng 0,23 / 0,85 ms như cũ; state không đổi 0,00 ms (không gửi
+  gì). Hàng Wi-Fi đang mở ô mật khẩu tự nó tốn ~12 ms ở tỉ lệ 2.
 
 ## Nhiều màn hình (0.49.1, 0.50.0)
 

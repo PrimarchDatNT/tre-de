@@ -75,123 +75,17 @@ fn preview_panel(path: &str, scale: f32, page: &str) {
         eprintln!("Không tìm thấy font để vẽ.");
         std::process::exit(1);
     };
-    let mut sys = model::system::sample();
-    let mut ui = ui::panel::Ui::default();
-    let clip = model::clipboard::sample();
-    let night = ipc::NightLight {
-        available: true,
-        enabled: true,
-        active: true,
-        temperature: 4500,
-        schedule: Some(("17:16".into(), "06:21".into())),
-        sun: true,
-    };
-    match page {
-        "tab-menu" => {
-            ui.page = ui::panel::Page::TabMenu;
-            ui.tab_menu = Some(6);
-            ui.hover = Some(ui::panel::PanelHit::TabMenu(ui::panel::TabAction::Close));
-        }
-        // Menu của tab một cửa sổ trên màn hình phụ (`sample_state`: cửa sổ 9 trên HDMI-A-1).
-        "tab-menu-side" => {
-            ui.page = ui::panel::Page::TabMenu;
-            ui.tab_menu = Some(9);
-            ui.hover = Some(ui::panel::PanelHit::TabMenu(ui::panel::TabAction::Minimize));
-        }
-        "windows" => {
-            ui.page = ui::panel::Page::Windows;
-            ui.hover = Some(ui::panel::PanelHit::Window(5));
-        }
-        "display" => {
-            ui.page = ui::panel::Page::Display;
-            ui.hover = Some(ui::panel::PanelHit::DisplayResolution(0, 3840, 2160));
-        }
-        "display-keep" => {
-            ui.page = ui::panel::Page::Display;
-            ui.display_confirm = Some(12);
-            ui.hover = Some(ui::panel::PanelHit::DisplayKeep);
-        }
-        "night" => {
-            ui.page = ui::panel::Page::NightLight;
-            ui.hover = Some(ui::panel::PanelHit::NightTemp);
-        }
-        "accent" => {
-            ui.page = ui::panel::Page::Accent;
-            ui.hover = Some(ui::panel::PanelHit::AccentPreset(2));
-        }
-        "accent-edit" => {
-            ui.page = ui::panel::Page::Accent;
-            ui.accent_input = Some("e85c".into());
-        }
-        "accent-typed" => {
-            ui.page = ui::panel::Page::Accent;
-            ui.accent_input = Some("3daee9".into());
-            ui.hover = Some(ui::panel::PanelHit::AccentField);
-        }
-        "clipboard" => {
-            ui.page = ui::panel::Page::Clipboard;
-            ui.clip_query = String::new();
-            ui.clip_selected = 1;
-            ui.hover = Some(ui::panel::PanelHit::ClipItem(3));
-        }
-        "clipboard-qr" => {
-            ui.page = ui::panel::Page::Clipboard;
-            ui.clip_view = ui::panel::ClipView::Qr(5);
-            ui.clip_note = Some("QR code copied as an image".into());
-        }
-        "clipboard-edit" => {
-            ui.page = ui::panel::Page::Clipboard;
-            ui.clip_view = ui::panel::ClipView::Edit;
-            let text = "fn main() {\n    println!(\"hello\");\n}\n\nMột dòng chữ tiếng Việt rất dài để xem ô sửa tự ngắt dòng theo bề rộng khung như thế nào";
-            let mut ed = model::editor::Editor::new(4, text.into());
-            ed.cursor = 14;
-            ui.clip_edit = Some(ed);
-            ui.hover = Some(ui::panel::PanelHit::ClipEditSave);
-        }
-        "clipboard-search" => {
-            ui.page = ui::panel::Page::Clipboard;
-            ui.clip_query = "tieng".into();
-            ui.clip_confirm_clear = true;
-        }
-        "wifi" => {
-            ui.page = ui::panel::Page::Wifi;
-            ui.password = Some(("TP-Link_5G".into(), 6));
-            ui.hover = Some(ui::panel::PanelHit::Network(1));
-            sys.busy = Some("Scanning for networks…".into());
-        }
-        "tray" => {
-            ui.page = ui::panel::Page::Tray;
-            ui.tray_key = Some(":1.20".into());
-            ui.hover = Some(ui::panel::PanelHit::MenuItem(4));
-        }
-        "bt" => {
-            ui.page = ui::panel::Page::Bluetooth;
-            ui.hover = Some(ui::panel::PanelHit::Device(1));
-            if let Some(bt) = sys.bluetooth.as_mut() {
-                bt.scanning = true;
-            }
-        }
-        _ => {
-            ui.hover = Some(ui::panel::PanelHit::WifiOpen);
-            ui.confirm = Some(ui::panel::Power::PowerOff);
-        }
-    }
+    let sample = ui::panel::sample::Sample::new(page);
     let today = chrono::Local::now().date_naive();
-    let tray = model::tray::sample_items();
-    let menu = model::tray::sample_menu();
-    let player = model::player::sample_player();
-    let outputs = model::display::sample();
-    let state = ui::bar::sample_state();
-    let names = model::apps::name_map(&model::apps::sample_apps());
-    let icons = std::collections::HashMap::new();
-    let extra = ui::panel::Extra { clip: &clip, clip_available: true, night: &night, outputs: &outputs, state: &state, names: &names, icons: &icons };
-    let drawn = ui::panel::draw(&mut fonts, &sys, &tray, Some(&menu), Some(&player), &extra, &ui, today, scale);
-    let argb = ui::popup_argb(&drawn.canvas, scale, ui::panel::RADIUS);
+    let composed = sample.compose(&mut fonts, today, scale);
+    let height = composed.height;
+    let frame = ui::panel::draw_frame(&mut fonts, composed, scale, sample.ui.hover);
+    let argb = ui::popup_argb(&frame.canvas, scale, ui::panel::RADIUS);
     let m = (16.0 * scale) as u32;
-    let mut out = textrender::Canvas::new(drawn.canvas.width + 2 * m, drawn.canvas.height + 2 * m, ui_kit::palette::WALLPAPER);
-    ui_kit::shape::blend_premultiplied(&mut out, &argb, drawn.canvas.width, m, m);
+    let mut out = textrender::Canvas::new(frame.canvas.width + 2 * m, frame.canvas.height + 2 * m, ui_kit::palette::WALLPAPER);
+    ui_kit::shape::blend_premultiplied(&mut out, &argb, frame.canvas.width, m, m);
     ui_kit::png::save(path, &out);
-    println!("{path} ({} pixel logic)", drawn.height);
+    println!("{path} ({height} pixel logic)");
 }
 
 /// Ảnh xem trước các kiểu bảng mức, xếp chồng.

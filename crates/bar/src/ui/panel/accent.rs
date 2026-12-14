@@ -7,7 +7,6 @@ use ui_kit::palette::{
     self, ACCENT_PRESETS, DIM, FG, FIELD, HOVER, LINE, MUTED, SURFACE, accent, on_accent, on_color,
 };
 
-use super::pages::back_title;
 use super::*;
 
 /// Số ô màu mỗi hàng, cỡ ô.
@@ -18,71 +17,81 @@ const ROW: f32 = 54.0;
 const FIELD_H: f32 = 36.0;
 const APPLY_W: f32 = 72.0;
 
-pub(super) fn accent_page(
-    p: &mut PanelPainter,
-    r: &mut Renderer,
-    b: &mut Renderer,
-    ui: &Ui,
-) -> f32 {
-    let mut y = back_title(p, r, b, "Accent color");
+pub(super) fn accent_page(c: &mut Nodes, ui: &Ui) -> f32 {
+    let mut y = header(c, "Accent color", None, None);
     let current = accent();
     let gap = (WIDTH - 2.0 * PAD - COLS as f32 * SWATCH) / (COLS as f32 - 1.0);
-    for (i, (_, c)) in ACCENT_PRESETS.iter().enumerate() {
+    for (i, (_, color)) in ACCENT_PRESETS.iter().enumerate() {
         let (col, row) = (i % COLS, i / COLS);
         let x = PAD + col as f32 * (SWATCH + gap);
         let sy = y + 4.0 + row as f32 * ROW;
-        let hit = PanelHit::AccentPreset(i);
-        let selected = *c == current;
-        if selected || p.hovered(hit) {
-            // Vòng ngoài: sáng khi đang chọn, xám khi rê chuột.
-            let ring = if selected { FG } else { HOVER };
-            p.round_rect(
-                x - 4.0,
-                sy - 4.0,
-                SWATCH + 8.0,
-                SWATCH + 8.0,
-                SWATCH / 2.0 + 4.0,
-                ring,
-            );
-            p.round_rect(
-                x - 2.0,
-                sy - 2.0,
-                SWATCH + 4.0,
-                SWATCH + 4.0,
-                SWATCH / 2.0 + 2.0,
-                SURFACE,
-            );
-        }
-        p.round_rect(x, sy, SWATCH, SWATCH, SWATCH / 2.0, *c);
-        if selected {
-            p.centered(
-                r,
-                I_CHECK,
-                16.0,
-                x + SWATCH / 2.0,
-                sy + SWATCH / 2.0,
-                on_color(*c),
-            );
-        }
-        p.region(x - 4.0, sy - 4.0, SWATCH + 8.0, SWATCH + 8.0, hit);
+        // Vòng ngoài khi chọn / rê chuột rộng hơn ô 4 px mỗi bên.
+        put(c, x - 4.0, sy - 4.0, SWATCH + 8.0, SWATCH + 8.0, Part::Swatch { i, x, y: sy, color: *color, selected: *color == current });
     }
     let rows = ACCENT_PRESETS.len().div_ceil(COLS) as f32;
     y += 4.0 + rows * ROW;
-    let label = format!(
-        "{} · {}",
-        palette::accent_name(current),
-        palette::hex(current)
-    );
-    p.centered(r, &label, 12.0, WIDTH / 2.0, y + 6.0, MUTED);
+    let label = format!("{} · {}", palette::accent_name(current), palette::hex(current));
+    text(c, Text::center(label, 12.0, MUTED, WIDTH / 2.0, y + 6.0));
     y += 22.0;
-    p.separator(y);
+    line(c, y);
     y += 14.0;
-
     // Tự gõ mã màu.
-    let base = p.mid(b, 13.0, y + 8.0);
-    p.text(b, "Custom color", 13.0, PAD + 2.0, base, FG);
+    text(c, Text::left("Custom color", 13.0, FG, PAD + 2.0, y + 8.0).bold());
     y += 22.0;
+    put(c, PAD - 1.0, y - 1.0, WIDTH - 2.0 * PAD + 2.0, FIELD_H + 2.0, Part::AccentField { y, input: ui.accent_input.clone() });
+    y += FIELD_H + 10.0;
     let editing = ui.accent_input.as_deref();
+    let ok = editing.and_then(palette::parse_hex).is_some();
+    let (hint, color) = match editing {
+        Some(t) if !t.is_empty() && !ok => ("Type 3 or 6 hex digits, e.g. 3daee9", MUTED),
+        Some(_) => ("Enter to apply · Esc to cancel", DIM),
+        None => ("Click the field to type a hex code", DIM),
+    };
+    text(c, Text::left(hint, 11.0, color, PAD + 2.0, y + 6.0).fit(WIDTH - 2.0 * PAD));
+    y + 16.0 + PAD
+}
+
+/// Ô màu thứ `i` trong bảng chọn sẵn ở (x, y); `selected`: là màu nhấn đang dùng.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn swatch(p: &mut PanelPainter, r: &mut Renderer, i: usize, x: f32, sy: f32, c: Rgb, selected: bool) {
+    let hit = PanelHit::AccentPreset(i);
+    if selected || p.hovered(hit) {
+        // Vòng ngoài: sáng khi đang chọn, xám khi rê chuột.
+        let ring = if selected { FG } else { HOVER };
+        p.round_rect(
+            x - 4.0,
+            sy - 4.0,
+            SWATCH + 8.0,
+            SWATCH + 8.0,
+            SWATCH / 2.0 + 4.0,
+            ring,
+        );
+        p.round_rect(
+            x - 2.0,
+            sy - 2.0,
+            SWATCH + 4.0,
+            SWATCH + 4.0,
+            SWATCH / 2.0 + 2.0,
+            SURFACE,
+        );
+    }
+    p.round_rect(x, sy, SWATCH, SWATCH, SWATCH / 2.0, c);
+    if selected {
+        p.centered(
+            r,
+            I_CHECK,
+            16.0,
+            x + SWATCH / 2.0,
+            sy + SWATCH / 2.0,
+            on_color(c),
+        );
+    }
+    p.region(x - 4.0, sy - 4.0, SWATCH + 8.0, SWATCH + 8.0, hit);
+}
+
+/// Ô gõ mã màu (`editing`: mã đang gõ) và nút Apply.
+pub(super) fn field(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, y: f32, editing: Option<&str>) {
+    let current = accent();
     let typed = editing.and_then(palette::parse_hex);
     let fw = WIDTH - 2.0 * PAD - APPLY_W - 8.0;
     let field_hit = PanelHit::AccentField;
@@ -137,16 +146,6 @@ pub(super) fn accent_page(
     if ok {
         p.region(ax, y, APPLY_W, FIELD_H, apply_hit);
     }
-    y += FIELD_H + 10.0;
-    let (hint, color) = match editing {
-        Some(t) if !t.is_empty() && !ok => ("Type 3 or 6 hex digits, e.g. 3daee9", MUTED),
-        Some(_) => ("Enter to apply · Esc to cancel", DIM),
-        None => ("Click the field to type a hex code", DIM),
-    };
-    let hint = p.fit(r, hint, 11.0, WIDTH - 2.0 * PAD);
-    let base = p.mid(r, 11.0, y + 6.0);
-    p.text(r, &hint, 11.0, PAD + 2.0, base, color);
-    y + 16.0 + PAD
 }
 
 #[cfg(test)]

@@ -87,8 +87,10 @@ impl Watchdog {
         // Hai lần vẽ trong cùng một ns vẫn phải khác số hiệu.
         let id = now.max(s.last.load(Ordering::Relaxed) + 1);
         s.last.store(id, Ordering::Relaxed);
-        s.current.store(id, Ordering::Release);
-        if s.idle.load(Ordering::Acquire) && s.idle.swap(false, Ordering::AcqRel) {
+        // SeqCst ở đây và ở chỗ luồng canh báo đi ngủ (`run`): mỗi bên ghi một biến rồi đọc biến kia, với
+        // Release/Acquire cả hai có thể cùng đọc giá trị cũ (x86 cũng vậy) và luồng canh ngủ quên.
+        s.current.store(id, Ordering::SeqCst);
+        if s.idle.load(Ordering::SeqCst) && s.idle.swap(false, Ordering::SeqCst) {
             self.thread.unpark();
         }
         Watch { shared: s.clone(), id }
@@ -103,7 +105,9 @@ impl Watch {
         if s.sampled.load(Ordering::Acquire) != self.id {
             return None;
         }
-        let taken = std::mem::take(&mut *s.samples.lock().ok()?);
+        // Luồng canh chỉ giữ khoá trong lúc thêm một mẫu; vẫn đang giữ thì bỏ lý do lần này, đừng bắt
+        // luồng vẽ chờ.
+        let taken = std::mem::take(&mut *s.samples.try_lock().ok()?);
         if taken.of != self.id {
             return None;
         }
@@ -119,6 +123,8 @@ impl Drop for Watch {
 }
 
 fn run(s: &Shared) {
+    // Lần vẽ đang lấy mẫu.
+    let mut collecting = 0;
     loop {
         let id = s.current.load(Ordering::Acquire);
         let now = s.epoch.elapsed();
@@ -127,9 +133,9 @@ fn run(s: &Shared) {
                 thread::park_timeout(TICK);
                 continue;
             }
-            s.idle.store(true, Ordering::Release);
+            s.idle.store(true, Ordering::SeqCst);
             // Lần vẽ bắt đầu ngay trước khi kịp báo đang ngủ: xem lại, đừng ngủ quên.
-            if s.current.load(Ordering::Acquire) == 0 {
+            if s.current.load(Ordering::SeqCst) == 0 {
                 thread::park();
             }
             s.idle.store(false, Ordering::Release);
@@ -147,12 +153,18 @@ fn run(s: &Shared) {
         if s.current.load(Ordering::Acquire) != id {
             continue;
         }
+        if collecting != id {
+            // Lần vẽ mới bị kẹt: đọc áp lực RAM và cấp chỗ chứa ngoài khoá (lúc thiếu RAM hai việc này có
+            // thể chậm, `finish` không được chờ chúng); chỗ cũ bỏ đi sau khi nhả khoá.
+            collecting = id;
+            let memory_pressure = std::fs::read_to_string("/proc/pressure/memory").ok().and_then(|t| stall::memory_pressure(&t));
+            let fresh = Samples { of: id, list: Vec::with_capacity(MAX_SAMPLES), memory_pressure };
+            let old = s.samples.lock().ok().map(|mut g| std::mem::replace(&mut *g, fresh));
+            drop(old);
+        }
         if let Ok(mut g) = s.samples.lock() {
-            if g.of != id {
-                let memory_pressure = std::fs::read_to_string("/proc/pressure/memory").ok().and_then(|t| stall::memory_pressure(&t));
-                *g = Samples { of: id, list: Vec::with_capacity(64), memory_pressure };
-            }
-            if g.list.len() < MAX_SAMPLES {
+            // Chỉ thêm vào chỗ đã cấp sẵn (không cấp phát trong khoá); `finish` đã lấy đi thì thôi.
+            if g.of == id && g.list.len() < MAX_SAMPLES {
                 g.list.push(sample);
             }
         }
@@ -208,6 +220,19 @@ mod tests {
         }
         let stall = watch.finish().expect("phải có mẫu");
         assert_eq!(stall.wait, Wait::Cpu, "{}", stall.describe());
+    }
+
+    #[test]
+    fn finishing_never_waits_for_the_watchdog_lock() {
+        let dog = Watchdog::spawn().unwrap();
+        let watch = dog.begin();
+        thread::sleep(Duration::from_millis(40));
+        // Luồng canh đang giữ khoá (ở đây: chính luồng vẽ giữ, khoá thường thì sẽ treo mãi).
+        let held = dog.shared.samples.lock().unwrap();
+        let t0 = Instant::now();
+        assert!(watch.finish().is_none());
+        assert!(t0.elapsed() < Duration::from_millis(5));
+        drop(held);
     }
 
     #[test]

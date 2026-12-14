@@ -202,8 +202,9 @@ Lần vẽ nào kéo dài quá 10 ms thì một luồng canh đọc vài ms mộ
 thái và `wchan` trong `/proc`) và áp lực RAM của máy (`/proc/pressure/memory`), nên dòng giật (cả trong
 `tre --stats`) ghi kèm lý do, ví dụ "lúc dựng: chờ khoá buffer GPU mà app khác đang giữ
 (i915_gem_ww_ctx_backoff, 40/42 mẫu), áp lực RAM 35%". Các loại: chạy trên CPU, chờ khoá buffer GPU, chờ
-GPU, chờ đọc bộ nhớ từ swap hay ổ đĩa, chờ màn hình nhận khung, chỗ khác trong kernel. Không cần root
-hay công cụ ngoài; chỉ backend phần cứng có.
+GPU, chờ đọc bộ nhớ từ swap hay ổ đĩa, chờ màn hình nhận khung, chỗ khác trong kernel. Lần vẽ kẹt từ
+2 chu kỳ trở lên lúc máy đang rảnh (như lần bấm chuột đầu tiên) không tính là lỡ nhịp nhưng vẫn ghi một
+dòng "Dựng cảnh lâu" kèm lý do. Không cần root hay công cụ ngoài; chỉ backend phần cứng có.
 
 **Nhịp vẽ.** Còn thay đổi chưa vẽ lúc màn hình vừa làm mới thì compositor đợi một lúc rồi mới vẽ
 khung kế tiếp (để app kịp gửi khung mới), nhưng luôn chừa ít nhất 6 ms trước lần làm mới sau, nhiều

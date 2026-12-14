@@ -198,6 +198,19 @@ impl FrameStats {
             self.stalls.push_back((self.seq, stall));
         }
         let continuous = prev_vblank.is_some_and(|v| r.started.saturating_duration_since(v) + LATE_START < r.refresh);
+        // Lần vẽ kẹt lâu mà không thể thành lỡ nhịp (máy đang rảnh, như lần bấm chuột đầu tiên; hay không
+        // đưa khung nào lên) vẫn là lúc cả màn hình đứng: ghi ngay, kèm lý do.
+        let render = r.done.saturating_duration_since(r.started);
+        if let Some(stall) = r.stall.filter(|_| (!continuous || !r.queued) && render >= 2 * r.refresh)
+            && self.may_log(r.done)
+        {
+            eprintln!(
+                "Dựng cảnh lâu {}: {:.1} ms lúc không vẽ liên tục (không tính là lỡ nhịp); lúc dựng: {}",
+                self.outputs[output as usize],
+                ms(render),
+                stall.describe(),
+            );
+        }
         r.queued.then_some(Pending { slot, seq: self.seq, queued_at: r.done, continuous })
     }
 
@@ -217,19 +230,28 @@ impl FrameStats {
             self.hitches.pop_front();
         }
         self.hitches.push_back(rec);
-        if missed >= 2 && self.last_log.is_none_or(|t| now.saturating_duration_since(t) >= HITCH_LOG_EVERY) {
-            self.last_log = Some(now);
+        let refresh = frame.refresh;
+        if missed >= 2 && self.may_log(now) {
             eprintln!(
                 "Giật hình {}: hai khung cách {:.1} ms (lỡ {missed} nhịp ở {:.0} Hz), dựng cảnh {:.2} ms (chép ảnh {:.2} ms), GPU {}{} (tre --stats để xem thêm)",
                 self.outputs[rec.output as usize],
                 ms(interval),
-                1.0 / frame.refresh.as_secs_f64(),
+                1.0 / refresh.as_secs_f64(),
                 ms(rec.render),
                 ms(rec.import),
                 rec.gpu.map_or("không đo được".to_string(), |g| format!("{:.2} ms", ms(g))),
                 rec.stall.map_or(String::new(), |s| format!("; lúc dựng: {}", s.describe())),
             );
         }
+    }
+
+    /// Còn được ghi một dòng vào session.log không (tối đa một dòng mỗi `HITCH_LOG_EVERY`).
+    fn may_log(&mut self, now: Instant) -> bool {
+        let ok = self.last_log.is_none_or(|t| now.saturating_duration_since(t) >= HITCH_LOG_EVERY);
+        if ok {
+            self.last_log = Some(now);
+        }
+        ok
     }
 
     /// GPU đã vẽ xong khung `p` lúc `gpu` sau khi CPU dựng cảnh xong (theo fence của khung).
@@ -461,6 +483,22 @@ mod tests {
         st.presented(p, now + Duration::from_millis(30), Some(now));
         let r = st.report(now + Duration::from_millis(30), 10, 0, |_| None);
         assert_eq!(r.hitches[0].stall, None);
+    }
+
+    #[test]
+    fn a_long_render_after_idle_is_logged_with_its_reason() {
+        let t0 = Instant::now();
+        let mut st = FrameStats::new(t0);
+        // Lần vẽ ngắn sau lúc rảnh: không ghi gì.
+        let _ = frame(&mut st, t0, 500, 1, true, None);
+        assert!(st.last_log.is_none());
+        // Lần vẽ đầu sau lúc rảnh kẹt 30 ms (3 chu kỳ) chờ khoá buffer GPU: ghi ngay lúc vẽ xong.
+        let started = t0 + Duration::from_millis(1000);
+        let done = started + Duration::from_millis(30);
+        let stall = Stall::from_samples(&[('S', "i915_gem_ww_ctx_backoff".to_string())], None);
+        let r = Rendered { started, done, import: Duration::ZERO, uploaded: 0, refresh: HZ100, queued: true, direct: false, cursor_plane: true, elements: 5, stall };
+        st.rendered("HDMI-A-1", r, None);
+        assert_eq!(st.last_log, Some(done));
     }
 
     #[test]

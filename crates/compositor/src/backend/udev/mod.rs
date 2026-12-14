@@ -10,6 +10,7 @@ mod capture;
 mod connectors;
 mod frames;
 mod upload;
+mod watchdog;
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -78,6 +79,8 @@ pub struct Udev {
     /// Bề mặt gốc có ảnh mới chưa chép lên GPU (`upload`), chép đầu lần vẽ tới; app đang ẩn thì giữ lại
     /// tới khi hiện.
     imports: Vec<WlSurface>,
+    /// Canh lần vẽ: vẽ lâu thì ghi lại luồng chính đang chờ gì (lý do của dòng "Giật hình").
+    watchdog: Option<watchdog::Watchdog>,
 }
 
 /// Backend đang chạy là backend phần cứng: lấy lại kiểu cụ thể (trong các callback backend này tự
@@ -396,6 +399,7 @@ pub fn init_udev(event_loop: &mut EventLoop<'static, LoopData>, data: &mut LoopD
         whitepoint: [1.0; 3],
         gamma_error: false,
         imports: Vec::new(),
+        watchdog: watchdog::Watchdog::spawn(),
     });
     connectors::scan_connectors(&mut data.state);
     if data.state.space.outputs().next().is_none() {

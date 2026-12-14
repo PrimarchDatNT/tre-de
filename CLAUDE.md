@@ -60,6 +60,29 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   đồng hồ đổi phút 0,06 / 0,18 ms; state không đổi 0,01 ms. Bảng mức khi bấm phím âm lượng 0,19 /
   0,74 ms (vẽ cả 0,22 / 0,84 ms).
 
+## Giật cả màn hình do kernel (0.53.0)
+
+- **Dựng cảnh kẹt trong kernel thì cả màn hình đứng, con trỏ cũng đứng** (compositor vẽ mọi thứ trên
+  một luồng). Vụ 14-12-2026 (Telegram "lag" trên màn 4K, UHD 730): dựng cảnh 40–264 ms vì luồng chính
+  chờ khoá buffer GPU (`i915_gem_ww_ctx_backoff`) mà app khác giữ trong lệnh gửi GPU của nó (lúc
+  Telegram, lúc claude-sessions). Gốc: THP `defrag=defer+madvise` (mặc định CachyOS) làm kswapd thức
+  dậy kiếm khối 2 MB (`order=9`) dù còn ~10 GB trống nhưng vụn, rồi ép i915 nhả buffer GPU ra zram
+  (~39 lần/giây, swap đầy); dùng lại buffer thì phải nạp lại từ swap trong lúc giữ khoá. Không phải lỗi
+  của app nào, không sửa được ở compositor; ưu tiên app đang focus không giúp (người giữ khoá có thể là
+  app bị che).
+- **Dòng "Giật hình" có lý do** (`domain::stall`, luồng canh `backend/udev/watchdog.rs`): xem nó trước.
+  Cần biết *ai* giữ khoá thì dùng `trace-cmd` (cần root): `sched_switch` lọc `prev_pid==<tid của tre>`
+  và `sched_waking` lọc `pid==<tid của tre>`, cả hai với `-T`: stack của kẻ đánh thức `tre` sau lần chờ
+  là kẻ vừa nhả khoá. `trace-cmd report` chỉ in 8 tầng stack; muốn đủ thì đọc `report -R` (mảng địa chỉ
+  đầy đủ) với kallsyms lưu sẵn trong trace.dat (`trace-cmd dump --kallsyms`). Ghi trace ra ổ đĩa, đừng
+  ra `/tmp` (tmpfs nằm trong RAM, làm máy thiếu RAM thêm).
+- **Thiếu RAM thì compositor bị đẩy khỏi RAM (0.54.0).** `tools/stress.sh` trên HP (ổ HDD) với hai bản
+  build và 4 GB bị giữ (RAM còn 0,4 GB): compositor còn 24 MB trong RAM, dựng cảnh đứng 0,2–3,4 s chờ
+  đọc lại code / thư viện từ swap hay ổ (`folio_wait_bit_common`, `blk_mq_get_tag`); ưu tiên CPU (nice,
+  ananicy) không giữ được bộ nhớ. Từ 0.54.0 compositor `mlockall` (`app/memlock.rs`, cần `cap_ipc_lock`
+  đặt trong PKGBUILD): cùng phép thử nặng hơn (áp lực RAM 78%) không còn lần nào chờ ổ, lâu nhất 68 ms
+  (chờ CPU); giá là ~75 MB RAM luôn bị giữ (`VmLck` báo lớn hơn nhiều vì tính cả vùng mới đặt chỗ).
+
 ## Nhiều màn hình (0.49.1, 0.50.0)
 
 - **Báo vẽ (frame callback) chỉ từ màn hình chính của bề mặt.** `Comp::send_frames(output)` chạy sau

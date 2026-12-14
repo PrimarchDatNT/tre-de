@@ -12,6 +12,9 @@ remote-build.sh    Dựng gói Arch trên một máy Arch/Manjaro trong mạng (
                    hơn GitHub CI nhiều), lấy gói về dist/, cài lên máy thử nếu muốn:
                    tools/remote-build.sh MÁY_DỰNG [MÁY_CÀI]
 vkbd/              Bàn phím và chuột ảo (zwp_virtual_keyboard_v1, zwlr_virtual_pointer_v1).
+stress.sh          Chạy trên máy thật, trong phiên TRE: ép CPU và RAM bằng vài bản build sạch song song
+                   (thêm build Gradle bằng -c để đầy RAM), rồi báo áp lực đạt được và các lần
+                   compositor đứng hình kèm lý do. tools/stress.sh -h
 ```
 
 ## Dựng máy ảo (một lần)

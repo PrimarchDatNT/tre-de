@@ -3,7 +3,7 @@
 # Sau khi cài: đăng xuất, chọn phiên "TRE" ở màn hình đăng nhập.
 
 pkgname=tre-desktop
-pkgver=0.55.0
+pkgver=0.56.0
 pkgrel=1
 pkgdesc="TRE: desktop viết bằng Rust, compositor Wayland tự viết, ba desktop, thanh bar, màn khoá, màn hình đăng nhập"
 arch=('x86_64' 'aarch64')
@@ -106,6 +106,9 @@ check() {
 package() {
   _root
   install -Dm755 "$srcdir/target/release/compositor" "$pkgdir/usr/bin/tre"
+  # Compositor khoá bộ nhớ của nó trong RAM (mlockall với MCL_FUTURE, cần CAP_IPC_LOCK): máy thiếu RAM
+  # thì không phải chờ đọc lại code của nó từ ổ giữa lúc vẽ (app/memlock.rs).
+  setcap cap_ipc_lock+ep "$pkgdir/usr/bin/tre"
   install -Dm755 "$srcdir/target/release/bar" "$pkgdir/usr/bin/tre-bar"
   install -Dm755 "$srcdir/target/release/lock" "$pkgdir/usr/bin/tre-lock"
   # Trình quản lý tiến trình (Ctrl+Shift+Esc). Ba capability để nó tự nâng ưu tiên (nice -10),

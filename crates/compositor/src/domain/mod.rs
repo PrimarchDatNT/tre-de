@@ -11,5 +11,6 @@ pub mod kde_outputs;
 pub mod night_light;
 pub mod pacing;
 pub mod shot;
+pub mod stall;
 pub mod stats;
 pub mod tv;

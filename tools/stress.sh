@@ -15,6 +15,9 @@
 # và `tre --stats` mỗi 5 giây nằm ở ~/.cache/tre-stress/<giờ chạy>/ (ổ đĩa, không phải /tmp: tmpfs
 # nằm trong RAM).
 set -euo pipefail
+# Mỗi việc chạy nền một nhóm tiến trình riêng, để lúc thoát (cả Ctrl-C) dừng được cả cây của nó: không
+# có job control thì việc chạy nền bỏ qua Ctrl-C, cargo và Gradle sẽ chạy tiếp sau khi script thoát.
+set -m
 
 copies=2
 keep=
@@ -28,6 +31,9 @@ while (($#)); do
         *) echo "không hiểu: $1 (xem -h)" >&2; exit 2 ;;
     esac
 done
+
+[[ $copies =~ ^[0-9]+$ ]] || { echo "-n cần một số" >&2; exit 2; }
+((copies + ${#cmds[@]})) || { echo "không có gì để chạy (-n 0 mà không có -c)" >&2; exit 2; }
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 log=${XDG_STATE_HOME:-$HOME/.local/state}/tre/session.log
@@ -49,10 +55,14 @@ sample() {
     done >> "$out/samples.txt"
 }
 stats() { while :; do echo "=== $(date +%T)"; tre --stats 2>&1 || true; sleep 5; done >> "$out/stats.log"; }
+pids=()
 sample & watchers=($!)
 stats & watchers+=($!)
 cleanup() {
-    kill "${watchers[@]}" 2> /dev/null || true
+    for pid in "${watchers[@]}" "${pids[@]}"; do
+        kill -- -"$pid" 2> /dev/null || true
+    done
+    wait 2> /dev/null || true
     [[ $keep ]] || rm -rf "$out"/target-*
 }
 trap cleanup EXIT
@@ -64,7 +74,6 @@ job() { # tên, rồi lệnh; ghi thời gian xong và mã thoát vào done.txt
     "$@" > "$out/$name.log" 2>&1 || code=$?
     echo "$name: thoát $code sau $(($(date +%s) - start)) giây" >> "$out/done.txt"
 }
-pids=()
 for ((i = 1; i <= copies; i++)); do
     (cd "$repo" && export CARGO_TARGET_DIR=$out/target-$i && job "cargo-$i" cargo build --release --locked --workspace) &
     pids+=($!)

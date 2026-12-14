@@ -201,10 +201,14 @@ không khung nào kịp, không tính.
 Lần vẽ nào kéo dài quá 10 ms thì một luồng canh đọc vài ms một lần luồng chính đang chờ gì (trạng
 thái và `wchan` trong `/proc`) và áp lực RAM của máy (`/proc/pressure/memory`), nên dòng giật (cả trong
 `tre --stats`) ghi kèm lý do, ví dụ "lúc dựng: chờ khoá buffer GPU mà app khác đang giữ
-(i915_gem_ww_ctx_backoff, 40/42 mẫu), áp lực RAM 35%". Các loại: chạy trên CPU, chờ khoá buffer GPU, chờ
-GPU, chờ đọc bộ nhớ từ swap hay ổ đĩa, chờ màn hình nhận khung, chỗ khác trong kernel. Lần vẽ kẹt từ
+(i915_gem_ww_ctx_backoff, 40/42 mẫu), áp lực RAM 35%". Các loại: chờ khoá buffer GPU, chờ GPU, chờ đọc
+bộ nhớ từ swap hay ổ đĩa, chờ màn hình nhận khung, chỗ khác trong kernel; luồng đang chạy thì tách theo
+bộ đếm thời gian của nó (`stat`, `schedstat`): chạy code của compositor, chờ tới lượt CPU, chạy trong
+kernel, hay nạp lại bộ nhớ từ swap (zram giải nén ngay trong luồng nên luồng vẫn "đang chạy"). Lần kẹt
+của một màn hình làm màn hình khác hiện muộn thì dòng giật của màn hình kia mang lý do đó. Lần vẽ kẹt từ
 2 chu kỳ trở lên lúc máy đang rảnh (như lần bấm chuột đầu tiên) không tính là lỡ nhịp nhưng vẫn ghi một
-dòng "Dựng cảnh lâu" kèm lý do. Không cần root hay công cụ ngoài; chỉ backend phần cứng có.
+dòng "Dựng cảnh lâu" kèm lý do. Không cần root hay công cụ ngoài; chỉ backend phần cứng có. Thử trên máy
+thật bằng `tools/stress.sh` (ép CPU, RAM bằng build thật, xem `tools/README.md`).
 
 **Nhịp vẽ.** Còn thay đổi chưa vẽ lúc màn hình vừa làm mới thì compositor đợi một lúc rồi mới vẽ
 khung kế tiếp (để app kịp gửi khung mới), nhưng luôn chừa ít nhất 6 ms trước lần làm mới sau, nhiều

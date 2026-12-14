@@ -22,6 +22,8 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use super::stall::Stall;
+#[cfg(test)]
+use super::stall::Sample;
 
 /// Số khung nhớ được: ~20 giây ở 100 Hz.
 const CAPACITY: usize = 2048;
@@ -80,6 +82,15 @@ struct HitchRec {
     stall: Option<Stall>,
 }
 
+/// Lần vẽ lâu (`seq` của khung) và vì sao.
+#[derive(Clone, Copy, Debug)]
+struct StallRec {
+    seq: u64,
+    started: Instant,
+    done: Instant,
+    stall: Stall,
+}
+
 /// Khung đã đưa lên, chờ màn hình hiện (vblank).
 #[derive(Clone, Copy, Debug)]
 pub struct Pending {
@@ -118,8 +129,8 @@ pub struct FrameStats {
     seq: u64,
     outputs: Vec<String>,
     hitches: VecDeque<HitchRec>,
-    /// Lý do của các lần vẽ lâu gần nhất, theo `seq` của khung.
-    stalls: VecDeque<(u64, Stall)>,
+    /// Lý do của các lần vẽ lâu gần nhất.
+    stalls: VecDeque<StallRec>,
     commits: HashMap<u64, u64>,
     commit_log: Vec<CommitRec>,
     commit_next: usize,
@@ -195,7 +206,7 @@ impl FrameStats {
             if self.stalls.len() == STALLS {
                 self.stalls.pop_front();
             }
-            self.stalls.push_back((self.seq, stall));
+            self.stalls.push_back(StallRec { seq: self.seq, started: r.started, done: r.done, stall });
         }
         let continuous = prev_vblank.is_some_and(|v| r.started.saturating_duration_since(v) + LATE_START < r.refresh);
         // Lần vẽ kẹt lâu mà không thể thành lỡ nhịp (máy đang rảnh, như lần bấm chuột đầu tiên; hay không
@@ -224,7 +235,12 @@ impl FrameStats {
         if missed == 0 {
             return;
         }
-        let stall = self.stalls.iter().find(|(seq, _)| *seq == p.seq).map(|(_, s)| *s);
+        // Lý do của chính lần vẽ này; không có thì của lần vẽ lâu nào chen vào giữa hai lần hiện (lần vẽ
+        // của màn hình khác: luồng chính kẹt ở đó nên khung của màn hình này được báo hiện muộn).
+        let from = now - interval;
+        let stall = (self.stalls.iter().rev().find(|s| s.seq == p.seq))
+            .or_else(|| self.stalls.iter().rev().find(|s| s.done > from && s.started < now))
+            .map(|s| s.stall);
         let rec = HitchRec { at: frame.at, output: frame.output, interval, render: frame.render, import: frame.import, gpu: frame.gpu, missed, stall };
         if self.hitches.len() == HITCHES {
             self.hitches.pop_front();
@@ -458,7 +474,7 @@ mod tests {
         let p = frame(&mut st, t0, 2, 1, true, Some(t0)).unwrap();
         st.presented(p, vblank, Some(t0));
         // Lần vẽ sau kẹt 25 ms chờ khoá buffer GPU, hiện trễ hai nhịp.
-        let stall = Stall::from_samples(&vec![('S', "i915_gem_ww_ctx_backoff".to_string()); 5], Some(40.0));
+        let stall = Stall::from_samples(&vec![Sample::sleeping("i915_gem_ww_ctx_backoff"); 5], Some(40.0));
         let started = vblank + Duration::from_millis(2);
         let r = Rendered {
             started,
@@ -495,10 +511,39 @@ mod tests {
         // Lần vẽ đầu sau lúc rảnh kẹt 30 ms (3 chu kỳ) chờ khoá buffer GPU: ghi ngay lúc vẽ xong.
         let started = t0 + Duration::from_millis(1000);
         let done = started + Duration::from_millis(30);
-        let stall = Stall::from_samples(&[('S', "i915_gem_ww_ctx_backoff".to_string())], None);
+        let stall = Stall::from_samples(&[Sample::sleeping("i915_gem_ww_ctx_backoff")], None);
         let r = Rendered { started, done, import: Duration::ZERO, uploaded: 0, refresh: HZ100, queued: true, direct: false, cursor_plane: true, elements: 5, stall };
         st.rendered("HDMI-A-1", r, None);
         assert_eq!(st.last_log, Some(done));
+    }
+
+    #[test]
+    fn a_stall_on_another_screen_explains_this_hitch() {
+        let t0 = Instant::now();
+        let mut st = FrameStats::new(t0);
+        let ms = Duration::from_millis;
+        let render = |started: Instant, len: u64, stall: Option<Stall>| Rendered {
+            started,
+            done: started + ms(len),
+            import: Duration::ZERO,
+            uploaded: 0,
+            refresh: HZ100,
+            queued: true,
+            direct: false,
+            cursor_plane: true,
+            elements: 5,
+            stall,
+        };
+        // Màn hình B vẽ xong ngay sau vblank; lần vẽ kế của màn hình A kẹt 40 ms chờ khoá buffer GPU,
+        // nên lần hiện của B được báo muộn 4 nhịp.
+        let v = t0 + ms(10);
+        let b = st.rendered("B", render(v + ms(1), 1, None), Some(v)).unwrap();
+        let gpu_lock = Stall::from_samples(&[Sample::sleeping("i915_gem_ww_ctx_backoff")], None);
+        let _ = st.rendered("A", render(v + ms(3), 40, gpu_lock), Some(v));
+        st.presented(b, v + ms(44), Some(v));
+        let r = st.report(v + ms(44), 10, 0, |_| None);
+        assert_eq!(r.hitches.len(), 1);
+        assert_eq!(r.hitches[0].stall.as_deref(), Some("chờ khoá buffer GPU mà app khác đang giữ (i915_gem_ww_ctx_backoff, 1/1 mẫu)"));
     }
 
     #[test]

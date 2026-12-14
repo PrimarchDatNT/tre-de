@@ -11,13 +11,20 @@ use std::fmt::Write as _;
 /// Luồng chính đang chờ gì.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Wait {
-    /// Đang chạy, hoặc sẵn sàng chạy mà chờ tới lượt CPU.
-    Cpu,
+    /// Đang chạy hay sẵn sàng chạy, bộ đếm không tách được phần nào (lần kẹt quá ngắn so với bộ đếm
+    /// thời gian 10 ms của kernel).
+    Running,
+    /// Chạy code của chính compositor.
+    Code,
+    /// Sẵn sàng chạy mà chờ tới lượt CPU (máy đang bận).
+    Queue,
+    /// Chạy trong kernel mà không nạp trang nào: dọn hay gom bộ nhớ, driver GPU nạp lại buffer từ zram.
+    Kernel,
     /// Khoá buffer GPU mà tiến trình khác đang giữ (ww-mutex, dma-resv của driver).
     GpuLock,
     /// Chờ GPU vẽ xong (fence).
     Gpu,
-    /// Đọc lại bộ nhớ từ swap hay file từ ổ đĩa.
+    /// Đọc lại bộ nhớ từ swap hay file từ ổ đĩa (cả khi đang chạy: zram giải nén ngay trong luồng chính).
     Memory,
     /// Chờ màn hình nhận khung (commit DRM, vblank).
     Display,
@@ -28,7 +35,10 @@ pub enum Wait {
 impl Wait {
     fn describe(self) -> &'static str {
         match self {
-            Wait::Cpu => "đang chạy trên CPU (hoặc chờ tới lượt CPU)",
+            Wait::Running => "đang chạy trên CPU (hoặc chờ tới lượt CPU)",
+            Wait::Code => "chạy code của compositor",
+            Wait::Queue => "chờ tới lượt CPU (máy đang bận)",
+            Wait::Kernel => "chạy trong kernel (dọn hay gom bộ nhớ, nạp lại buffer GPU từ swap)",
             Wait::GpuLock => "chờ khoá buffer GPU mà app khác đang giữ",
             Wait::Gpu => "chờ GPU vẽ xong",
             Wait::Memory => "chờ đọc bộ nhớ từ swap hay ổ đĩa",
@@ -38,10 +48,11 @@ impl Wait {
     }
 }
 
-/// Phân loại một mẫu: trạng thái tiến trình (`R`, `S`, `D`… trong `/proc/…/stat`) và `wchan`.
+/// Phân loại một mẫu: trạng thái tiến trình (`R`, `S`, `D`… trong `/proc/…/stat`) và `wchan`. Mẫu
+/// đang chạy được tách tiếp theo bộ đếm (`split`) khi đã gom cả lần kẹt.
 pub fn classify(state: char, wchan: &str) -> Wait {
     if state == 'R' {
-        return Wait::Cpu;
+        return Wait::Running;
     }
     let has = |keys: &[&str]| keys.iter().any(|k| wchan.contains(k));
     if has(&["ww_", "dma_resv"]) {
@@ -54,6 +65,61 @@ pub fn classify(state: char, wchan: &str) -> Wait {
         Wait::Memory
     } else {
         Wait::Other
+    }
+}
+
+/// Bộ đếm của luồng chính lúc lấy mẫu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Times {
+    /// Lỗi trang phải nạp trang (từ swap hay file).
+    pub major_faults: u64,
+    /// Thời gian chạy code của chính tiến trình và chạy trong kernel (tick, thường 10 ms).
+    pub user: u64,
+    pub kernel: u64,
+    /// Thời gian trên CPU và thời gian sẵn sàng mà chờ tới lượt (ns, `schedstat`; 0 nếu kernel không có).
+    pub run_ns: u64,
+    pub queue_ns: u64,
+}
+
+/// Một mẫu của luồng chính.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sample {
+    pub state: char,
+    pub wchan: String,
+    pub times: Times,
+}
+
+impl Sample {
+    /// Từ nội dung `/proc/self/task/<tid>/stat`, `wchan` và `schedstat` (rỗng nếu không đọc được).
+    pub fn parse(stat: &str, wchan: &str, schedstat: &str) -> Option<Self> {
+        // Tên luồng nằm trong ngoặc và có thể chứa dấu cách hay ")": các trường nằm sau ") " cuối cùng,
+        // bắt đầu từ trạng thái (trường 3 của proc(5)); majflt là trường 12, utime 14, stime 15.
+        let f: Vec<&str> = stat.rsplit_once(") ")?.1.split_whitespace().collect();
+        let n = |i: usize| f.get(i).and_then(|v| v.parse().ok());
+        let mut q = schedstat.split_whitespace().map(|v| v.parse().unwrap_or(0));
+        let times = Times { major_faults: n(9)?, user: n(11)?, kernel: n(12)?, run_ns: q.next().unwrap_or(0), queue_ns: q.next().unwrap_or(0) };
+        Some(Self { state: f.first()?.chars().next()?, wchan: wchan.trim().to_string(), times })
+    }
+
+    #[cfg(test)]
+    pub fn sleeping(wchan: &str) -> Self {
+        Self { state: 'S', wchan: wchan.to_string(), times: Times::default() }
+    }
+}
+
+/// Lần kẹt phần lớn là "đang chạy": bộ đếm từ mẫu đầu tới mẫu cuối cho biết thời gian đi đâu.
+fn split(a: Times, b: Times) -> Wait {
+    let d = |x: u64, y: u64| y.saturating_sub(x);
+    let (user, kernel) = (d(a.user, b.user), d(a.kernel, b.kernel));
+    if d(a.queue_ns, b.queue_ns) > d(a.run_ns, b.run_ns) {
+        Wait::Queue
+    } else if kernel > user {
+        // zram giải nén ngay trong luồng phải nạp trang nên luồng vẫn "đang chạy" (không có wchan).
+        if d(a.major_faults, b.major_faults) > 0 { Wait::Memory } else { Wait::Kernel }
+    } else if user > 0 {
+        Wait::Code
+    } else {
+        Wait::Running
     }
 }
 
@@ -75,20 +141,23 @@ pub struct Stall {
 }
 
 impl Stall {
-    /// Chỗ chờ gặp nhiều nhất trong các mẫu `(trạng thái, wchan)`; không có mẫu thì `None`.
-    pub fn from_samples(samples: &[(char, String)], memory_pressure: Option<f32>) -> Option<Self> {
+    /// Chỗ chờ gặp nhiều nhất trong các mẫu; không có mẫu thì `None`.
+    pub fn from_samples(samples: &[Sample], memory_pressure: Option<f32>) -> Option<Self> {
         let mut counts: Vec<((Wait, &str), u16)> = Vec::new();
-        for (state, wchan) in samples {
+        for Sample { state, wchan, .. } in samples {
             let wait = classify(*state, wchan);
             // Đang chạy thì wchan là "0": gộp mọi mẫu chạy làm một.
-            let key = (wait, if wait == Wait::Cpu { "" } else { wchan.as_str() });
+            let key = (wait, if wait == Wait::Running { "" } else { wchan.as_str() });
             match counts.iter_mut().find(|(k, _)| *k == key) {
                 Some((_, n)) => *n += 1,
                 None => counts.push((key, 1)),
             }
         }
         // Bằng nhau thì lấy chỗ gặp trước (lúc bắt đầu kẹt).
-        let ((wait, wchan), hits) = counts.into_iter().rev().max_by_key(|(_, n)| *n)?;
+        let ((mut wait, wchan), hits) = counts.into_iter().rev().max_by_key(|(_, n)| *n)?;
+        if wait == Wait::Running {
+            wait = split(samples[0].times, samples[samples.len() - 1].times);
+        }
         let mut name = [0u8; NAME];
         let mut len = wchan.len().min(NAME);
         while !wchan.is_char_boundary(len) {
@@ -130,8 +199,12 @@ pub fn memory_pressure(psi: &str) -> Option<f32> {
 mod tests {
     use super::*;
 
-    fn s(state: char, wchan: &str) -> (char, String) {
-        (state, wchan.to_string())
+    fn s(state: char, wchan: &str) -> Sample {
+        Sample { state, wchan: wchan.to_string(), times: Times::default() }
+    }
+
+    fn running(times: Times) -> Sample {
+        Sample { state: 'R', wchan: "0".to_string(), times }
     }
 
     #[test]
@@ -145,7 +218,7 @@ mod tests {
         assert_eq!(classify('D', "bit_wait_io"), Wait::Memory);
         assert_eq!(classify('D', "read_extent_buffer_pages"), Wait::Memory);
         assert_eq!(classify('D', "drm_atomic_helper_wait_for_flip_done"), Wait::Display);
-        assert_eq!(classify('R', "0"), Wait::Cpu);
+        assert_eq!(classify('R', "0"), Wait::Running);
         assert_eq!(classify('S', "futex_wait_queue"), Wait::Other);
     }
 
@@ -162,9 +235,35 @@ mod tests {
     #[test]
     fn running_samples_merge_and_ties_keep_the_first() {
         let st = Stall::from_samples(&[s('R', "0"), s('R', "0"), s('D', "bit_wait_io"), s('D', "bit_wait_io")], None).unwrap();
-        assert_eq!(st.wait, Wait::Cpu);
+        assert_eq!(st.wait, Wait::Running);
         assert_eq!(st.describe(), "đang chạy trên CPU (hoặc chờ tới lượt CPU) (2/4 mẫu)");
         assert!(Stall::from_samples(&[], None).is_none());
+    }
+
+    #[test]
+    fn running_time_is_split_by_the_counters() {
+        let t0 = Times { major_faults: 10, user: 100, kernel: 50, run_ns: 1_000_000, queue_ns: 1_000_000 };
+        let wait = |b: Times| Stall::from_samples(&[running(t0), running(b)], None).unwrap().wait;
+        // zram giải nén trong luồng: chạy trong kernel và có nạp trang.
+        assert_eq!(wait(Times { major_faults: 13, kernel: 55, user: 101, run_ns: 51_000_000, ..t0 }), Wait::Memory);
+        assert_eq!(wait(Times { kernel: 55, user: 101, run_ns: 51_000_000, ..t0 }), Wait::Kernel);
+        assert_eq!(wait(Times { user: 105, run_ns: 51_000_000, ..t0 }), Wait::Code);
+        // Chờ tới lượt lâu hơn thời gian được chạy.
+        assert_eq!(wait(Times { user: 102, run_ns: 11_000_000, queue_ns: 41_000_000, ..t0 }), Wait::Queue);
+        // Bộ đếm chưa nhích (kẹt ngắn, hay chỉ một mẫu).
+        assert_eq!(wait(t0), Wait::Running);
+        assert_eq!(Stall::from_samples(&[running(t0)], None).unwrap().wait, Wait::Running);
+    }
+
+    #[test]
+    fn stat_fields_are_read_after_the_thread_name() {
+        let stat = "1931 (tre:a) b) R 1 1931 1931 0 -1 4194560 123456 0 42 0 5000 1200 0 0 20 0 12 0\n";
+        let s = Sample::parse(stat, "0\n", "5321000000 1200000 900\n").unwrap();
+        assert_eq!((s.state, s.wchan.as_str()), ('R', "0"));
+        assert_eq!(s.times, Times { major_faults: 42, user: 5000, kernel: 1200, run_ns: 5_321_000_000, queue_ns: 1_200_000 });
+        // Kernel không có schedstat: vẫn đọc được phần còn lại.
+        assert_eq!(Sample::parse(stat, "", "").unwrap().times.run_ns, 0);
+        assert!(Sample::parse("1931 (tre) R 1", "", "").is_none());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Luồng canh lần vẽ: lần vẽ nào kéo dài quá `STALL_AFTER` thì cứ `EVERY` đọc một lần luồng chính
-//! đang làm gì (`/proc/self/task/<tid>/stat` và `wchan`) và áp lực RAM (`/proc/pressure/memory`),
-//! để dòng "Giật hình" ghi được lý do (`domain::stall`).
+//! đang làm gì (`/proc/self/task/<tid>/stat`, `wchan`, `schedstat`) và áp lực RAM
+//! (`/proc/pressure/memory`), để dòng "Giật hình" ghi được lý do (`domain::stall`).
 //!
 //! Trong một giây sau lần vẽ gần nhất, luồng này thức mỗi `TICK` để xem lần vẽ đang chạy đã quá hạn
 //! chưa (bất kể tần số màn hình); rảnh hơn thế thì ngủ hẳn, lần vẽ sau đánh thức. Mỗi lần vẽ luồng
@@ -13,12 +13,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
-use crate::domain::stall::{self, Stall};
+use crate::domain::stall::{self, Sample, Stall};
 
 /// Lần vẽ dài hơn chừng này thì bắt đầu lấy mẫu (hơn một chu kỳ 100 Hz).
 const STALL_AFTER: Duration = Duration::from_millis(10);
-/// Khi đang vẽ, xem lần vẽ đang chạy mỗi chừng này (lần vẽ kéo dài được lấy mẫu chậm nhất sau
-/// `STALL_AFTER + TICK`).
+/// Khi đang vẽ, xem lần vẽ đang chạy mỗi chừng này; thấy lần vẽ chưa quá hạn thì ngủ tới đúng hạn
+/// của nó, nên mẫu đầu luôn ở `STALL_AFTER` (không được dài hơn `STALL_AFTER`).
 const TICK: Duration = Duration::from_millis(10);
 /// Không vẽ gì chừng này thì ngủ hẳn.
 const IDLE_AFTER: Duration = Duration::from_secs(1);
@@ -46,7 +46,7 @@ struct Shared {
 #[derive(Default)]
 struct Samples {
     of: u64,
-    list: Vec<(char, String)>,
+    list: Vec<Sample>,
     memory_pressure: Option<f32>,
 }
 
@@ -141,8 +141,11 @@ fn run(s: &Shared) {
             s.idle.store(false, Ordering::Release);
             continue;
         }
-        if now < Duration::from_nanos(id - 1) + STALL_AFTER {
-            thread::park_timeout(TICK);
+        let due = Duration::from_nanos(id - 1) + STALL_AFTER;
+        if now < due {
+            // Ngủ tới đúng hạn, không phải thêm một TICK: TICK không theo lúc lần vẽ bắt đầu, lần vẽ
+            // 10–20 ms sẽ chỉ được lấy mẫu khi may.
+            thread::park_timeout(due - now);
             continue;
         }
         let Some(sample) = read(s.tid) else {
@@ -173,13 +176,10 @@ fn run(s: &Shared) {
     }
 }
 
-/// Trạng thái (`R`, `S`, `D`…) và `wchan` của luồng `tid` trong tiến trình này.
-fn read(tid: libc::pid_t) -> Option<(char, String)> {
-    let stat = std::fs::read_to_string(format!("/proc/self/task/{tid}/stat")).ok()?;
-    // Tên luồng nằm trong ngoặc và có thể chứa dấu cách: trạng thái là ký tự đầu sau ") ".
-    let state = stat.rsplit_once(") ")?.1.chars().next()?;
-    let wchan = std::fs::read_to_string(format!("/proc/self/task/{tid}/wchan")).unwrap_or_default();
-    Some((state, wchan.trim().to_string()))
+/// Một mẫu của luồng `tid` trong tiến trình này.
+fn read(tid: libc::pid_t) -> Option<Sample> {
+    let file = |name: &str| std::fs::read_to_string(format!("/proc/self/task/{tid}/{name}"));
+    Sample::parse(&file("stat").ok()?, &file("wchan").unwrap_or_default(), &file("schedstat").unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -210,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_render_is_cpu() {
+    fn a_busy_render_is_its_own_code() {
         let dog = Watchdog::spawn().unwrap();
         let watch = dog.begin();
         let t0 = Instant::now();
@@ -219,7 +219,19 @@ mod tests {
             x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
         }
         let stall = watch.finish().expect("phải có mẫu");
-        assert_eq!(stall.wait, Wait::Cpu, "{}", stall.describe());
+        assert_eq!(stall.wait, Wait::Code, "{}", stall.describe());
+    }
+
+    #[test]
+    fn every_render_over_the_limit_is_sampled() {
+        // Lần vẽ 16 ms (lỡ một nhịp ở 120 Hz) phải được lấy mẫu dù luồng canh đang thức theo nhịp nào.
+        let dog = Watchdog::spawn().unwrap();
+        for gap in [1, 3, 5, 7, 9, 2, 4, 6] {
+            thread::sleep(Duration::from_millis(gap));
+            let watch = dog.begin();
+            thread::sleep(Duration::from_millis(16));
+            assert!(watch.finish().is_some(), "nghỉ {gap} ms trước lần vẽ");
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 # Sau khi cài: đăng xuất, chọn phiên "TRE" ở màn hình đăng nhập.
 
 pkgname=tre-desktop
-pkgver=0.52.1
+pkgver=0.55.0
 pkgrel=1
 pkgdesc="TRE: desktop viết bằng Rust, compositor Wayland tự viết, ba desktop, thanh bar, màn khoá, màn hình đăng nhập"
 arch=('x86_64' 'aarch64')
@@ -41,7 +41,8 @@ optdepends=(
   'spectacle: chụp màn hình (Print, Super+Shift+S)'
   'mako: hiện thông báo (thiếu thì app như Slack treo 25 giây mỗi lần thông báo)'
   'polkit-kde-agent: hộp hỏi mật khẩu khi app cần quyền root (pkexec, Pamac, System Settings)'
-  'xdg-desktop-portal-kde: hộp chọn tệp, "mở bằng…" của KDE cho app GTK, Chromium, Electron, Flatpak'
+  'xdg-desktop-portal-kde: "mở bằng…" của KDE cho app GTK, Chromium, Electron, Flatpak; hộp chọn tệp khi không có tre-filemanager'
+  'tre-filemanager: hộp chọn tệp (Open, Save As) của mọi app (repo tre-filemanager riêng; không có thì hộp của KDE)'
   'plasma-desktop: app mặc định theo kiểu file như KDE (Gwenview cho ảnh, Dolphin cho thư mục…)'
   'breeze-icons: biểu tượng cho app trong khay ứng dụng chạy nền (hoặc papirus-icon-theme)'
   'greetd: màn hình đăng nhập TRE (bật bằng sudo tre-greeter-setup)'
@@ -86,7 +87,7 @@ prepare() {
 build() {
   _root
   export CARGO_TARGET_DIR="$srcdir/target"
-  cargo build --release --locked -p compositor -p bar -p lock -p taskman -p greeter -p perf -p prefetch
+  cargo build --release --locked -p compositor -p bar -p lock -p taskman -p greeter -p perf -p prefetch -p portal
   cd "$srcdir/xwayland-satellite"
   CARGO_TARGET_DIR="$srcdir/target-satellite" cargo build --release --frozen
 }
@@ -132,8 +133,12 @@ package() {
   install -Dm755 packaging/tre-session "$pkgdir/usr/bin/tre-session"
   install -Dm644 packaging/tre.desktop "$pkgdir/usr/share/wayland-sessions/tre.desktop"
   install -Dm644 packaging/mako.conf "$pkgdir/usr/share/tre/mako.conf"
-  # Hộp chọn tệp, "mở bằng…" của KDE (xdg-desktop-portal chọn cổng theo tên phiên).
+  # "Mở bằng…", in… của KDE; hộp chọn tệp của tre-portal (xdg-desktop-portal chọn cổng theo tên phiên).
   install -Dm644 packaging/tre-portals.conf "$pkgdir/usr/share/xdg-desktop-portal/tre-portals.conf"
+  install -Dm755 "$srcdir/target/release/portal" "$pkgdir/usr/lib/tre/tre-portal"
+  install -Dm644 packaging/tre.portal "$pkgdir/usr/share/xdg-desktop-portal/portals/tre.portal"
+  install -Dm644 packaging/org.freedesktop.impl.portal.desktop.tre.service \
+    "$pkgdir/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.tre.service"
   # App mặc định theo kiểu file như KDE (ảnh: Gwenview, thư mục: Dolphin…): danh sách của Plasma
   # chỉ được đọc trong phiên tên KDE, nên trỏ tên phiên này tới cùng danh sách đó.
   install -d "$pkgdir/usr/share/applications"

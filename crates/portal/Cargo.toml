@@ -1,0 +1,17 @@
+[package]
+name = "portal"
+description = "Hộp chọn tệp của phiên TRE (tre-portal): cổng FileChooser cho xdg-desktop-portal. Mở / lưu tệp của mọi app hiện bằng tre-filemanager khi máy có nó, không thì bằng hộp của KDE (GTK)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+zbus.workspace = true
+zvariant.workspace = true
+# Yêu cầu gửi tre-filemanager và câu trả lời của nó là JSON.
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+# Chạy tre-filemanager và chờ nó trong lời gọi D-Bus (cùng bản zbus dùng).
+async-process = "2.5"
+async-channel = "2.5"
+futures-lite = "2.6"

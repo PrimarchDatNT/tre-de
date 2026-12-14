@@ -57,6 +57,9 @@ crates/
   perf/        Theo dõi hiệu năng khung hình (`tre-perf`): cửa sổ xdg-shell tự vẽ bằng ui-kit, hỏi
                compositor qua IPC (lệnh `trace`). `model` (dữ liệu, gộp theo cột, có test), `draw`
                (vẽ, mọi hệ điều hành, `--preview` ra PNG), `poll` (luồng hỏi), `app/` (phần sctk).
+  portal/      Hộp chọn tệp của phiên (`tre-portal`, cổng FileChooser của xdg-desktop-portal): mở / lưu
+               tệp bằng `tre-filemanager --file-dialog` nếu máy có, không thì chuyển sang cổng KDE.
+               `spec` (lời gọi portal ↔ yêu cầu JSON), `mime` (kiểu MIME ra mẫu tên tệp), `picker`.
   font-lab/    Công cụ xuất ảnh so sánh các kiểu render với tiếng Việt.
 ```
 
@@ -294,11 +297,25 @@ qua FreeType nên không đổi.
 App Qt (konsole, Dolphin…) dùng theme, màu, font đã chọn trong KDE nếu máy có plasma-integration,
 và gõ tiếng Việt qua fcitx5-qt.
 
-Hộp chọn tệp, hộp "mở bằng…" của app GTK, Chromium, Electron và Flatpak là của KDE như trong Plasma
-(xdg-desktop-portal dùng bản KDE theo `tre-portals.conf`, cần `xdg-desktop-portal-kde`), và
-nổi giữa cửa sổ của app đã mở nó (giao thức xdg-foreign). Mở file theo app mặc định của KDE: ảnh
-bằng Gwenview, thư mục bằng Dolphin, video bằng Haruna…; app bạn tự chọn (`~/.config/mimeapps.list`,
-chỉnh trong System Settings của Plasma) vẫn được ưu tiên. App mặc định chỉ cho phiên TRE (KDE không
+Hộp "mở bằng…", in, chụp màn hình của app GTK, Chromium, Electron và Flatpak là của KDE như trong
+Plasma (xdg-desktop-portal dùng bản KDE theo `tre-portals.conf`, cần `xdg-desktop-portal-kde`), và
+nổi giữa cửa sổ của app đã mở nó (giao thức xdg-foreign).
+
+Hộp chọn tệp (Open, Save As, chọn thư mục) của mọi app là tre-filemanager nếu máy có bản có
+`--file-dialog`: cổng `tre-portal` (`crates/portal`, D-Bus tự chạy khi app hỏi) chạy
+`tre-filemanager --file-dialog` cho từng hộp thoại, đưa bộ lọc kiểu tệp (MIME đổi ra mẫu tên theo
+shared-mime-info), thư mục, tên gợi ý; tre-filemanager hỏi trước khi lưu đè và nổi trên cửa sổ app
+(xdg-foreign). Không có tre-filemanager (tìm trong PATH, `~/.local/bin`) hay nó lỗi thì cổng chuyển
+nguyên lời gọi sang cổng KDE (không có thì GTK): xdg-desktop-portal không tự đổi cổng khi cổng được
+chọn hỏng, nên `tre-portal` luôn phải trả lời. Luôn dùng hộp của KDE:
+`systemctl --user set-environment TRE_FILE_DIALOG=kde` rồi `pkill -x tre-portal` (`unset-environment`
+để quay lại). App Qt có plasma-integration (Telegram, Dolphin, Kate…) mặc định tự vẽ hộp KDE trong
+tiến trình của nó, không qua portal: phiên đặt `PLASMA_INTEGRATION_USE_PORTAL=1` cho chúng hỏi portal,
+app GTK 3 `GTK_USE_PORTAL=1`. Hai biến chỉ đặt cho app mở trong phiên, không chuyển cho dịch vụ D-Bus
+(cổng KDE là app Qt: nó không được hỏi lại portal).
+
+Mở file theo app mặc định của KDE: ảnh bằng Gwenview, thư mục bằng Dolphin, video bằng Haruna…; app
+bạn tự chọn (`~/.config/mimeapps.list`, chỉnh trong System Settings của Plasma) vẫn được ưu tiên. App mặc định chỉ cho phiên TRE (KDE không
 đổi theo) đặt trong `~/.config/tre-mimeapps.list` (phiên đặt `XDG_CURRENT_DESKTOP=TRE`), ví dụ
 `inode/directory=tre-filemanager.desktop;` để mở thư mục bằng trình quản lý tệp khác.
 

@@ -394,6 +394,8 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
         return;
     }
     let started = Instant::now();
+    // Bỏ `watch` (thoát sớm) cũng là báo lần vẽ đã xong.
+    let watch = udev.watchdog.as_ref().map(|w| w.begin());
     let (import, uploaded) = import_pending(state);
     let pointer_pos = state.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
     let overlay = state.overlay_elements();
@@ -492,6 +494,7 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     let rendered = crate::domain::stats::Rendered {
         started,
         done: Instant::now(),
+        stall: watch.and_then(|w| w.finish()),
         import,
         uploaded,
         refresh: frame_time,

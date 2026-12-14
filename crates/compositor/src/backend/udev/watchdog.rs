@@ -1,0 +1,220 @@
+//! Luồng canh lần vẽ: lần vẽ nào kéo dài quá `STALL_AFTER` thì cứ `EVERY` đọc một lần luồng chính
+//! đang làm gì (`/proc/self/task/<tid>/stat` và `wchan`) và áp lực RAM (`/proc/pressure/memory`),
+//! để dòng "Giật hình" ghi được lý do (`domain::stall`).
+//!
+//! Trong một giây sau lần vẽ gần nhất, luồng này thức mỗi `TICK` để xem lần vẽ đang chạy đã quá hạn
+//! chưa (bất kể tần số màn hình); rảnh hơn thế thì ngủ hẳn, lần vẽ sau đánh thức. Mỗi lần vẽ luồng
+//! chính chỉ ghi vài biến nguyên tử, không gọi hệ thống; chỉ lần vẽ đã bị lấy mẫu mới phải khoá để lấy
+//! mẫu ra. Đo trên desktop: thêm ~0,5 µs mỗi lần vẽ, luồng canh thức 100 lần/giây khi đang vẽ, 0 khi rảnh
+//! (lần vẽ đầu sau khi rảnh tốn thêm ~3,5 µs để đánh thức nó).
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, Thread};
+use std::time::{Duration, Instant};
+
+use crate::domain::stall::{self, Stall};
+
+/// Lần vẽ dài hơn chừng này thì bắt đầu lấy mẫu (hơn một chu kỳ 100 Hz).
+const STALL_AFTER: Duration = Duration::from_millis(10);
+/// Khi đang vẽ, xem lần vẽ đang chạy mỗi chừng này (lần vẽ kéo dài được lấy mẫu chậm nhất sau
+/// `STALL_AFTER + TICK`).
+const TICK: Duration = Duration::from_millis(10);
+/// Không vẽ gì chừng này thì ngủ hẳn.
+const IDLE_AFTER: Duration = Duration::from_secs(1);
+/// Khoảng cách giữa hai mẫu.
+const EVERY: Duration = Duration::from_millis(4);
+/// Giữ tối đa chừng này mẫu cho một lần vẽ (~1 giây).
+const MAX_SAMPLES: usize = 256;
+
+struct Shared {
+    epoch: Instant,
+    /// Lần vẽ đang chạy: lúc bắt đầu (ns từ `epoch`, cộng 1, tăng dần nên cũng là số hiệu của lần vẽ);
+    /// 0 là không vẽ.
+    current: AtomicU64,
+    /// Lần vẽ bắt đầu gần nhất (cùng số hiệu), kể cả khi đã xong.
+    last: AtomicU64,
+    /// Lần vẽ gần nhất đã có mẫu (cùng số hiệu như `current`).
+    sampled: AtomicU64,
+    /// Luồng canh đang ngủ không hẹn giờ: lần vẽ mới phải đánh thức nó.
+    idle: AtomicBool,
+    samples: Mutex<Samples>,
+    /// Luồng chính (luồng vẽ).
+    tid: libc::pid_t,
+}
+
+#[derive(Default)]
+struct Samples {
+    of: u64,
+    list: Vec<(char, String)>,
+    memory_pressure: Option<f32>,
+}
+
+pub struct Watchdog {
+    shared: Arc<Shared>,
+    thread: Thread,
+}
+
+/// Một lần vẽ đang được canh. Bỏ đi (kể cả khi lần vẽ thoát sớm) là báo lần vẽ đã xong.
+pub struct Watch {
+    shared: Arc<Shared>,
+    id: u64,
+}
+
+impl Watchdog {
+    /// Gọi trên luồng sẽ vẽ (luồng chính). `None` nếu không tạo được luồng.
+    pub fn spawn() -> Option<Self> {
+        // SAFETY: gettid không có điều kiện gì.
+        let tid = unsafe { libc::gettid() };
+        let shared = Arc::new(Shared {
+            epoch: Instant::now(),
+            current: AtomicU64::new(0),
+            last: AtomicU64::new(0),
+            sampled: AtomicU64::new(0),
+            idle: AtomicBool::new(false),
+            samples: Mutex::new(Samples::default()),
+            tid,
+        });
+        let s = shared.clone();
+        let handle = thread::Builder::new().name("tre:watch".into()).spawn(move || run(&s)).ok()?;
+        Some(Self { shared, thread: handle.thread().clone() })
+    }
+
+    /// Bắt đầu một lần vẽ.
+    pub fn begin(&self) -> Watch {
+        let s = &self.shared;
+        let now = s.epoch.elapsed().as_nanos() as u64 + 1;
+        // Hai lần vẽ trong cùng một ns vẫn phải khác số hiệu.
+        let id = now.max(s.last.load(Ordering::Relaxed) + 1);
+        s.last.store(id, Ordering::Relaxed);
+        s.current.store(id, Ordering::Release);
+        if s.idle.load(Ordering::Acquire) && s.idle.swap(false, Ordering::AcqRel) {
+            self.thread.unpark();
+        }
+        Watch { shared: s.clone(), id }
+    }
+}
+
+impl Watch {
+    /// Lần vẽ xong: lý do nếu nó kéo dài tới mức luồng canh đã lấy mẫu.
+    pub fn finish(self) -> Option<Stall> {
+        let s = &self.shared;
+        s.current.store(0, Ordering::Release);
+        if s.sampled.load(Ordering::Acquire) != self.id {
+            return None;
+        }
+        let taken = std::mem::take(&mut *s.samples.lock().ok()?);
+        if taken.of != self.id {
+            return None;
+        }
+        Stall::from_samples(&taken.list, taken.memory_pressure)
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // Lần vẽ thoát sớm (không gọi `finish`): đừng để luồng canh lấy mẫu lúc luồng chính đã rảnh.
+        let _ = self.shared.current.compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Relaxed);
+    }
+}
+
+fn run(s: &Shared) {
+    loop {
+        let id = s.current.load(Ordering::Acquire);
+        let now = s.epoch.elapsed();
+        if id == 0 {
+            if now.saturating_sub(Duration::from_nanos(s.last.load(Ordering::Relaxed).saturating_sub(1))) < IDLE_AFTER {
+                thread::park_timeout(TICK);
+                continue;
+            }
+            s.idle.store(true, Ordering::Release);
+            // Lần vẽ bắt đầu ngay trước khi kịp báo đang ngủ: xem lại, đừng ngủ quên.
+            if s.current.load(Ordering::Acquire) == 0 {
+                thread::park();
+            }
+            s.idle.store(false, Ordering::Release);
+            continue;
+        }
+        if now < Duration::from_nanos(id - 1) + STALL_AFTER {
+            thread::park_timeout(TICK);
+            continue;
+        }
+        let Some(sample) = read(s.tid) else {
+            thread::sleep(EVERY);
+            continue;
+        };
+        // Lần vẽ đã xong trong lúc đọc: mẫu này là của lúc rảnh, bỏ.
+        if s.current.load(Ordering::Acquire) != id {
+            continue;
+        }
+        if let Ok(mut g) = s.samples.lock() {
+            if g.of != id {
+                let memory_pressure = std::fs::read_to_string("/proc/pressure/memory").ok().and_then(|t| stall::memory_pressure(&t));
+                *g = Samples { of: id, list: Vec::with_capacity(64), memory_pressure };
+            }
+            if g.list.len() < MAX_SAMPLES {
+                g.list.push(sample);
+            }
+        }
+        s.sampled.store(id, Ordering::Release);
+        thread::sleep(EVERY);
+    }
+}
+
+/// Trạng thái (`R`, `S`, `D`…) và `wchan` của luồng `tid` trong tiến trình này.
+fn read(tid: libc::pid_t) -> Option<(char, String)> {
+    let stat = std::fs::read_to_string(format!("/proc/self/task/{tid}/stat")).ok()?;
+    // Tên luồng nằm trong ngoặc và có thể chứa dấu cách: trạng thái là ký tự đầu sau ") ".
+    let state = stat.rsplit_once(") ")?.1.chars().next()?;
+    let wchan = std::fs::read_to_string(format!("/proc/self/task/{tid}/wchan")).unwrap_or_default();
+    Some((state, wchan.trim().to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::stall::Wait;
+
+    #[test]
+    fn a_short_render_has_no_stall() {
+        let dog = Watchdog::spawn().unwrap();
+        for _ in 0..50 {
+            assert!(dog.begin().finish().is_none());
+        }
+    }
+
+    #[test]
+    fn a_long_render_is_sampled_with_its_wait_site() {
+        let dog = Watchdog::spawn().unwrap();
+        let watch = dog.begin();
+        // Luồng "vẽ" ngủ trong kernel 80 ms (như khi chờ khoá của driver).
+        thread::sleep(Duration::from_millis(80));
+        let stall = watch.finish().expect("phải có mẫu");
+        assert!(stall.samples >= 5, "{stall:?}");
+        assert_eq!(stall.wait, Wait::Other, "{}", stall.describe());
+        assert!(stall.wchan().contains("sleep"), "{}", stall.describe());
+        // Lần sau ngắn: không mang mẫu của lần trước.
+        assert!(dog.begin().finish().is_none());
+    }
+
+    #[test]
+    fn a_busy_render_is_cpu() {
+        let dog = Watchdog::spawn().unwrap();
+        let watch = dog.begin();
+        let t0 = Instant::now();
+        let mut x = 0u64;
+        while t0.elapsed() < Duration::from_millis(60) {
+            x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
+        }
+        let stall = watch.finish().expect("phải có mẫu");
+        assert_eq!(stall.wait, Wait::Cpu, "{}", stall.describe());
+    }
+
+    #[test]
+    fn an_abandoned_render_is_not_sampled_while_idle() {
+        let dog = Watchdog::spawn().unwrap();
+        drop(dog.begin());
+        thread::sleep(Duration::from_millis(40));
+        assert_eq!(dog.shared.sampled.load(Ordering::Acquire), 0);
+    }
+}

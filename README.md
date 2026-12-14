@@ -198,6 +198,13 @@ còn được ghi một dòng vào session.log (tối đa một dòng mỗi 5 gi
 còn thời gian: thay đổi tới khi chỉ còn dưới 2 ms tới lần làm mới kế tiếp (app gửi khung muộn) thì
 không khung nào kịp, không tính.
 
+Lần vẽ nào kéo dài quá 10 ms thì một luồng canh đọc vài ms một lần luồng chính đang chờ gì (trạng
+thái và `wchan` trong `/proc`) và áp lực RAM của máy (`/proc/pressure/memory`), nên dòng giật (cả trong
+`tre --stats`) ghi kèm lý do, ví dụ "lúc dựng: chờ khoá buffer GPU mà app khác đang giữ
+(i915_gem_ww_ctx_backoff, 40/42 mẫu), áp lực RAM 35%". Các loại: chạy trên CPU, chờ khoá buffer GPU, chờ
+GPU, chờ đọc bộ nhớ từ swap hay ổ đĩa, chờ màn hình nhận khung, chỗ khác trong kernel. Không cần root
+hay công cụ ngoài; chỉ backend phần cứng có.
+
 **Nhịp vẽ.** Còn thay đổi chưa vẽ lúc màn hình vừa làm mới thì compositor đợi một lúc rồi mới vẽ
 khung kế tiếp (để app kịp gửi khung mới), nhưng luôn chừa ít nhất 6 ms trước lần làm mới sau, nhiều
 hơn nếu gần đây có lần dựng cảnh lâu hay GPU vẽ lâu (lần dựng lâu nhất cộng lần GPU lâu nhất sau khi

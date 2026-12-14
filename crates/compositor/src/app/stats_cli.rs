@@ -101,6 +101,9 @@ fn print_report(s: &ipc::Stats, prev: &ipc::Stats) {
                 "  {:6.1} giây trước  {}: hai khung cách {:.1} ms (lỡ {} nhịp), dựng cảnh {:.2} ms (chép ảnh {:.2} ms), GPU {gpu}",
                 h.ago, h.output, h.interval_ms, h.missed, h.render_ms, h.import_ms
             );
+            if let Some(stall) = &h.stall {
+                println!("                     lúc dựng: {stall}");
+            }
         }
     }
     if !s.frames.is_empty() {

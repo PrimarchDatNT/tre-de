@@ -476,6 +476,9 @@ pub struct Hitch {
     #[serde(default)]
     pub gpu_ms: Option<f32>,
     pub missed: u32,
+    /// Lần vẽ kéo dài vì sao (luồng chính chờ gì), nếu compositor kịp lấy mẫu.
+    #[serde(default)]
+    pub stall: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

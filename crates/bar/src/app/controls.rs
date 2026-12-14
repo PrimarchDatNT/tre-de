@@ -39,7 +39,6 @@ impl Bar {
                 // Một trang: số tab đang thấy trừ một (tab cuối / đầu cũ vẫn còn thấy làm mốc).
                 let page = self.tab_page.saturating_sub(1).max(1);
                 self.tab_scroll = if hit == Hit::TabsBack { self.tab_scroll.saturating_sub(page) } else { self.tab_scroll + page };
-                self.draw();
                 return;
             }
             Hit::Lock => ipc::Command::Lock,
@@ -112,17 +111,12 @@ impl Bar {
         let v = panel::slider_value(&region, x);
         match region.hit {
             PanelHit::Volume => {
-                let shown = bar_audio(self.system.audio);
                 if let Some(a) = self.system.audio.as_mut() {
                     a.volume = v;
                 }
                 // Mức đọc từ máy giữa lúc kéo là mức của lần đặt trước: đừng để nó kéo thanh lùi lại.
                 self.media_hold = Some(Instant::now() + MEDIA_HOLD);
                 self.backend.send(Action::SetVolume(v));
-                // Biểu tượng loa trên thanh bar đổi theo nấc mức: chỉ khi đó mới vẽ lại thanh bar.
-                if bar_audio(self.system.audio) != shown {
-                    self.draw();
-                }
             }
             PanelHit::Brightness => {
                 self.system.brightness = Some(v.max(0.02));
@@ -158,17 +152,9 @@ impl Bar {
     pub(super) fn bar_pointer(&mut self, kind: &PointerEventKind, x: f32, qh: &QueueHandle<Self>) {
         match *kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
-                let hover = bar_ui::hit_test(&self.regions, x);
-                if hover != self.hover {
-                    self.hover = hover;
-                    self.draw();
-                }
+                self.hover = bar_ui::hit_test(&self.regions, x);
             }
-            PointerEventKind::Leave { .. } => {
-                if self.hover.take().is_some() {
-                    self.draw();
-                }
-            }
+            PointerEventKind::Leave { .. } => self.hover = None,
             PointerEventKind::Press { button, .. } => self.bar_press(button, x, qh),
             // Lăn chuột trên dải tab đang phải cuộn: mỗi nấc một tab (bàn di chuột: cộng dồn).
             PointerEventKind::Axis { vertical, horizontal, .. }
@@ -182,7 +168,8 @@ impl Bar {
                 if steps != 0.0 {
                     self.tab_scroll_acc -= steps;
                     self.tab_scroll = (self.tab_scroll as i64 + steps as i64).max(0) as usize;
-                    self.draw();
+                    // Vẽ ngay để biết tab nào giờ nằm dưới con trỏ.
+                    self.render_bar();
                     self.hover = bar_ui::hit_test(&self.regions, x);
                 }
             }
@@ -554,16 +541,7 @@ impl Bar {
                 wipe_string(&mut self.password);
             }
         }
-        // Thanh bar không hiện mức âm lượng, độ sáng, chỉ biểu tượng loa theo nấc: đang kéo thanh
-        // trượt, backend báo về sau mỗi lần đặt mức thì không vẽ lại thanh bar. (Bảng tự vẽ lại phần đổi.)
-        let mut rest = system.clone();
-        rest.audio = self.system.audio;
-        rest.brightness = self.system.brightness;
-        let bar_changed = rest != self.system || bar_audio(system.audio) != bar_audio(self.system.audio);
         self.system = system;
-        if bar_changed {
-            self.draw();
-        }
     }
 
     pub(super) fn tray_changed(&mut self, update: TrayUpdate) {
@@ -584,7 +562,6 @@ impl Bar {
             // Vừa bấm biểu tượng của app: compositor đưa cửa sổ của nó ra trước (kể cả ở desktop khác).
             TrayUpdate::Activated { pid } => self.link.send(ipc::Command::FocusPid { pid }),
         }
-        self.draw();
     }
 
     /// Mở bảng điều khiển ở trang menu của app `key`.
@@ -615,9 +592,4 @@ impl Bar {
             _ => {}
         }
     }
-}
-
-/// Phần của âm lượng thanh bar hiện: biểu tượng loa (theo nấc mức) và có tắt tiếng không.
-fn bar_audio(audio: Option<crate::model::system::Audio>) -> Option<(&'static str, bool)> {
-    audio.map(|a| (crate::ui::glyphs::volume_icon(a.volume, a.muted), a.muted))
 }

@@ -97,6 +97,6 @@ impl Bar {
         self.link.send(ipc::Command::SetAccent {
             color: palette::hex(c),
         });
-        self.redraw_all();
+        self.draw_launcher();
     }
 }

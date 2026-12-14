@@ -122,29 +122,21 @@ impl Bar {
         self.tab_icon_finder = None;
     }
 
-    /// Compositor báo tỉ lệ lẻ mới cho thanh bar: vẽ lại mọi bề mặt (các bảng dùng chung tỉ lệ này).
+    /// Compositor báo tỉ lệ lẻ mới cho thanh bar. Bar, bảng, bảng mức tự vẽ lại cả theo tỉ lệ mới;
+    /// menu ứng dụng vẽ lại ở đây.
     pub(super) fn scale_changed(&mut self, _: &WpFractionalScaleV1, scale: f32) {
         if scale != self.scale {
             self.scale = scale;
-            self.redraw_all();
+            self.draw_launcher();
         }
     }
 
-    /// Vẽ lại mọi bề mặt đang mở (đổi tỉ lệ, đổi màu nhấn). Trung tâm điều khiển tự vẽ lại theo tỉ lệ,
-    /// màu nhấn sau loạt sự kiện này (`render_panel`).
-    pub(super) fn redraw_all(&mut self) {
-        self.draw();
-        self.draw_osd();
-        self.draw_launcher();
-    }
-
-    pub(super) fn draw(&mut self) {
+    /// Dựng lại thanh bar từ state hiện tại và chỉ vẽ lại phần đổi (như `render_panel`): gọi sau mỗi
+    /// loạt sự kiện, handler không cần báo gì.
+    pub(super) fn render_bar(&mut self) {
         if !self.configured || self.width == 0 {
             return;
         }
-        self.load_tab_icons();
-        // Nút clipboard tô nền khi trang Clipboard đang mở (`render_panel` vẽ lại bar khi đổi).
-        self.clip_button_open = self.panel.is_some() && self.ui.page == panel::Page::Clipboard;
         let now = self.started.elapsed();
         let startup = self.startup.visible(now).then(|| crate::model::startup::Startup::dots(now));
         let frame = Frame {
@@ -154,26 +146,46 @@ impl Bar {
             system: &self.system,
             panel_open: self.panel.is_some(),
             tray: &self.tray_items,
-            clipboard: self.clip.available().then_some(self.clip_button_open),
+            // Nút clipboard tô nền khi trang Clipboard đang mở.
+            clipboard: self.clip.available().then_some(self.panel.is_some() && self.ui.page == panel::Page::Clipboard),
             tab_scroll: self.tab_scroll,
             reveal_focused: self.reveal_focused,
             names: &self.app_names,
             tab_icons: &self.tab_icons,
             startup,
         };
-        let (canvas, regions, layout) = bar_ui::draw(&mut self.fonts, &frame, self.width, self.scale);
-        self.regions = regions;
+        let (drawn, damage, layout) = match self.drawn.take() {
+            Some(mut drawn) => {
+                let (damage, layout) = bar_ui::update(&mut self.fonts, &mut drawn, &frame, self.width, self.scale);
+                (drawn, damage, layout)
+            }
+            None => {
+                let (drawn, layout) = bar_ui::draw(&mut self.fonts, &frame, self.width, self.scale);
+                (drawn, Damage::Full, layout)
+            }
+        };
         // Nhớ chỗ đang cuộn của dải tab (đã giới hạn, đã đưa cửa sổ vừa chọn vào tầm nhìn).
         (self.tab_scroll, self.tab_page) = match layout {
             bar_ui::TabLayout::Scroll { first, count } => (first, count),
             _ => (0, 0),
         };
         self.reveal_focused = false;
-        let (w, h) = (canvas.width as i32, canvas.height as i32);
-        let Some(buffer) = wl::opaque_buffer(&mut self.pool, &canvas) else { return };
+        let drawn = &*self.drawn.insert(drawn);
+        if damage == Damage::None {
+            return;
+        }
+        self.regions = drawn.regions();
+        let (w, h) = (drawn.canvas.width as i32, drawn.canvas.height as i32);
+        let Some(buffer) = wl::opaque_buffer(&mut self.pool, &drawn.canvas) else {
+            // Phần vừa vẽ chưa tới được compositor: lần sau vẽ và gửi cả.
+            self.drawn = None;
+            return;
+        };
         let surface = self.layer.wl_surface();
-        wl::set_scale(surface, self.viewport.as_ref(), (self.width as i32, HEIGHT as i32), self.scale);
-        surface.damage_buffer(0, 0, w, h);
+        if damage == Damage::Full {
+            wl::set_scale(surface, self.viewport.as_ref(), (self.width as i32, HEIGHT as i32), self.scale);
+        }
+        damage_rects(surface, &damage, w, h);
         if buffer.attach_to(surface).is_ok() {
             self.layer.commit();
         }
@@ -217,7 +229,7 @@ impl Bar {
         if damage == Damage::None {
             return;
         }
-        panel::refresh_argb(&frame.canvas, &damage, scale, argb);
+        crate::ui::refresh_popup_argb(&frame.canvas, &damage, scale, panel::RADIUS, argb);
         view.regions = frame.regions();
         let surface = view.layer.wl_surface();
         if damage == Damage::Full {
@@ -233,20 +245,9 @@ impl Bar {
             view.frame = None;
             return;
         };
-        match &damage {
-            Damage::Rects(rects) => {
-                for r in rects {
-                    surface.damage_buffer(r.x, r.y, r.w as i32, r.h as i32);
-                }
-            }
-            _ => surface.damage_buffer(0, 0, w, h),
-        }
+        damage_rects(surface, &damage, w, h);
         if buffer.attach_to(surface).is_ok() {
             view.layer.commit();
-        }
-        // Vừa vào / ra trang Clipboard: nút clipboard trên bar đổi nền.
-        if (self.ui.page == panel::Page::Clipboard) != self.clip_button_open {
-            self.draw();
         }
     }
 
@@ -309,7 +310,6 @@ impl Bar {
             slider: None,
             frame: None,
         });
-        self.draw();
     }
 
     pub(super) fn close_panel(&mut self) {
@@ -323,7 +323,6 @@ impl Bar {
         }
         wipe_string(&mut self.password);
         self.ui = panel::Ui::default();
-        self.draw();
     }
 
     /// Danh sách app đọc xong ở luồng nền (lúc bar mở, lúc mở menu ứng dụng, lúc tìm lại biểu tượng
@@ -346,7 +345,6 @@ impl Bar {
         }
         self.draw_launcher();
         self.reset_tab_icons();
-        self.draw();
     }
 
     /// Tìm trước biểu tượng menu của mọi app ở luồng nền, theo thứ tự menu hiện lúc mở, và đọc luôn
@@ -501,7 +499,6 @@ impl Bar {
             Some(view) => {
                 view.shown = shown;
                 view.until = until;
-                self.draw_osd();
             }
             None => {
                 let qh = self.qh.clone();
@@ -517,7 +514,7 @@ impl Bar {
                 layer.set_size(osd::WIDTH as u32, osd::HEIGHT as u32);
                 layer.set_keyboard_interactivity(KeyboardInteractivity::None);
                 layer.commit();
-                self.osd = Some(OsdView { layer, viewport, configured: false, shown, until });
+                self.osd = Some(OsdView { layer, viewport, configured: false, shown, until, frame: None });
             }
         }
         if !self.osd_timer {
@@ -557,19 +554,35 @@ impl Bar {
         }
     }
 
-    pub(super) fn draw_osd(&mut self) {
+    /// Dựng lại bảng mức (nếu đang hiện) và chỉ vẽ lại phần đổi (như `render_panel`).
+    pub(super) fn render_osd(&mut self) {
         let scale = ui_kit::scale::buffer_scale(self.scale, self.viewport.is_some());
-        let Some(view) = self.osd.as_ref() else { return };
+        let Some(view) = self.osd.as_mut() else { return };
         if !view.configured {
             return;
         }
-        let canvas = osd::draw(&mut self.fonts, &view.shown, scale);
-        let argb = crate::ui::popup_argb(&canvas, scale, osd::RADIUS);
-        let (w, h) = (canvas.width as i32, canvas.height as i32);
-        let Some(buffer) = wl::argb_buffer(&mut self.pool, &argb, w, h) else { return };
+        let (frame, argb, damage) = match view.frame.take() {
+            Some((mut frame, argb)) => {
+                let damage = osd::update(&mut self.fonts, &mut frame, &view.shown, scale);
+                (frame, argb, damage)
+            }
+            None => (osd::draw(&mut self.fonts, &view.shown, scale), Vec::new(), Damage::Full),
+        };
+        let (frame, argb) = &mut *view.frame.insert((frame, argb));
+        if damage == Damage::None {
+            return;
+        }
+        crate::ui::refresh_popup_argb(&frame.canvas, &damage, scale, osd::RADIUS, argb);
+        let (w, h) = (frame.canvas.width as i32, frame.canvas.height as i32);
+        let Some(buffer) = wl::argb_buffer(&mut self.pool, argb, w, h) else {
+            view.frame = None;
+            return;
+        };
         let surface = view.layer.wl_surface();
-        wl::set_scale(surface, view.viewport.as_ref(), (osd::WIDTH as i32, osd::HEIGHT as i32), scale);
-        surface.damage_buffer(0, 0, w, h);
+        if damage == Damage::Full {
+            wl::set_scale(surface, view.viewport.as_ref(), (osd::WIDTH as i32, osd::HEIGHT as i32), scale);
+        }
+        damage_rects(surface, &damage, w, h);
         if buffer.attach_to(surface).is_ok() {
             view.layer.commit();
         }
@@ -670,5 +683,17 @@ impl Bar {
         if buffer.attach_to(surface).is_ok() {
             view.layer.commit();
         }
+    }
+}
+
+/// Báo compositor phần ảnh `w` × `h` vừa đổi.
+fn damage_rects(surface: &smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface, damage: &Damage, w: i32, h: i32) {
+    match damage {
+        Damage::Rects(rects) => {
+            for r in rects {
+                surface.damage_buffer(r.x, r.y, r.w as i32, r.h as i32);
+            }
+        }
+        _ => surface.damage_buffer(0, 0, w, h),
     }
 }

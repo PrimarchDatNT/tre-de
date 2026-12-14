@@ -3,8 +3,8 @@
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
-use textrender::Canvas;
-use ui_kit::Painter;
+use textrender::Rgb;
+use ui_kit::retained::{Damage, Node, NodePainter, Rect};
 use ui_kit::palette::{accent, FG, MUTED, RED, SURFACE, TRACK, YELLOW};
 
 use crate::ui::bar::Fonts;
@@ -91,25 +91,49 @@ pub fn next_brightness(cur: f32, max: u64, up: bool, fine: bool) -> f32 {
     new.clamp(0, max as i64) as f32 / max as f32
 }
 
-/// Vẽ bảng ở tỉ lệ `k` (ảnh chưa bo góc; xem `panel::to_argb_rounded_r`).
-pub fn draw(fonts: &mut Fonts, osd: &Osd, k: f32) -> Canvas {
-    let mut c = Canvas::new((WIDTH * k).round() as u32, (HEIGHT * k).round() as u32, SURFACE);
-    let mut p = Painter::new(&mut c, k);
-    let r = &mut fonts.regular;
-    let cy = HEIGHT / 2.0;
+/// Một phần của bảng mức (như `panel::Part`): mang mọi thứ hàm vẽ của nó đọc, vẽ trong vùng của nó.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    /// Biểu tượng bên trái, giữa (30, giữa bảng).
+    Icon { icon: &'static str, size: f32, color: Rgb },
+    /// Thanh mức 0…1 (quá 1 thì đầy).
+    Level(f32),
+    /// Phần trăm bên phải thanh mức.
+    Percent { text: String, color: Rgb },
+    /// Một dòng chữ bắt đầu sau biểu tượng, giữa `cy` (dài thì cắt bớt).
+    Line { text: String, size: f32, color: Rgb, cy: f32 },
+}
+
+/// Bảng mức đã vẽ: ảnh (chưa bo góc; xem [`crate::ui::popup_argb`]) và các phần trên nó.
+pub type Drawn = ui_kit::retained::Frame<Part, ()>;
+
+/// Thanh mức từ `LEVEL_X0` tới `LEVEL_X1`; chữ từ `TEXT_X`, cắt bớt ở `TEXT_END`.
+const LEVEL_X0: f32 = 54.0;
+const LEVEL_X1: f32 = WIDTH - 64.0;
+const TEXT_X: f32 = 54.0;
+const TEXT_END: f32 = WIDTH - 20.0;
+const CY: f32 = HEIGHT / 2.0;
+
+fn put(c: &mut Vec<Node<Part>>, rect: Rect, part: Part) {
+    c.push(Node { rect, props: part });
+}
+
+/// Dựng bảng `osd` thành danh sách phần (chưa vẽ gì).
+pub fn compose(osd: &Osd) -> Vec<Node<Part>> {
+    let mut c = Vec::new();
+    let icon_rect = Rect::new(4.0, 0.0, TEXT_X - 6.0, HEIGHT);
+    let text_rect = Rect::new(TEXT_X, 0.0, WIDTH - TEXT_X, HEIGHT);
     if let Osd::Media { icon, title, subtitle } = osd {
-        p.centered(r, icon, 18.0, 30.0, cy, FG);
-        let max = WIDTH - 54.0 - 20.0;
-        let lines = [(title.as_str(), 14.0, FG), (subtitle.as_str(), 12.0, MUTED)];
+        put(&mut c, icon_rect, Part::Icon { icon, size: 18.0, color: FG });
+        let lines = [(title, 14.0, FG), (subtitle, 12.0, MUTED)];
         let lines: Vec<_> = lines.into_iter().filter(|(t, ..)| !t.is_empty()).collect();
-        let centers: &[f32] = if lines.len() == 2 { &[cy - 8.5, cy + 9.5] } else { &[cy] };
-        for ((text, size, color), y) in lines.into_iter().zip(centers) {
-            let text = p.fit_trimmed(r, text, size, max);
-            p.text_mid(r, &text, size, 54.0, *y, color);
+        let centers: &[f32] = if lines.len() == 2 { &[CY - 8.5, CY + 9.5] } else { &[CY] };
+        for ((text, size, color), cy) in lines.into_iter().zip(centers) {
+            put(&mut c, text_rect, Part::Line { text: text.clone(), size, color, cy: *cy });
         }
         return c;
     }
-    let (icon, level, muted, text): (&str, Option<f32>, bool, Option<String>) = match osd {
+    let (icon, level, muted, text): (&'static str, Option<f32>, bool, Option<String>) = match osd {
         // Tắt tiếng: chỉ chữ, không có thanh mức (như KDE).
         Osd::Volume { level, muted: true } => (volume_icon(*level, true), None, true, Some("Muted".into())),
         Osd::Volume { level, muted: false } => (volume_icon(*level, false), Some(*level), false, None),
@@ -117,19 +141,12 @@ pub fn draw(fonts: &mut Fonts, osd: &Osd, k: f32) -> Canvas {
         Osd::Mic { muted: true } => (I_MIC_OFF, None, true, Some("Microphone muted".into())),
         Osd::Mic { muted: false } => (I_MIC, None, false, Some("Microphone on".into())),
         Osd::Unavailable { icon, text } => (icon, None, true, Some((*text).into())),
-        Osd::Media { .. } => unreachable!("vẽ ở trên"),
+        Osd::Media { .. } => unreachable!("dựng ở trên"),
     };
-    p.centered(r, icon, 20.0, 30.0, cy, if muted { MUTED } else { FG });
+    put(&mut c, icon_rect, Part::Icon { icon, size: 20.0, color: if muted { MUTED } else { FG } });
     match (level, text) {
         (Some(level), _) => {
-            let (x0, x1) = (54.0, WIDTH - 64.0);
-            p.round_rect(x0, cy - 3.0, x1 - x0, 6.0, 3.0, TRACK);
-            let v = level.clamp(0.0, 1.0);
-            if v > 0.0 {
-                let w = ((x1 - x0) * v).max(6.0);
-                p.round_rect(x0, cy - 3.0, w, 6.0, 3.0, accent());
-            }
-            let pct = format!("{}%", (level * 100.0).round() as i32);
+            put(&mut c, Rect::new(LEVEL_X0, CY - 3.0, LEVEL_X1 - LEVEL_X0, 6.0), Part::Level(level.clamp(0.0, 1.0)));
             // Quá 100% (khuếch đại): chữ cam, quá 125% chữ đỏ (như KDE).
             let color = if level > 1.25 + 1e-3 {
                 RED
@@ -138,14 +155,46 @@ pub fn draw(fonts: &mut Fonts, osd: &Osd, k: f32) -> Canvas {
             } else {
                 FG
             };
-            p.right(r, &pct, 14.0, WIDTH - 20.0, cy, color);
+            let text = format!("{}%", (level * 100.0).round() as i32);
+            put(&mut c, Rect::new(LEVEL_X1 + 2.0, 0.0, WIDTH - LEVEL_X1 - 2.0, HEIGHT), Part::Percent { text, color });
         }
-        (None, Some(text)) => {
-            p.text_mid(r, &text, 14.0, 54.0, cy, FG);
-        }
+        (None, Some(text)) => put(&mut c, text_rect, Part::Line { text, size: 14.0, color: FG, cy: CY }),
         (None, None) => {}
     }
     c
+}
+
+fn size(k: f32) -> (u32, u32) {
+    ((WIDTH * k).round() as u32, (HEIGHT * k).round() as u32)
+}
+
+/// Vẽ cả bảng ở tỉ lệ `k`.
+pub fn draw(fonts: &mut Fonts, osd: &Osd, k: f32) -> Drawn {
+    Drawn::new(compose(osd), size(k), k, SURFACE, None, |p, part| draw_part(fonts, p, part))
+}
+
+/// Đưa bảng đang hiện `drawn` về `osd`: chỉ vẽ lại phần đổi.
+pub fn update(fonts: &mut Fonts, drawn: &mut Drawn, osd: &Osd, k: f32) -> Damage {
+    drawn.update(compose(osd), size(k), k, None, |p, part| draw_part(fonts, p, part))
+}
+
+fn draw_part(fonts: &mut Fonts, p: &mut NodePainter<()>, part: &Part) {
+    let r = &mut fonts.regular;
+    match part {
+        Part::Icon { icon, size, color } => p.centered(r, icon, *size, 30.0, CY, *color),
+        Part::Level(v) => {
+            p.round_rect(LEVEL_X0, CY - 3.0, LEVEL_X1 - LEVEL_X0, 6.0, 3.0, TRACK);
+            if *v > 0.0 {
+                let w = ((LEVEL_X1 - LEVEL_X0) * v).max(6.0);
+                p.round_rect(LEVEL_X0, CY - 3.0, w, 6.0, 3.0, accent());
+            }
+        }
+        Part::Percent { text, color } => p.right(r, text, 14.0, TEXT_END, CY, *color),
+        Part::Line { text, size, color, cy } => {
+            let text = p.fit_trimmed(r, text, *size, TEXT_END - TEXT_X);
+            p.text_mid(r, &text, *size, TEXT_X, *cy, *color);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -196,5 +245,33 @@ mod tests {
         assert!(close(next_brightness(3.0 / 7.0, 7, true, true), 4.0 / 7.0));
         // Không biết mức lớn nhất (chế độ thử): coi như 100.
         assert!(close(next_brightness(0.45, 0, true, false), 0.50));
+    }
+
+    /// Bấm phím liên tiếp: vẽ lại phần đổi ra đúng như vẽ cả, ở mọi tỉ lệ.
+    #[test]
+    fn update_matches_full_draw() {
+        let Some(mut fonts) = Fonts::load() else { return };
+        let media = |title: &str, subtitle: &str| Osd::Media { icon: crate::ui::glyphs::I_PLAY, title: title.into(), subtitle: subtitle.into() };
+        let steps = [
+            Osd::Volume { level: 0.45, muted: false },
+            Osd::Volume { level: 0.5, muted: false },
+            Osd::Volume { level: 0.0, muted: false },
+            Osd::Volume { level: 1.3, muted: false },
+            Osd::Volume { level: 1.3, muted: true },
+            Osd::Brightness { level: 0.8 },
+            Osd::Mic { muted: true },
+            Osd::Mic { muted: false },
+            media("A very long song title to test truncation (extended mix)", "Some Artist · Spotify"),
+            media("mpv", ""),
+            Osd::no_backlight(),
+            Osd::Volume { level: 0.05, muted: false },
+        ];
+        for k in [1.0, 1.25, 1.5, 2.0] {
+            let mut drawn = draw(&mut fonts, &steps[0], k);
+            for osd in &steps[1..] {
+                update(&mut fonts, &mut drawn, osd, k);
+                assert!(drawn.canvas.pixels == draw(&mut fonts, osd, k).canvas.pixels, "{osd:?} ở tỉ lệ {k}");
+            }
+        }
     }
 }

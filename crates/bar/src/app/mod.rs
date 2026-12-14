@@ -123,6 +123,8 @@ struct OsdView {
     shown: Osd,
     /// Ẩn lúc này.
     until: Instant,
+    /// Lần vẽ gần nhất và ảnh BGRA đã bo góc gửi compositor.
+    frame: Option<(crate::ui::osd::Drawn, Vec<u8>)>,
 }
 
 /// Cửa sổ chọn chế độ hiển thị (Super+P) đang mở.
@@ -184,6 +186,8 @@ struct Bar {
     clock: String,
     hover: Option<Hit>,
     regions: Vec<Region>,
+    /// Lần vẽ gần nhất của thanh bar: lần sau chỉ vẽ lại phần đổi lên đó.
+    drawn: Option<crate::ui::bar::Drawn>,
     /// Đầu ghi của socket IPC, để gửi lệnh cho compositor.
     link: Box<dyn CompositorLink>,
 
@@ -263,8 +267,6 @@ struct Bar {
     outputs: Vec<ipc::OutputInfo>,
     display_deadline: Option<Instant>,
     display_ticking: bool,
-    /// Nút clipboard trên bar đang vẽ ở trạng thái "đang mở".
-    clip_button_open: bool,
     /// Phím bổ trợ đang giữ (Shift+Enter, Ctrl+C trên trang Clipboard).
     mods: smithay_client_toolkit::seat::keyboard::Modifiers,
     /// Dải tab khi phải cuộn: tab đầu đang hiện, số tab thấy (0: không cuộn), phần lẻ của lần lăn
@@ -350,6 +352,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         clock: platform::time::clock(),
         hover: None,
         regions: Vec::new(),
+        drawn: None,
         link: Box::new(link),
         system: System::default(),
         backend,
@@ -396,7 +399,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         outputs: Vec::new(),
         display_deadline: None,
         display_ticking: false,
-        clip_button_open: false,
         mods: Default::default(),
         tab_scroll: 0,
         tab_page: 0,
@@ -416,16 +418,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if bar.night_hold.is_some_and(|t| Instant::now() < t) {
                         state.night_light.temperature = bar.state.night_light.temperature;
                     }
-                    // Chỉ Night Light đổi (kéo thanh nhiệt độ): thanh bar không hiện nó, khỏi vẽ lại.
-                    let only_night = {
-                        let mut s = state.clone();
-                        s.night_light = bar.state.night_light.clone();
-                        s == bar.state
-                    };
                     if state.focused != bar.state.focused || state.desk != bar.state.desk {
                         bar.reveal_focused = true;
                     }
-                    // Màu nhấn vừa đổi (ở trang Accent color của bar này hay bar khác): vẽ lại cả.
+                    // Màu nhấn vừa đổi (ở trang Accent color của bar này hay bar khác): bar, bảng, bảng
+                    // mức tự vẽ lại cả theo màu mới; menu ứng dụng vẽ lại ở đây.
                     let accent = ui_kit::palette::parse_hex(&state.accent);
                     let accent_changed = accent.is_some_and(|c| c != ui_kit::palette::accent());
                     if let Some(c) = accent {
@@ -433,9 +430,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     bar.state = state;
                     if accent_changed {
-                        bar.redraw_all();
-                    } else if !only_night {
-                        bar.draw();
+                        bar.draw_launcher();
                     }
                 }
                 channel::Event::Msg(FromCompositor::Key(press)) => bar.media_key(press),
@@ -508,20 +503,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     event_loop
         .handle()
         .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, bar| {
-            let now = platform::time::clock();
-            if now != bar.clock {
-                bar.clock = now;
-                bar.draw();
-            }
+            bar.clock = platform::time::clock();
             TimeoutAction::ToDuration(Duration::from_secs(5))
         })
         .map_err(|e| e.error)?;
-    // Spinner chờ các phần của bar đọc xong: vẽ lại bar mỗi bước của nó (12,5 lần một giây) tới khi
-    // xong hết; lần vẽ cuối xoá spinner.
+    // Spinner chờ các phần của bar đọc xong: đánh thức vòng sự kiện mỗi bước của nó (12,5 lần một
+    // giây) để bar vẽ bước mới, tới khi xong hết; lần vẽ cuối xoá spinner.
     event_loop
         .handle()
         .insert_source(Timer::immediate(), |_, _, bar| {
-            bar.draw();
             if bar.startup.pending(bar.started.elapsed()) {
                 TimeoutAction::ToDuration(crate::model::startup::STEP)
             } else {
@@ -530,11 +520,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .map_err(|e| e.error)?;
 
-    // Trung tâm điều khiển dựng lại sau mỗi loạt sự kiện (một lần cho cả loạt: kéo thanh trượt sinh ra
-    // nhiều sự kiện rê chuột mỗi khung) và chỉ vẽ lại phần đổi; các handler chỉ đổi state.
+    // Thanh bar, trung tâm điều khiển và bảng mức dựng lại sau mỗi loạt sự kiện (một lần cho cả loạt:
+    // kéo thanh trượt sinh ra nhiều sự kiện rê chuột mỗi khung) và chỉ vẽ lại phần đổi; các handler
+    // chỉ đổi state.
     while !bar.exit {
         event_loop.dispatch(None, &mut bar)?;
+        // Biểu tượng tab: thanh bar và trang Windows của bảng cùng đọc, nạp trước khi dựng cả hai.
+        bar.load_tab_icons();
         bar.render_panel();
+        bar.render_bar();
+        bar.render_osd();
     }
     Ok(())
 }

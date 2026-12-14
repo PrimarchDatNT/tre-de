@@ -31,7 +31,7 @@ mod tab_menu;
 mod windows;
 
 use chrono::NaiveDate;
-use textrender::{Canvas, Renderer, Rgb};
+use textrender::{Renderer, Rgb};
 use ui_kit::palette::{accent, LINE, MUTED, RED, SURFACE};
 use ui_kit::retained::{Damage, Node, NodePainter, Rect};
 use ui_kit::{Icon, Region};
@@ -549,22 +549,9 @@ pub fn update_frame(fonts: &mut Fonts, frame: &mut Frame, composed: Composed, sc
     frame.update(composed.nodes, size, scale, hover, |p, part| draw_part(fonts, p, part))
 }
 
-/// Tính lại ảnh BGRA bo góc gửi compositor (`argb`) theo phần vừa vẽ lại của `canvas`.
-pub fn refresh_argb(canvas: &Canvas, damage: &Damage, scale: f32, argb: &mut Vec<u8>) {
-    match damage {
-        Damage::None => {}
-        Damage::Full => *argb = crate::ui::popup_argb(canvas, scale, RADIUS),
-        Damage::Rects(rects) => {
-            for r in rects {
-                crate::ui::popup_argb_rows(canvas, scale, RADIUS, r.y as u32..r.y as u32 + r.h, argb);
-            }
-        }
-    }
-}
-
 /// Vẽ một phần. Chỉ đọc props của nó (và màu nhấn).
 fn draw_part(fonts: &mut Fonts, p: &mut PanelPainter, part: &Part) {
-    let Fonts { regular: r, bold: b } = fonts;
+    let Fonts { regular: r, bold: b, .. } = fonts;
     match part {
         Part::Text(t) => draw_text(p, r, b, t),
         Part::Line { x, y, w } => {
@@ -667,7 +654,7 @@ mod tests {
                     let mut hovers = vec![None];
                     let mut i = 0;
                     while i < hovers.len() {
-                        let mut canvas = Canvas::new(w, h, SURFACE);
+                        let mut canvas = textrender::Canvas::new(w, h, SURFACE);
                         let mut p = PanelPainter::new(&mut canvas, scale, hovers[i]);
                         draw_part(&mut fonts, &mut p, &node.props);
                         if i == 0 {
@@ -698,7 +685,7 @@ mod tests {
         let mut argb = crate::ui::popup_argb(&frame.canvas, scale, RADIUS);
         let composed = after.compose(fonts, today(), scale);
         let damage = update_frame(fonts, &mut frame, composed, scale, after.ui.hover);
-        refresh_argb(&frame.canvas, &damage, scale, &mut argb);
+        crate::ui::refresh_popup_argb(&frame.canvas, &damage, scale, RADIUS, &mut argb);
         let composed = after.compose(fonts, today(), scale);
         let full = draw_frame(fonts, composed, scale, after.ui.hover);
         assert!(frame.canvas.pixels == full.canvas.pixels, "{what} ở tỉ lệ {scale}: ảnh khác vẽ cả bảng");

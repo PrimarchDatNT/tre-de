@@ -95,6 +95,11 @@ impl<'a, H: Copy + PartialEq> NodePainter<'a, H> {
         self.regions.push(Region::rect(x, y, w, h, hit));
     }
 
+    /// Vùng bấm theo chiều ngang, cao suốt ([`Region::span`]).
+    pub fn span(&mut self, x0: f32, x1: f32, hit: H) {
+        self.regions.push(Region::span(x0, x1, hit));
+    }
+
     /// Chuột có đang ở `hit` không. Node chỉ được biết chỗ rê chuột qua đây.
     pub fn hovered(&mut self, hit: H) -> bool {
         if !self.asked.contains(&hit) {

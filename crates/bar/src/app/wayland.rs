@@ -81,8 +81,6 @@ impl CompositorHandler for Bar {
         let factor = factor.max(1) as f32;
         if self.fractional.is_none() && factor != self.scale {
             self.scale = factor;
-            self.draw();
-            self.draw_osd();
             self.draw_launcher();
         }
     }
@@ -131,12 +129,10 @@ impl LayerShellHandler for Bar {
         if layer == &self.layer {
             self.width = if configure.new_size.0 > 0 { configure.new_size.0 } else { 1280 };
             self.configured = true;
-            self.draw();
             return;
         }
         if let Some(view) = self.osd.as_mut().filter(|v| &v.layer == layer) {
             view.configured = true;
-            self.draw_osd();
             return;
         }
         if let Some(view) = self.picker.as_mut().filter(|v| &v.layer == layer) {

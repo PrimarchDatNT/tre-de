@@ -64,8 +64,8 @@ fn preview(path: &str, width: u32, scale: f32, desk: u8, extra_windows: usize, l
         names: &model::apps::name_map(&model::apps::sample_apps()),
         tab_icons: &tab_icons,
     };
-    let (canvas, _, _) = ui::bar::draw(&mut fonts, &frame, width, scale);
-    ui_kit::png::save(path, &canvas);
+    let (drawn, _) = ui::bar::draw(&mut fonts, &frame, width, scale);
+    ui_kit::png::save(path, &drawn.canvas);
     println!("{path}");
 }
 
@@ -112,7 +112,7 @@ fn preview_osd(path: &str, scale: f32) {
     let (w, h) = ((ui::osd::WIDTH * scale).round() as u32, (ui::osd::HEIGHT * scale).round() as u32);
     let mut out = textrender::Canvas::new(w + 2 * m, (h + m) * kinds.len() as u32 + m, ui_kit::palette::WALLPAPER);
     for (i, kind) in kinds.iter().enumerate() {
-        let canvas = ui::osd::draw(&mut fonts, kind, scale);
+        let canvas = ui::osd::draw(&mut fonts, kind, scale).canvas;
         let argb = ui::popup_argb(&canvas, scale, ui::osd::RADIUS);
         ui_kit::shape::blend_premultiplied(&mut out, &argb, canvas.width, m, m + i as u32 * (h + m));
     }

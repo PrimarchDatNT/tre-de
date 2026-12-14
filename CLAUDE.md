@@ -6,20 +6,27 @@ Bar, trung tâm điều khiển, menu, bảng mức vẽ bằng CPU (textrender)
 tốn ~16 ms trên desktop nhưng ~35–51 ms trên máy yếu (HP i5-2450M), dài hơn khoảng cách giữa hai sự
 kiện rê chuột. Vụ thanh âm lượng lag trên HP (0.44.1) cho thấy:
 
-- **Dựng lại từ state, chỉ vẽ phần đổi, như Compose** (trung tâm điều khiển, từ 0.51.0).
-  `panel::compose` dựng cả bảng từ state thành danh sách `Part` (props + vùng vẽ của từng phần, chưa vẽ
-  gì, ~0,02 ms); `ui_kit::retained::Frame::update` so với lần trước theo vị trí và chỉ vẽ lại phần có
-  props đổi, rồi app chỉ báo compositor đổi các vùng đó (`damage_buffer`). Handler chỉ đổi state, không
-  gọi vẽ, không khai báo phần nào cần vẽ: state đọc ở hai chỗ (nhiệt độ Night Light ở thanh trượt lẫn
-  dòng "On · 4500K") nằm trong props của cả hai phần nên tự vẽ lại cả hai.
+- **Dựng lại từ state, chỉ vẽ phần đổi, như Compose** (trung tâm điều khiển từ 0.51.0; thanh bar,
+  bảng mức từ 0.52.0). `panel::compose`, `bar::compose`, `osd::compose` dựng từ state thành danh sách
+  `Part` (props + vùng vẽ của từng phần, chưa vẽ gì, ~0,02 ms); `ui_kit::retained::Frame::update` so
+  với lần trước theo vị trí và chỉ vẽ lại phần có props đổi, rồi app chỉ báo compositor đổi các vùng đó
+  (`damage_buffer`). Sau mỗi `dispatch` app gọi `render_panel`, `render_bar`, `render_osd`; handler chỉ
+  đổi state, không gọi vẽ, không khai báo phần nào cần vẽ: state đọc ở hai chỗ (nhiệt độ Night Light ở
+  thanh trượt lẫn dòng "On · 4500K") nằm trong props của cả hai phần nên tự vẽ lại cả hai. Menu ứng
+  dụng (launcher) và cửa sổ Super+P vẫn vẽ cả, gọi tay.
+- **Dựng chạy sau mỗi loạt sự kiện nên phải rẻ:** thứ tính đắt từ state thì nhớ lại (`remember` của
+  Compose), đừng tính lại mỗi lần dựng. Đã làm: chữ bỏ dấu và mã QR của mục clipboard
+  (`model::clipboard::Memo`; lọc 20 mục 512 KB 50 ms → 0,2 ms), bề rộng chữ thanh bar đo
+  (`bar::Fonts::width`, `fit`; 30 tab 0,36 ms → 0,02 ms).
 - **Rê chuột cũng là state.** Phần hỏi `p.hovered(hit)` lúc vẽ được ghi lại; chuột đổi chỗ thì chỉ phần
   có câu trả lời đổi được vẽ lại (bảng chính ở tỉ lệ 2: ~3 ms thay vì ~45 ms vẽ cả).
 - **Vẽ một lần sau loạt sự kiện đang chờ** (`render_panel` sau `dispatch`), không vẽ trong từng handler.
 - **Giá trị người dùng đang kéo là nguồn đúng.** Mức đọc lại từ máy (`wpctl`) hay compositor báo lại giữa
   lúc kéo là mức của lần đặt trước: giữ mức đang kéo thêm 1 giây (`media_hold`, `night_hold`), không để
   nó kéo thanh lùi. Backend báo về không có gì mới thì không vẽ gì.
-- **Chỉ vẽ phần thật sự đổi ở mọi nơi:** thanh bar chỉ vẽ lại khi biểu tượng loa đổi nấc; compositor
-  chỉ đổi Night Light (thanh bar không hiện nó) thì không vẽ lại thanh bar.
+- **Chỉ vẽ phần thật sự đổi ở mọi nơi** (nay tự có, không còn điều kiện viết tay): kéo âm lượng thì thanh
+  bar chỉ vẽ lại biểu tượng loa khi nó đổi nấc; compositor chỉ đổi Night Light (thanh bar không hiện nó)
+  thì thanh bar không có gì để vẽ.
 
 Thêm một phần mới vào bảng:
 - thêm biến thể vào `Part` mang **mọi thứ hàm vẽ đọc** (trừ tỉ lệ, màu nhấn, chỗ rê chuột);
@@ -29,14 +36,17 @@ Thêm một phần mới vào bảng:
 
 Test `parts_draw_inside_their_rect` bắt phần vẽ tràn vùng; `hover_redraw_matches_full_draw` và
 `state_redraw_matches_full_draw` bắt phần đọc thứ không có trong props (thêm ca cho state mới vào test
-sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `--preview-panel` và test).
+sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `--preview-panel` và test). Thanh bar
+(`ui::bar`, mẫu `tests::Sample`) có ba test cùng tên; bảng mức có `update_matches_full_draw`.
 
 ## Kiểm và đo
 
 - **Test đối chiếu từng điểm ảnh:** vẽ lại phần đổi lên ảnh cũ phải ra đúng như vẽ lại cả bảng (cả ảnh
   BGRA đã bo góc và vùng bấm), ở tỉ lệ 1; 1,25; 1,5; 2, với mọi chỗ rê chuột của mọi trang.
-- **Refactor phần vẽ:** so từng byte ảnh `--preview-panel` của mọi trang (`panel::sample::PAGES`) ở vài
-  tỉ lệ giữa bản cũ và bản mới; phải ra 0 ảnh khác.
+- **Refactor phần vẽ:** so từng byte ảnh `--preview-panel` của mọi trang (`panel::sample::PAGES`),
+  `--preview` (vài `--desk`, `--windows`, `--focus`, `--loading`, `--width`) và `--preview-osd` ở vài tỉ
+  lệ giữa bản cũ và bản mới; phải ra 0 ảnh khác. Ảnh `--preview` có đồng hồ giờ thật: chạy bản cũ và
+  bản mới liền nhau từng ca, lệch thì xem có phải phút vừa đổi không.
 - **Đo trên máy yếu, không chỉ desktop.** Desktop nhanh gấp ~3 lần HP nên lag không lộ ra ở đây. Cách đo
   đã dùng: thêm tạm vòng lặp có `TRE_BENCH` vào `preview_panel` (`crates/bar/src/main.rs`), dựng
   `cargo build --release -p bar`, chép `target/release/bar` sang HP, chạy
@@ -46,6 +56,9 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
 - Số đo ở 0.51.0 trên desktop (p50, tỉ lệ 1 / 2): bảng chính vẽ cả 10,9 / 42,7 ms; rê chuột qua mọi nút
   0,9 / 3,2 ms (trước là vẽ cả); kéo âm lượng 0,23 / 0,85 ms như cũ; state không đổi 0,00 ms (không gửi
   gì). Hàng Wi-Fi đang mở ô mật khẩu tự nó tốn ~12 ms ở tỉ lệ 2.
+- Số đo ở 0.52.0 trên desktop (p50, tỉ lệ 1 / 2): thanh bar vẽ cả 0,7 / 2,2 ms; rê chuột 0,22 / 0,79 ms;
+  đồng hồ đổi phút 0,06 / 0,18 ms; state không đổi 0,01 ms. Bảng mức khi bấm phím âm lượng 0,19 /
+  0,74 ms (vẽ cả 0,22 / 0,84 ms).
 
 ## Nhiều màn hình (0.49.1, 0.50.0)
 

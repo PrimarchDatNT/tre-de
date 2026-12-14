@@ -159,6 +159,5 @@ impl Bar {
         };
         self.media_hold = Some(Instant::now() + MEDIA_HOLD);
         self.show_osd(shown);
-        self.draw();
     }
 }

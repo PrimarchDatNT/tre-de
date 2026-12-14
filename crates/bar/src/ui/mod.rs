@@ -18,3 +18,17 @@ pub fn popup_argb(canvas: &textrender::Canvas, scale: f32, radius: f32) -> Vec<u
 pub fn popup_argb_rows(canvas: &textrender::Canvas, scale: f32, radius: f32, rows: std::ops::Range<u32>, out: &mut [u8]) {
     ui_kit::shape::rounded_argb_rows(canvas, scale, radius, ui_kit::palette::LINE, rows, out);
 }
+
+/// Tính lại ảnh BGRA bo góc `argb` của một bảng nổi theo phần `canvas` vừa vẽ lại (`damage`).
+pub fn refresh_popup_argb(canvas: &textrender::Canvas, damage: &ui_kit::retained::Damage, scale: f32, radius: f32, argb: &mut Vec<u8>) {
+    use ui_kit::retained::Damage;
+    match damage {
+        Damage::None => {}
+        Damage::Full => *argb = popup_argb(canvas, scale, radius),
+        Damage::Rects(rects) => {
+            for r in rects {
+                popup_argb_rows(canvas, scale, radius, r.y as u32..r.y as u32 + r.h, argb);
+            }
+        }
+    }
+}

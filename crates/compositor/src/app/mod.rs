@@ -286,7 +286,8 @@ fn update_activation_environment(state: &mut Comp) {
     session::spawn(&mut *state.launcher, &bin, &args);
 }
 
-/// Mỗi giây: xem thanh bar (sập thì mở lại), Xwayland, dọn chương trình con đã thoát.
+/// Mỗi giây: xem thanh bar (sập thì mở lại), Xwayland, dọn chương trình con đã thoát, báo vẽ cho cửa
+/// sổ không hiện ở đâu (`Comp::send_idle_frames`).
 #[cfg(target_os = "linux")]
 fn every_second(handle: &LoopHandle<'static, LoopData>, mut bar: Option<crate::services::process::Bar>) {
     let every = std::time::Duration::from_secs(1);
@@ -296,6 +297,7 @@ fn every_second(handle: &LoopHandle<'static, LoopData>, mut bar: Option<crate::s
         }
         data.state.xwayland_check();
         data.state.launcher.reap();
+        data.state.send_idle_frames();
         TimeoutAction::ToDuration(every)
     });
     if timer.is_err() {

@@ -39,7 +39,8 @@ vào `Slot::rect` (không chạm hàng trên dưới), thêm vào `redraw_compon
 - **Báo vẽ (frame callback) chỉ từ màn hình chính của bề mặt.** `Comp::send_frames(output)` chạy sau
   mỗi lần vẽ của *từng* màn hình. Cửa sổ chỉ nhận báo vẽ từ màn hình chính của nó
   (`surface_primary_scanout_output`, Smithay ghi lại sau mỗi lần vẽ ở `presentation_feedback`), cửa sổ
-  không hiện ở đâu thì mỗi giây một lần. Trước 0.49.1 mọi cửa sổ được báo sau lần vẽ của mọi màn hình:
+  không hiện ở đâu thì mỗi giây một lần (`send_idle_frames` trong `every_second`: màn hình đứng yên thì
+  không có lần vẽ nào để báo theo, app bị che kín chờ báo vẽ mãi). Trước 0.49.1 mọi cửa sổ được báo sau lần vẽ của mọi màn hình:
   laptop 60 Hz + màn ngoài 75 Hz thì video trên màn ngoài nhận ~135 lần báo/giây lệch nhịp, Brave vẽ theo
   nhịp đó và video giật (trace 13-12: commit của Brave cách nhau 0–10 ms khi cả hai màn bật, đều 13,4 ms
   khi tắt màn laptop). Tắt một màn hình thì phải `forget_primary_output`, không thì cửa sổ đang "thuộc"
@@ -56,7 +57,9 @@ vào `Slot::rect` (không chạm hàng trên dưới), thêm vào `redraw_compon
   `screen: Some(tên cổng)`; bar vẽ thành nhóm riêng sau tab của desktop (`bar::ui::bar::strip`).
 - **Màn hình chính được nhớ.** `Comp::refresh_primary` (mỗi `outputs_changed`): màn hình chọn trong phiên
   (`primary_choice`), không thì màn hình có `"primary": true` trong `~/.config/tre/outputs.json` (theo
-  EDID, `domain::displays::pick_primary`), không thì màn hình laptop (eDP/LVDS/DSI). Bấm ngôi sao ở trang
+  EDID, `domain::displays::pick_primary`), không thì màn hình laptop (eDP/LVDS/DSI), không thì giữ màn
+  hình chính hiện tại hay màn hình cắm trước nhất (luôn có màn hình chính, không đổi theo màn hình đang
+  bật: vòng Super+P và soi gương cần một màn hình chính cố định). Bấm ngôi sao ở trang
   Display ghi vào file đó; chọn laptop thì xoá cờ. Gập nắp khi cắm màn hình ngoài: tắt màn hình laptop
   (`apply_lid`, `lid_off`), màn hình ngoài tạm làm chính; mở nắp hay rút màn hình ngoài thì bật lại.
 - **Desktop 1, 2 nằm trên màn hình chính, không trải qua nhiều màn hình.** `usable_rect` là màn hình
@@ -66,9 +69,13 @@ vào `Slot::rect` (không chạm hàng trên dưới), thêm vào `redraw_compon
   `Floating::visible_in`, `layout::area_for`; kéo dùng `float_drag_area` (bao mọi màn hình), chạm mép /
   phóng to theo màn hình dưới con trỏ (`float_area_at`) hay của cửa sổ (`float_area_of`). Toàn màn hình
   phủ màn hình của cửa sổ (`Desks::fullscreen_screen`), thanh bar chỉ ẩn khi nó phủ màn hình chính.
-- **Thanh bar đi theo màn hình chính.** Bề mặt layer-shell không xin màn hình (`follow_main`: bar, bảng,
-  menu, cửa sổ chọn Super+P) được chuyển sang màn hình chính mỗi lần `outputs_changed`. Chuột chỉ dò
-  layer-shell của màn hình chính (`surface_under`), nên bar nằm lại màn hình cũ là không bấm được.
+- **Thanh bar đi theo màn hình chính.** Bề mặt layer-shell không xin màn hình (bar, bảng, menu, cửa sổ
+  chọn Super+P) được chuyển sang màn hình chính mỗi lần `outputs_changed` (`rehome_layers`,
+  `layer_target`), *sau* `refresh_primary` và `apply_lid` (làm trước thì bar ở lại màn hình chính cũ,
+  gập nắp làm mất bar). Bề mặt xin riêng một màn hình (`layer_homes`: hình nền, dock) tạm nằm ở màn
+  hình chính khi màn hình đó tắt, bật lại thì về.
+  Chuột chỉ dò layer-shell của màn hình chính (`surface_under`), nên bar nằm lại màn hình cũ là không
+  bấm được.
 - **Soi gương:** màn hình phụ đổi tỉ lệ cho cỡ logic vừa chứa màn hình chính
   (`domain::display_modes::mirror_scale`, tỉ lệ cũ nhớ ở `mirror_scales`) và vẽ thêm layer-shell của
   màn hình chính (`Scene::mirror_of`). Màn hình đang tắt xếp sau các màn hình đang bật, không chồng lên.

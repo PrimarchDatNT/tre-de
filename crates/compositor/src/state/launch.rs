@@ -65,7 +65,7 @@ impl Comp {
         self.arrange();
     }
 
-    fn window_app_id(&self, id: WinId) -> String {
+    pub(crate) fn window_app_id(&self, id: WinId) -> String {
         self.desks.window(id).and_then(|w| w.toplevel()).map(toplevel_app_id).unwrap_or_default()
     }
 

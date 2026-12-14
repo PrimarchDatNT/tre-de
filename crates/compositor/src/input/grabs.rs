@@ -241,11 +241,15 @@ impl Comp {
         }
         // Thả cửa sổ tự do sang màn hình khác: màn hình phụ thì thành cửa sổ của màn hình đó (giữ chỗ
         // đang hiện); về màn hình chính thì vào desktop đang xem (Desktop 1, 2: thành tab, ô).
-        if let (Some(id), Some(area)) = (moved, preview_area) {
+        // Màn hình đích là màn hình chứa tâm cửa sổ, nơi nó đang hiện (`Floating::visible_in`), không
+        // phải màn hình dưới con trỏ: cửa sổ rộng kéo bằng mép thanh tiêu đề thì con trỏ đã sang màn
+        // hình kia mà cửa sổ còn hiện ở màn hình này.
+        if let (Some(id), Some(pointer_area)) = (moved, preview_area) {
+            let geo = self.desks.float_of(id).and_then(|f| f.geo(id));
+            let area = geo.and_then(|g| layout::area_for(g, &self.float_areas())).unwrap_or(pointer_area);
             match self.side_by_area(area) {
                 Some(name) => {
-                    let geo = self.desks.float_of(id).and_then(|f| f.geo(id)).unwrap_or(area);
-                    self.desks.drop_to_side(id, &name, geo);
+                    self.desks.drop_to_side(id, &name, geo.unwrap_or(area));
                 }
                 None if self.desks.side_of(id).is_some() => {
                     let usable = self.usable_rect();

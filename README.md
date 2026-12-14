@@ -201,8 +201,9 @@ không khung nào kịp, không tính.
 **Nhịp vẽ.** Còn thay đổi chưa vẽ lúc màn hình vừa làm mới thì compositor đợi một lúc rồi mới vẽ
 khung kế tiếp (để app kịp gửi khung mới), nhưng luôn chừa ít nhất 6 ms trước lần làm mới sau, nhiều
 hơn nếu gần đây có lần dựng cảnh lâu hay GPU vẽ lâu (lần dựng lâu nhất cộng lần GPU lâu nhất sau khi
-CPU xong cộng 1 ms, giảm một nửa mỗi giây; GPU đo bằng fence của khung, GPU không xuất được fence thì
-chừa 3 ms): 60 Hz đợi 10 ms như trước, 100 Hz đợi 4 ms, 144 Hz gần như vẽ ngay. App vẽ bằng CPU
+CPU xong cộng 1 ms, giảm một nửa mỗi giây; GPU đo bằng fence của khung; driver không xuất được fence
+thì Smithay chờ GPU xong ngay trong lần dựng cảnh, nên phần GPU đã nằm trong thời gian dựng; chưa đo
+khung nào thì chừa 3 ms): 60 Hz đợi 10 ms như trước, 100 Hz đợi 4 ms, 144 Hz gần như vẽ ngay. App vẽ bằng CPU
 (Telegram, Konsole và app Qt Widgets, app GTK3) gửi ảnh trong bộ nhớ thường: compositor chép phần đã
 đổi lên GPU đầu lần vẽ, một lần cho mọi lần app gửi từ lần vẽ trước, phần trùng nhau chỉ chép một
 lần (Telegram mở chat có emoji động

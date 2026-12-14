@@ -3,7 +3,9 @@
 //!
 //! Dòng đang chọn gắn với một tiến trình (pid + lúc bắt đầu), không với vị trí: danh sách đọc lại
 //! mỗi giây và sắp xếp lại theo RAM/CPU, tiến trình đang chọn đổi chỗ thì vệt chọn đi theo nó, để
-//! Del / End task không bao giờ trúng tiến trình khác.
+//! Del / End task không bao giờ trúng tiến trình khác. Tiến trình đang chọn thoát thì không còn gì
+//! được chọn (Del không làm gì) tới khi người dùng chọn lại: không tự chuyển sang tiến trình bên
+//! cạnh, vì người đang bấm Del liên tục chờ tiến trình cũ thoát sẽ kết thúc nhầm tiến trình đó.
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
@@ -18,10 +20,13 @@ pub struct List {
     pub procs: Vec<Proc>,
     /// %CPU của từng tiến trình, cùng thứ tự `procs`.
     pub cpu: Vec<f32>,
-    /// Chỉ số của dòng đang chọn trong `procs`.
-    pub sel: usize,
+    /// Chỉ số của dòng đang chọn trong `procs`. Không có gì được chọn (`sel_key` trống) thì là chỗ
+    /// của tiến trình vừa thoát, để phím lên / xuống chọn dòng ngay trên / dưới chỗ đó.
+    sel: usize,
     /// Tiến trình đang chọn: (pid, lúc bắt đầu).
     sel_key: Option<(i32, u64)>,
+    /// Chưa từng chọn gì: lần đầu danh sách có tiến trình thì chọn dòng đầu.
+    fresh: bool,
     /// Dòng đầu tiên đang hiện.
     pub scroll: usize,
     pub sort: Sort,
@@ -41,20 +46,30 @@ fn sort_rows(rows: &mut [(Proc, f32)], sort: Sort) {
 
 impl List {
     pub fn new(sort: Sort) -> Self {
-        Self { procs: Vec::new(), cpu: Vec::new(), sel: 0, sel_key: None, scroll: 0, sort }
+        Self { procs: Vec::new(), cpu: Vec::new(), sel: 0, sel_key: None, fresh: true, scroll: 0, sort }
     }
 
     /// Tiến trình đang chọn.
     pub fn selected(&self) -> Option<&Proc> {
-        self.procs.get(self.sel)
+        self.sel_key.and_then(|_| self.procs.get(self.sel))
+    }
+
+    /// Chỉ số của dòng đang chọn trong `procs` (không có gì được chọn: `None`).
+    pub fn selected_index(&self) -> Option<usize> {
+        self.selected().map(|_| self.sel)
+    }
+
+    /// (pid, lúc bắt đầu) của `visible` dòng đang hiện, từ trên xuống.
+    pub fn visible_keys(&self, visible: usize) -> Vec<(i32, u64)> {
+        self.procs.iter().skip(self.scroll).take(visible).map(key).collect()
     }
 
     /// Thay bằng kết quả đọc /proc mới (tiến trình và %CPU của nó). Vệt chọn đi theo tiến trình
-    /// đang chọn; tiến trình đó đã thoát thì chọn tiến trình đứng ở đúng chỗ nó (cuối danh sách
-    /// thì dòng trên). Đang thấy dòng chọn thì cuộn theo để vẫn thấy; người dùng đã cuộn bánh xe đi
-    /// chỗ khác thì giữ nguyên chỗ đang xem. Trả về `true` nếu vệt chọn sang tiến trình khác.
+    /// đang chọn; tiến trình đó đã thoát thì bỏ chọn. Đang thấy dòng chọn thì cuộn theo để vẫn
+    /// thấy; người dùng đã cuộn bánh xe đi chỗ khác thì giữ nguyên chỗ đang xem. Trả về `true` nếu
+    /// tiến trình đang chọn đổi (kể cả thành không chọn gì).
     pub fn replace(&mut self, mut rows: Vec<(Proc, f32)>, visible: usize) -> bool {
-        let follow = self.sel_visible(visible);
+        let follow = self.sel_key.is_some() && self.sel_visible(visible);
         sort_rows(&mut rows, self.sort);
         (self.procs, self.cpu) = rows.into_iter().unzip();
         self.reselect(follow, visible)
@@ -82,14 +97,27 @@ impl List {
         }
         let before = self.sel_key;
         self.sel = index.min(self.procs.len() - 1);
-        self.sel_key = self.selected().map(key);
+        self.sel_key = self.procs.get(self.sel).map(key);
+        self.fresh = false;
         self.follow(visible);
         self.sel_key != before
     }
 
-    /// Dời vệt chọn `delta` dòng (âm: lên trên), dừng ở hai đầu.
+    /// Chọn tiến trình `k` (pid, lúc bắt đầu) nếu nó còn trong danh sách.
+    pub fn select_key(&mut self, k: (i32, u64), visible: usize) -> bool {
+        self.procs.iter().position(|p| key(p) == k).is_some_and(|i| self.select(i, visible))
+    }
+
+    /// Dời vệt chọn `delta` dòng (âm: lên trên), dừng ở hai đầu. Không có gì được chọn (tiến
+    /// trình đang chọn vừa thoát, `sel` là chỗ của nó) thì tính từ khe nó để lại: xuống một dòng
+    /// là dòng ngay dưới khe, lên một dòng là dòng ngay trên.
     pub fn move_by(&mut self, delta: isize, visible: usize) -> bool {
-        self.select(self.sel.saturating_add_signed(delta), visible)
+        let index = if self.sel_key.is_none() && delta > 0 {
+            self.sel.saturating_add(delta.unsigned_abs()).saturating_sub(1)
+        } else {
+            self.sel.saturating_add_signed(delta)
+        };
+        self.select(index, visible)
     }
 
     /// Bấm vào dòng thứ `row` đang hiện. Chỗ trống dưới cuối danh sách thì không chọn gì.
@@ -111,12 +139,22 @@ impl List {
         self.sel >= self.scroll && self.sel < self.scroll + visible
     }
 
-    /// Tìm lại tiến trình đang chọn sau khi danh sách đổi.
+    /// Tìm lại tiến trình đang chọn sau khi danh sách đổi; nó đã thoát thì bỏ chọn (giữ chỗ của nó
+    /// trong `sel` cho phím lên / xuống).
     fn reselect(&mut self, follow: bool, visible: usize) -> bool {
         let before = self.sel_key;
-        let found = before.and_then(|k| self.procs.iter().position(|p| key(p) == k));
-        self.sel = found.unwrap_or_else(|| self.sel.min(self.procs.len().saturating_sub(1)));
-        self.sel_key = self.selected().map(key);
+        match before.and_then(|k| self.procs.iter().position(|p| key(p) == k)) {
+            Some(i) => self.sel = i,
+            None if self.fresh && !self.procs.is_empty() => {
+                self.sel = 0;
+                self.sel_key = self.procs.first().map(key);
+                self.fresh = false;
+            }
+            None => {
+                self.sel = self.sel.min(self.procs.len());
+                self.sel_key = None;
+            }
+        }
         if follow {
             self.follow(visible);
         }
@@ -199,19 +237,56 @@ mod tests {
     }
 
     #[test]
-    fn a_vanished_selection_moves_to_the_neighbour() {
+    fn the_first_list_selects_its_top_row() {
+        let mut l = List::new(Sort::Ram);
+        assert!(!l.replace(Vec::new(), 10), "chưa có gì để chọn");
+        assert_eq!(l.selected(), None);
+        assert!(l.replace(rows(&[(1, 400, 0.0), (2, 300, 0.0)]), 10));
+        assert_eq!((l.selected_index(), l.selected().unwrap().pid), (Some(0), 1));
+    }
+
+    #[test]
+    fn a_vanished_selection_is_cleared_not_moved_to_the_neighbour() {
         let mut l = List::new(Sort::Ram);
         l.replace(rows(&[(1, 400, 0.0), (2, 300, 0.0), (3, 200, 0.0), (4, 100, 0.0)]), 10);
         l.select(1, 10);
-        assert!(l.replace(rows(&[(1, 400, 0.0), (3, 200, 0.0), (4, 100, 0.0)]), 10));
-        assert_eq!((l.sel, l.selected().unwrap().pid), (1, 3), "dòng kề dưới, cùng vị trí");
-        l.select(2, 10);
-        assert!(l.replace(rows(&[(1, 400, 0.0), (3, 200, 0.0)]), 10));
-        assert_eq!((l.sel, l.selected().unwrap().pid), (1, 3), "dòng cuối biến mất: dòng trên");
+        assert!(l.replace(rows(&[(1, 400, 0.0), (3, 200, 0.0), (4, 100, 0.0)]), 10), "đổi thành không chọn gì");
+        assert_eq!((l.selected(), l.selected_index()), (None, None), "Del không được trúng tiến trình 3");
+        assert!(!l.replace(rows(&[(1, 400, 0.0), (3, 200, 0.0), (4, 100, 0.0)]), 10), "đọc lại: vẫn không chọn gì");
+        assert_eq!(l.selected(), None);
+        // Phím xuống: dòng ngay dưới chỗ tiến trình 2 đã đứng; phím lên: dòng ngay trên.
+        assert!(l.move_by(1, 10));
+        assert_eq!(l.selected().unwrap().pid, 3);
+        l.select(1, 10);
+        l.replace(rows(&[(1, 400, 0.0), (4, 100, 0.0)]), 10);
+        assert!(l.move_by(-1, 10));
+        assert_eq!(l.selected().unwrap().pid, 1);
+        // Dòng cuối biến mất rồi danh sách trống: không chọn gì, có lại cũng không tự chọn.
+        l.select(1, 10);
+        assert!(l.replace(rows(&[(1, 400, 0.0)]), 10));
+        assert_eq!(l.selected(), None);
+        assert!(l.move_by(1, 10), "khe ở cuối: xuống chọn dòng cuối");
+        assert_eq!(l.selected().unwrap().pid, 1);
         assert!(l.replace(Vec::new(), 10));
-        assert_eq!((l.sel, l.selected()), (0, None));
-        l.replace(rows(&[(5, 1, 0.0)]), 10);
-        assert_eq!(l.selected().unwrap().pid, 5, "danh sách trống rồi có lại: chọn dòng đầu");
+        assert!(!l.replace(rows(&[(5, 1, 0.0)]), 10));
+        assert_eq!(l.selected(), None, "danh sách trống rồi có lại: chờ người dùng chọn");
+        assert!(l.select_row(0, 10));
+        assert_eq!(l.selected().unwrap().pid, 5);
+    }
+
+    #[test]
+    fn select_by_key_finds_the_process_wherever_it_is_now() {
+        let mut l = List::new(Sort::Ram);
+        l.replace(rows(&[(1, 300, 0.0), (2, 200, 0.0), (3, 100, 0.0)]), 10);
+        l.select(1, 10);
+        let drawn = l.visible_keys(10);
+        assert_eq!(drawn.iter().map(|k| k.0).collect::<Vec<_>>(), [1, 2, 3]);
+        // Danh sách sắp lại: dòng 0 giờ là tiến trình 3, người dùng nhắm tiến trình 1 đã thấy ở đó.
+        l.replace(rows(&[(1, 300, 0.0), (2, 200, 0.0), (3, 900, 0.0)]), 10);
+        assert!(l.select_key(drawn[0], 10));
+        assert_eq!(l.selected().unwrap().pid, 1);
+        assert!(!l.select_key((7, 70), 10), "đã thoát: không chọn gì khác");
+        assert_eq!(l.selected().unwrap().pid, 1);
     }
 
     #[test]

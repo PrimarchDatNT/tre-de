@@ -27,9 +27,13 @@ impl Bar {
     pub(super) fn outputs_received(&mut self, outputs: Vec<ipc::OutputInfo>) {
         self.outputs = outputs;
         self.draw_panel();
-        // Cửa sổ chọn chế độ (Super+P) đang mở: vẽ lại theo chế độ vừa đổi.
+        let wanted = std::mem::take(&mut self.picker_wanted);
         if self.picker.is_some() {
+            // Cửa sổ chọn chế độ (Super+P) đang mở: vẽ lại theo chế độ vừa đổi.
             self.draw_picker();
+        } else if wanted && self.outputs.len() >= 2 {
+            // Vừa bấm Super+P lúc chưa biết đủ hai màn hình: giờ biết rồi thì mở.
+            self.show_picker();
         }
     }
 
@@ -95,7 +99,12 @@ impl Bar {
             }
             PanelHit::DisplayKeep => ipc::Command::ConfirmOutput,
             PanelHit::DisplayRevert => ipc::Command::RevertOutput,
-            PanelHit::DisplayMode(mirror) => ipc::Command::SetMirror { mirror },
+            // Qua `SetMode` như cửa sổ Super+P: từ chế độ "chỉ một màn hình", mở rộng / soi gương phải
+            // bật lại các màn hình đang tắt (`SetMirror` chỉ đổi cờ soi gương).
+            PanelHit::DisplayMode(mirror) => {
+                let mode = if mirror { display::Mode::Mirror } else { display::Mode::Extend };
+                ipc::Command::SetMode { mode: mode.wire().into() }
+            }
             PanelHit::DisplayPrimary(i) => {
                 let Some(o) = self.outputs.get(i) else { return };
                 ipc::Command::SetPrimary { name: o.name.clone() }

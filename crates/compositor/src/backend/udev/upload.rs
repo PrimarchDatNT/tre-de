@@ -27,7 +27,7 @@ use smithay::backend::renderer::gles::{GlesError, GlesFrame, GlesRenderer, GlesT
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::utils::{CommitCounter, RendererSurfaceStateUserData, import_surface};
 use smithay::backend::renderer::{
-    ContextId, DebugFlags, ImportDma, ImportDmaWl, ImportMem, ImportMemWl, Renderer, RendererSuper, TextureFilter,
+    ContextId, DebugFlags, ImportDma, ImportDmaWl, ImportMem, ImportMemWl, Renderer, RendererSuper, TextureFilter, buffer_dimensions,
 };
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_shm;
@@ -68,8 +68,9 @@ fn import_one(renderer: &mut GlesRenderer, states: &SurfaceData) -> u64 {
             *seen = Some(d.current_commit());
             return 0;
         }
-        let damage = merge(&d.damage_since(*seen));
+        let damage = d.damage_since(*seen);
         with_buffer_contents(buffer, |_, _, b| {
+            let damage = merge(&damage, (b.width, b.height).into());
             let full = b.width.max(0) as u64 * b.height.max(0) as u64;
             let area: u64 = damage.iter().map(|r| r.size.w.max(0) as u64 * r.size.h.max(0) as u64).sum();
             // Không có vùng đổi thì GLES chép cả ảnh.
@@ -92,8 +93,13 @@ fn import_one(renderer: &mut GlesRenderer, states: &SurfaceData) -> u64 {
 /// Vùng đổi gộp của nhiều commit, bỏ phần chép lặp: hình nằm trọn trong hình khác (emoji động, hàng
 /// đang rê chuột, cả cửa sổ lặp lại mỗi commit) bị bỏ; còn lại mà tổng diện tích không nhỏ hơn hình bao
 /// thì chép một hình bao. Danh sách rỗng giữ nguyên (GLES hiểu là chép cả ảnh).
-pub(super) fn merge(damage: &[Rectangle<i32, BufferCoord>]) -> Vec<Rectangle<i32, BufferCoord>> {
-    let rects: Vec<_> = damage.iter().copied().filter(|r| !r.is_empty()).collect();
+///
+/// Trước hết cắt theo ảnh hiện tại cỡ `size`: vùng đổi của commit trước có thể thuộc ảnh lớn hơn (app
+/// vừa phóng to rồi co lại trước lần vẽ). Hình vượt cỡ thì GL bỏ cả lệnh chép (GL_INVALID_VALUE), mà
+/// nó lại chứa các hình khác nên là hình duy nhất được giữ: không chép gì, cửa sổ giữ ảnh cũ.
+pub(super) fn merge(damage: &[Rectangle<i32, BufferCoord>], size: Size<i32, BufferCoord>) -> Vec<Rectangle<i32, BufferCoord>> {
+    let bounds = Rectangle::from_size(size);
+    let rects: Vec<_> = damage.iter().filter_map(|r| r.intersection(bounds)).filter(|r| !r.is_empty()).collect();
     let mut kept: Vec<Rectangle<i32, BufferCoord>> = Vec::with_capacity(rects.len());
     for (i, r) in rects.iter().enumerate() {
         // Nằm trong hình khác; hai hình y hệt thì giữ hình đầu.
@@ -177,7 +183,8 @@ impl ImportMemWl for Merged<'_> {
         surface: Option<&SurfaceData>,
         damage: &[Rectangle<i32, BufferCoord>],
     ) -> Result<GlesTexture, GlesError> {
-        self.0.import_shm_buffer(buffer, surface, &merge(damage))
+        let Some(size) = buffer_dimensions(buffer) else { return self.0.import_shm_buffer(buffer, surface, damage) };
+        self.0.import_shm_buffer(buffer, surface, &merge(damage, size))
     }
     fn shm_formats(&self) -> Box<dyn Iterator<Item = wl_shm::Format>> {
         self.0.shm_formats()
@@ -260,16 +267,28 @@ mod tests {
     #[test]
     fn repeated_damage_is_uploaded_once() {
         let full = r(0, 0, 2732, 1468);
+        let size = full.size;
         // Ba commit cùng đổi cả cửa sổ: một lần chép.
-        assert_eq!(merge(&[full, full, full]), vec![full]);
+        assert_eq!(merge(&[full, full, full], size), vec![full]);
         // Emoji động: cùng bốn ô mỗi commit.
         let emoji: Vec<_> = (0..4).map(|i| r(40 + i * 80, 40, 48, 48)).collect();
         let twice: Vec<_> = emoji.iter().chain(&emoji).copied().collect();
-        assert_eq!(merge(&twice), emoji, "ô rời nhau giữ riêng, không chép cả hình bao");
+        assert_eq!(merge(&twice, size), emoji, "ô rời nhau giữ riêng, không chép cả hình bao");
         // Hàng đang rê chuột nằm trong lần vẽ lại cả cửa sổ.
-        assert_eq!(merge(&[r(0, 700, 2732, 64), full]), vec![full]);
+        assert_eq!(merge(&[r(0, 700, 2732, 64), full], size), vec![full]);
         // Hai hàng chồng nhau nhiều: một hình bao.
-        assert_eq!(merge(&[r(0, 0, 100, 60), r(0, 20, 100, 60)]), vec![r(0, 0, 100, 80)]);
-        assert_eq!(merge(&[]), vec![], "rỗng giữ nguyên");
+        assert_eq!(merge(&[r(0, 0, 100, 60), r(0, 20, 100, 60)], size), vec![r(0, 0, 100, 80)]);
+        assert_eq!(merge(&[], size), vec![], "rỗng giữ nguyên");
+    }
+
+    #[test]
+    fn damage_of_a_larger_earlier_buffer_is_clipped() {
+        // App phóng to 1 px rồi co về cỡ cũ trước lần vẽ: vùng đổi của ảnh 961×1040 không được nuốt
+        // vùng của ảnh 960×1040 rồi vượt cỡ texture (GL bỏ cả lệnh chép).
+        let size = Size::from((960, 1040));
+        assert_eq!(merge(&[r(0, 0, 961, 1040), r(0, 0, 960, 1040)], size), vec![r(0, 0, 960, 1040)]);
+        assert_eq!(merge(&[r(0, 1000, 961, 80)], size), vec![r(0, 1000, 960, 40)]);
+        // Nằm hẳn ngoài ảnh: bỏ.
+        assert_eq!(merge(&[r(960, 0, 1, 1040), r(0, 0, 10, 10)], size), vec![r(0, 0, 10, 10)]);
     }
 }

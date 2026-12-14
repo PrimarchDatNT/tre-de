@@ -138,8 +138,8 @@ pub struct View<'a> {
     pub mem: &'a Mem,
     pub procs: &'a [Proc],
     pub cpu: &'a [f32],
-    /// Dòng đang chọn (chỉ số trong `procs`).
-    pub sel: usize,
+    /// Dòng đang chọn (chỉ số trong `procs`); `None`: không có gì được chọn.
+    pub sel: Option<usize>,
     /// Dòng đầu tiên đang hiện (cuộn).
     pub scroll: usize,
     pub sort: Sort,
@@ -280,7 +280,7 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
     for (i, proc) in shown.enumerate() {
         let row = l.rows[i];
         let cy = row.y + row.h / 2.0;
-        let sel = v.scroll + i == v.sel;
+        let sel = v.sel == Some(v.scroll + i);
         if sel {
             p.round_rect(row.x, row.y, row.w, row.h, 6.0, TRACK);
         }
@@ -313,7 +313,7 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
 
     // Bên trái nút: tiến trình đang chọn, dưới nó dòng trạng thái (nếu có).
     let max = l.kill.x - 12.0 - PAD;
-    let sel_name = v.procs.get(v.sel).map(|p| format!("{} (pid {})", p.comm, p.pid)).unwrap_or_default();
+    let sel_name = v.sel.and_then(|i| v.procs.get(i)).map(|p| format!("{} (pid {})", p.comm, p.pid)).unwrap_or_default();
     let name_cy = if v.status.is_some() { l.kill.y + 9.0 } else { l.kill.y + 17.0 };
     let sel_name = p.fit(r, &sel_name, 11.5, max);
     p.text_mid(r, &sel_name, 11.5, PAD, name_cy, FG);

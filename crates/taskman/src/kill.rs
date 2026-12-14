@@ -1,5 +1,6 @@
-//! Kết thúc tiến trình: tiến trình mà giết đi là mất cả phiên thì hỏi lại trước, dòng trạng thái
-//! báo kết quả, và lúc nào thì SIGKILL tiến trình không chịu thoát. Phần quyết định là thuần, test
+//! Kết thúc tiến trình cùng mọi con cháu của nó ([`descendants`]): tiến trình mà giết đi là mất cả
+//! phiên (kể cả khi nó là con cháu của tiến trình đang chọn) thì hỏi lại trước, dòng trạng thái báo
+//! kết quả, và lúc nào thì SIGKILL tiến trình không chịu thoát. Phần quyết định là thuần, test
 //! được trên mọi hệ điều hành; phần gửi tín hiệu qua pidfd ([`pidfd`]) chỉ có trên Linux.
 //!
 //! Chữ hiện trên cửa sổ (câu cảnh báo, lỗi) bằng tiếng Anh như mọi chữ khác của giao diện.
@@ -51,6 +52,39 @@ pub fn danger(pid: i32, name: &str, me: Me) -> Option<String> {
     None
 }
 
+/// Một tiến trình sẽ nhận tín hiệu: pid, lúc bắt đầu (nhận ra pid đã bị cấp lại) và tên.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub pid: i32,
+    pub start: u64,
+    pub name: String,
+}
+
+/// Con cháu của `root` trong bảng (pid, ppid) đọc từ /proc, cha trước con, không gồm `root`.
+/// Bỏ `skip` (chính cửa sổ này) cùng con cháu của nó: kết thúc shell đã mở cửa sổ này không
+/// được kết thúc luôn cửa sổ.
+pub fn descendants(root: i32, table: &[(i32, i32)], skip: i32) -> Vec<i32> {
+    let mut out = Vec::new();
+    // Bảng đọc lần lượt từng tiến trình nên có thể lệch (pid bị cấp lại giữa chừng): nhớ pid đã
+    // gặp để không bao giờ lặp vòng.
+    let mut seen = std::collections::HashSet::from([root, skip]);
+    let mut queue = std::collections::VecDeque::from([root]);
+    while let Some(parent) = queue.pop_front() {
+        for &(pid, ppid) in table {
+            if ppid == parent && seen.insert(pid) {
+                out.push(pid);
+                queue.push_back(pid);
+            }
+        }
+    }
+    out
+}
+
+/// Con cháu đầu tiên mà kết thúc là mất cả phiên (xem [`danger`]): câu cảnh báo, kèm tên nó.
+pub fn tree_danger(kids: &[Target], me: Me) -> Option<String> {
+    kids.iter().find_map(|k| danger(k.pid, &k.name, me).map(|reason| format!("Also ends {}. {reason}", k.name)))
+}
+
 /// Bấm End task / Del thì làm gì.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Decision {
@@ -71,11 +105,17 @@ pub struct Confirm {
 
 impl Confirm {
     pub fn request(&mut self, pid: i32, name: &str, me: Me, now: Instant) -> Decision {
+        self.request_tree(pid, name, None, me, now)
+    }
+
+    /// Như [`Confirm::request`], `inner`: câu cảnh báo khi trong số con cháu sẽ bị kết thúc theo
+    /// có tiến trình quan trọng (xem [`tree_danger`]): cũng phải bấm lần hai.
+    pub fn request_tree(&mut self, pid: i32, name: &str, inner: Option<String>, me: Me, now: Instant) -> Decision {
         if pid == me.pid {
             self.armed = None;
             return Decision::Refuse("Task Manager can't end itself. Press Esc to close it.".into());
         }
-        let Some(reason) = danger(pid, name, me) else {
+        let Some(reason) = danger(pid, name, me).or(inner) else {
             self.armed = None;
             return Decision::End;
         };
@@ -134,6 +174,15 @@ impl Status {
 /// Câu báo đã gửi SIGTERM cho tiến trình `name`.
 pub fn ending(name: &str, pid: i32) -> String {
     format!("Ending {name} (pid {pid})...")
+}
+
+/// Câu báo đã gửi SIGTERM cho tiến trình `name` và `kids` tiến trình con cháu của nó.
+pub fn ending_tree(name: &str, pid: i32, kids: usize) -> String {
+    match kids {
+        0 => ending(name, pid),
+        1 => format!("Ending {name} (pid {pid}) and 1 child process..."),
+        n => format!("Ending {name} (pid {pid}) and {n} child processes..."),
+    }
 }
 
 /// Câu báo đã SIGKILL tiến trình `name` vì nó không thoát sau SIGTERM.
@@ -331,6 +380,37 @@ mod tests {
         assert_eq!(failure("sshd", 700, libc::EPERM), "Not allowed to end sshd (pid 700): it runs as another user.");
         assert_eq!(failure("brave", 9, libc::ESRCH), "brave (pid 9) has already exited.");
         assert!(failure("brave", 9, libc::EINVAL).starts_with("Could not end brave (pid 9): "));
+    }
+
+    #[test]
+    fn descendants_are_the_whole_subtree_parents_first() {
+        // 10 → 11 → 13, 10 → 12; 20 không liên quan; 500 là chính cửa sổ này (con của 11), 501 con của nó.
+        let table = [(10, 1), (11, 10), (12, 10), (13, 11), (20, 1), (500, 11), (501, 500)];
+        assert_eq!(descendants(10, &table, 500), [11, 12, 13], "bỏ chính mình và con cháu của mình");
+        assert_eq!(descendants(12, &table, 500), Vec::<i32>::new(), "không có con");
+        assert_eq!(descendants(99, &table, 500), Vec::<i32>::new(), "pid không có trong bảng");
+        // Bảng lệch (pid bị cấp lại giữa lúc đọc) tạo vòng: không lặp mãi, không gồm chính gốc.
+        assert_eq!(descendants(30, &[(31, 30), (30, 31)], 500), [31]);
+    }
+
+    #[test]
+    fn a_critical_descendant_needs_a_second_press() {
+        let t = |pid, name: &str| Target { pid, start: 0, name: name.into() };
+        assert_eq!(tree_danger(&[t(900, "zsh"), t(901, "cargo")], ME), None);
+        let inner = tree_danger(&[t(900, "zsh"), t(401, "tre")], ME).unwrap();
+        assert!(inner.starts_with("Also ends tre. "), "{inner}");
+        let mut c = Confirm::default();
+        let t0 = Instant::now();
+        assert_eq!(c.request_tree(900, "tre-term", None, ME, t0), Decision::End, "cây không có gì quan trọng");
+        assert!(matches!(c.request_tree(900, "tre-term", Some(inner.clone()), ME, t0), Decision::Ask(_)));
+        assert_eq!(c.request_tree(900, "tre-term", Some(inner), ME, t0 + Duration::from_secs(1)), Decision::End);
+    }
+
+    #[test]
+    fn ending_a_tree_says_how_many_children() {
+        assert_eq!(ending_tree("brave", 9, 0), "Ending brave (pid 9)...");
+        assert_eq!(ending_tree("zsh", 9, 1), "Ending zsh (pid 9) and 1 child process...");
+        assert_eq!(ending_tree("cargo", 9, 5), "Ending cargo (pid 9) and 5 child processes...");
     }
 
     #[test]

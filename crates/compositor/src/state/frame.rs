@@ -60,6 +60,28 @@ impl Comp {
         }
     }
 
+    /// Mỗi giây (`every_second`): cửa sổ không hiện trên màn hình nào đang bật (bị che kín, màn hình của
+    /// nó vừa tắt) chỉ được báo vẽ ở `send_frames`, tức lúc có màn hình vẽ lại. Màn hình đứng yên thì
+    /// không có lần vẽ nào, app chờ báo vẽ mãi (app GL có vsync đứng hẳn vòng lặp tới khi rê chuột).
+    /// Ở đây báo cho chúng, vẫn thưa như `FRAME_THROTTLE` (cả bề mặt con). Cửa sổ đang hiện thì để
+    /// màn hình của nó báo, không chen lần báo lệch nhịp.
+    pub fn send_idle_frames(&self) {
+        if self.lock.active() {
+            return;
+        }
+        let Some(main) = self.main_output() else { return };
+        let now = self.start_time.elapsed();
+        let shown = |o: &Output| !self.outputs_off.contains(&o.name()) && self.space.outputs().any(|x| x == o);
+        for window in self.space.elements() {
+            let visible = window
+                .wl_surface()
+                .is_some_and(|s| with_states(&s, |d| surface_primary_scanout_output(&s, d)).is_some_and(|o| shown(&o)));
+            if !visible {
+                window.send_frame(&main, now, Some(FRAME_THROTTLE), |_, _| None);
+            }
+        }
+    }
+
     /// Ghi lại màn hình chính của từng cửa sổ theo kết quả lần vẽ `states` trên `output` (cho
     /// `send_frames`). Backend phần cứng làm việc này lúc gom presentation-time (`frames.rs`).
     pub fn update_primary_outputs(&self, output: &Output, states: &RenderElementStates) {

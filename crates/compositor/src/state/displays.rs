@@ -252,8 +252,9 @@ impl Comp {
         if self.output_change.is_some() {
             self.revert_output(true);
         }
-        // Chọn một màn hình đang tắt: bật nó lên luôn (như KDE).
-        if self.outputs_off.remove(&output.name()) {
+        // Chọn một màn hình đang tắt: bật nó lên luôn (như KDE). Màn hình laptop tắt vì gập nắp thì
+        // để tắt: nó thành màn hình chính khi mở nắp.
+        if self.lid_holds().as_deref() != Some(output.name().as_str()) && self.outputs_off.remove(&output.name()) {
             self.power_output(&output, true);
         }
         self.primary_choice = Some(output.name());
@@ -321,6 +322,9 @@ impl Comp {
     /// chỉ màn hình chính → chỉ màn hình ngoài → mở rộng. Dưới hai màn hình thì không làm gì.
     pub fn cycle_display_mode(&mut self) -> ConfigureResult {
         use crate::domain::display_modes::Displays;
+        if self.lock.active() {
+            return fail("màn hình đang khoá");
+        }
         // Đang chờ giữ chế độ vừa đổi: quay lại trước khi xếp lại màn hình.
         if self.output_change.is_some() {
             self.revert_output(true);
@@ -376,11 +380,16 @@ impl Comp {
             Some(p) if names.contains(p) => p.clone(),
             _ => self.main_output().map(|o| o.name()).unwrap_or_default(),
         };
-        // Màn hình nào bật ở chế độ này.
-        let on = |name: &str| match mode {
-            Mode::Extend | Mode::Mirror => true,
-            Mode::OnlyPrimary => name == primary,
-            Mode::OnlyExternal => name != primary,
+        // Màn hình nào bật ở chế độ này. Màn hình laptop đã tắt vì gập nắp thì để tắt tới khi mở nắp:
+        // bật nó lên thì nó lại là màn hình chính, desktop và thanh bar chạy vào màn hình sau nắp gập.
+        let held = self.lid_holds();
+        let on = |name: &str| {
+            held.as_deref() != Some(name)
+                && match mode {
+                    Mode::Extend | Mode::Mirror => true,
+                    Mode::OnlyPrimary => name == primary,
+                    Mode::OnlyExternal => name != primary,
+                }
         };
         if !names.iter().any(|n| on(n)) || (matches!(mode, Mode::OnlyPrimary | Mode::OnlyExternal) && names.len() < 2) {
             return false;
@@ -455,6 +464,11 @@ impl Comp {
         if let Err(e) = displays::store_saved(&saved) {
             eprintln!("Không ghi được màn hình chính vào {}: {e}", displays::saved_path().map_or_else(String::new, |p| p.display().to_string()));
         }
+    }
+
+    /// Màn hình laptop đang tắt vì nắp gập (`apply_lid`): Super+P, ngôi sao không bật nó lên.
+    fn lid_holds(&self) -> Option<String> {
+        self.lid_off.clone().filter(|_| self.lid_closed)
     }
 
     /// Gập / mở nắp laptop (công tắc nắp của libinput). Gập khi đang cắm màn hình ngoài: tắt màn hình

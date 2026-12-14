@@ -84,6 +84,26 @@ impl Comp {
         if list.is_empty() { vec![float_area(self.usable_rect())] } else { list }
     }
 
+    /// Màn hình đang hiện cửa sổ `id` (app vẽ theo tỉ lệ của màn hình này): cửa sổ của màn hình phụ
+    /// thì màn hình đó, cửa sổ tự do khác (Desktop 3, lớp nổi) thì màn hình chứa tâm của nó, còn lại
+    /// (Desktop 1, 2) màn hình chính.
+    pub(crate) fn window_output(&self, id: WinId) -> Option<Output> {
+        let screens = self.screens();
+        if let Some(name) = self.desks.side_of(id)
+            && let Some((o, _)) = screens.iter().find(|(o, _)| o.name() == name)
+        {
+            return Some(o.clone());
+        }
+        let areas: Vec<Geo> = screens.iter().map(|(o, g)| float_area(usable_of(o, *g))).collect();
+        let index = self
+            .desks
+            .float_of(id)
+            .and_then(|f| f.geo(id))
+            .and_then(|g| layout::area_for(g, &areas))
+            .and_then(|a| areas.iter().position(|x| *x == a));
+        index.and_then(|i| screens.get(i)).map(|(o, _)| o.clone()).or_else(|| self.main_output())
+    }
+
     /// Các màn hình phụ đang bật (mọi màn hình trừ màn hình chính; soi gương thì không có): tên cổng
     /// và vùng cho cửa sổ tự do của nó, theo thứ tự xếp.
     pub fn side_screens(&self) -> Vec<(String, Geo)> {

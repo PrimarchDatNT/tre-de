@@ -155,7 +155,7 @@ impl Backend for Udev {
     /// Tắt riêng một màn hình (chọn "chỉ màn hình này"): xem `frames::power_output`.
     fn set_output_enabled(&mut self, output: &Output, on: bool) {
         if !self.session.is_active() {
-            return;
+            return; // đang ở TTY khác: quay về thì làm theo `outputs_off` (ActivateSession)
         }
         frames::power_output(self, output, on);
     }
@@ -353,6 +353,13 @@ pub fn init_udev(event_loop: &mut EventLoop<'static, LoopData>, data: &mut LoopD
                         s.frame_pending = false;
                         s.forget_shown();
                     });
+                    // Bật / tắt màn hình lúc ở TTY khác (gập nắp, rút màn hình ngoài, Super+P…) không tới
+                    // được card (`set_output_enabled` bỏ qua): giờ làm cho card khớp `outputs_off`.
+                    let off = &data.state.outputs_off;
+                    let want: Vec<(Output, bool)> = u.screens.values().map(|s| (s.output.clone(), !off.contains(&s.output.name()))).collect();
+                    for (output, on) in want {
+                        frames::power_output(u, &output, on);
+                    }
                 }
                 // Phiên khác (KDE…) có thể đã đổi bảng gamma: đặt lại màu Night Light của phiên này.
                 data.state.night_reapply();

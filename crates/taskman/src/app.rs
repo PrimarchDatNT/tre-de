@@ -10,8 +10,14 @@
 //! - `oom_score_adj = -1000`: OOM killer không bao giờ chọn nó.
 //!
 //! Không có quyền nào trong ba cái thì vẫn chạy bình thường, chỉ mất phần bảo hiểm đó.
+//!
+//! Thứ tự lúc mở: mọi việc có thể mở tiến trình con (nạp font chạy `fc-match`) và kết nối Wayland
+//! làm trước, rồi mới nâng ưu tiên và miễn OOM (tiến trình con thừa hưởng nice và oom_score_adj),
+//! rồi bỏ CAP_SYS_NICE, CAP_SYS_RESOURCE (chỉ giữ CAP_IPC_LOCK, MCL_FUTURE cần nó tới lúc thoát).
+//! Sau đó chương trình không mở tiến trình con nào nữa.
 
 use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
@@ -50,6 +56,75 @@ const CAP_IPC_LOCK: u32 = 14;
 /// Hai lần đọc /proc cách nhau ít nhất chừng này (F5 ngay sau lần đọc mỗi giây thì bỏ qua): %CPU
 /// tính trên khoảng quá ngắn chỉ có vài tick, nhảy lung tung.
 const MIN_SCAN_GAP: Duration = Duration::from_millis(500);
+
+/// Bấm chuột trong khoảng này sau khi danh sách tự sắp lại (đọc /proc mỗi giây) là bấm vào dòng
+/// người dùng đã thấy trước đó: mắt thấy dòng mới, nhắm và bấm mất hơn chừng này.
+const AIM_GRACE: Duration = Duration::from_millis(300);
+
+/// Số tên đầy đủ chờ luồng đọc dòng lệnh đọc (xem [`spawn_name_reader`]). Luồng đó kẹt thì hàng
+/// chờ đầy, tiến trình mới hiện tên comm, bộ nhớ không phình.
+const NAME_QUEUE: usize = 64;
+
+/// Giữ lại các capability trong `keep` (số bit, như CAP_IPC_LOCK = 14), bỏ mọi cái khác khỏi tập
+/// effective, permitted và inheritable: bỏ rồi không lấy lại được. Chương trình có file capability
+/// (setcap trong PKGBUILD) gọi sau khi đã dùng xong CAP_SYS_NICE / CAP_SYS_RESOURCE, và ngay đầu
+/// `--preview` (không cần quyền nào).
+pub fn keep_caps(keep: &[u32]) -> std::io::Result<()> {
+    // linux/capability.h, phiên bản 3: hai khối 32 bit.
+    #[repr(C)]
+    struct Header {
+        version: u32,
+        pid: libc::c_int,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Data {
+        effective: u32,
+        permitted: u32,
+        inheritable: u32,
+    }
+    const VERSION_3: u32 = 0x2008_0522;
+    let mut header = Header { version: VERSION_3, pid: 0 };
+    let mut data = [Data::default(); 2];
+    // An toàn: header và hai khối data đúng bố cục kernel đòi cho phiên bản 3, sống tới hết lời gọi.
+    if unsafe { libc::syscall(libc::SYS_capget, &mut header as *mut Header, data.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut mask = [0u32; 2];
+    for &bit in keep.iter().filter(|&&b| b < 64) {
+        mask[(bit / 32) as usize] |= 1 << (bit % 32);
+    }
+    if data.iter().zip(mask).all(|(d, m)| (d.effective | d.permitted | d.inheritable) & !m == 0) {
+        return Ok(());
+    }
+    for (d, m) in data.iter_mut().zip(mask) {
+        d.effective &= m;
+        d.permitted &= m;
+        d.inheritable &= m;
+    }
+    // An toàn: như capget ở trên; capset chỉ thu hẹp quyền của chính tiến trình này (pid 0).
+    if unsafe { libc::syscall(libc::SYS_capset, &header as *const Header, data.as_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Nâng ưu tiên CPU (nice -10), miễn OOM, rồi bỏ CAP_SYS_NICE và CAP_SYS_RESOURCE. Gọi sau mọi
+/// việc có thể mở tiến trình con: tiến trình con thừa hưởng nice và oom_score_adj (kể cả mức
+/// tối thiểu -1000 nó được hạ về), tức là ai cũng mở được một chương trình tuỳ ý mà OOM killer
+/// không bao giờ giết. Mỗi bước lỗi thì bỏ qua.
+fn survive() {
+    // An toàn: setpriority chỉ đổi mức nice của chính luồng này (luồng chính, chưa có luồng nào khác).
+    unsafe {
+        let _ = libc::setpriority(libc::PRIO_PROCESS, 0, -10);
+    }
+    if let Err(e) = set_oom_score_adj() {
+        eprintln!("tre-taskman: không đặt được oom_score_adj ({e}), vẫn tiếp tục");
+    }
+    if let Err(e) = keep_caps(&[CAP_IPC_LOCK]) {
+        eprintln!("tre-taskman: không bỏ được capability thừa ({e})");
+    }
+}
 
 /// Kết quả giành quyền chạy một cửa sổ.
 enum Instance {
@@ -125,6 +200,76 @@ fn same_process(pid: i32, start: u64) -> bool {
     read_stat(std::path::Path::new(&format!("/proc/{pid}/stat")), 4).is_some_and(|s| s.start == start)
 }
 
+/// Mọi tiến trình lúc này (trừ luồng của kernel: không phải chương trình, không kết thúc được).
+/// Chỉ đọc /proc/<pid>/stat: kernel trả ngay, không chờ khoá bộ nhớ của tiến trình nào.
+fn read_all(page_kb: u64) -> Vec<proc::Stat> {
+    let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
+    rd.flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())))
+        .filter_map(|e| read_stat(&e.path().join("stat"), page_kb))
+        .filter(|st| !st.is_kernel_thread())
+        .collect()
+}
+
+/// SIGTERM cho đúng tiến trình (`pid`, `start`): qua pidfd (trả về pidfd để SIGKILL sau nếu nó
+/// không thoát), kernel không có pidfd thì kill(pid). Cả hai đường đều kiểm tra lại pid chưa bị
+/// cấp cho tiến trình khác ngay trước khi gửi. Lỗi: mã errno.
+fn send_term(pid: i32, start: u64) -> Result<Option<PidFd>, i32> {
+    let errno = |e: std::io::Error| e.raw_os_error().unwrap_or(0);
+    match PidFd::open(pid) {
+        Ok(fd) => {
+            // pidfd mở sau lần đọc /proc: pid phải vẫn là tiến trình đang hiện.
+            if !same_process(pid, start) {
+                return Err(libc::ESRCH);
+            }
+            fd.signal(libc::SIGTERM).map_err(errno)?;
+            Ok(Some(fd))
+        }
+        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Err(libc::ESRCH),
+        Err(e) => {
+            // Kernel cũ không có pidfd (ENOSYS): kill bằng pid ngay sau khi kiểm tra lại lúc bắt
+            // đầu (khe giữa hai việc còn lại vài micro giây), không hẹn SIGKILL vì lúc tới hạn pid
+            // có thể đã thuộc tiến trình khác.
+            eprintln!("tre-taskman: không mở được pidfd ({e}), gửi SIGTERM thường cho pid {pid}");
+            if !same_process(pid, start) {
+                return Err(libc::ESRCH);
+            }
+            // An toàn: kill chỉ gửi tín hiệu; pid > 0 (tên thư mục số trong /proc).
+            if unsafe { libc::kill(pid, libc::SIGTERM) } == 0 { Ok(None) } else { Err(errno(std::io::Error::last_os_error())) }
+        }
+    }
+}
+
+/// Yêu cầu đọc tên đầy đủ: (pid, lúc bắt đầu), comm lúc hỏi.
+type NameAsk = ((i32, u64), String);
+/// Kết quả: (pid, lúc bắt đầu), comm lúc hỏi, tên đầy đủ (không có thì chính comm).
+type NameGot = ((i32, u64), String, String);
+
+/// Luồng đọc tên đầy đủ từ /proc/<pid>/cmdline cho tiến trình có comm bị cắt 15 byte. Đọc cmdline
+/// phải chờ khoá bộ nhớ của tiến trình đó và có thể phải lấy trang từ swap: tiến trình kẹt thì
+/// luồng này kẹt theo, luồng vẽ cửa sổ vẫn chạy. Tạo trước khi khoá bộ nhớ (mlockall): ngăn xếp
+/// nhỏ để phần bị khoá theo nó nhỏ. Không tạo được luồng thì không có tên đầy đủ (hiện comm).
+fn spawn_name_reader() -> (SyncSender<NameAsk>, Receiver<NameGot>) {
+    let (ask, asked) = mpsc::sync_channel::<NameAsk>(NAME_QUEUE);
+    let (tell, got) = mpsc::channel::<NameGot>();
+    let reader = move || {
+        for ((pid, start), comm) in asked {
+            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            // Đọc xong mà pid vẫn là tiến trình đó thì dòng lệnh là của nó (pid chỉ được cấp lại
+            // sau khi tiến trình cũ chết).
+            let full = if same_process(pid, start) { proc::full_name(&comm, &cmdline) } else { None };
+            let full = full.unwrap_or_else(|| comm.clone());
+            if tell.send(((pid, start), comm, full)).is_err() {
+                return;
+            }
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("cmdline".into()).stack_size(256 * 1024).spawn(reader) {
+        eprintln!("tre-taskman: không tạo được luồng đọc tên ({e}), chỉ hiện comm");
+    }
+    (ask, got)
+}
+
 /// Tiến trình đã nhận SIGTERM qua pidfd, chờ thoát.
 struct Pending {
     fd: PidFd,
@@ -166,10 +311,15 @@ struct App {
     last_scan: Option<Instant>,
     /// Cỡ trang bộ nhớ (KB) để đổi rss từ số trang.
     page_kb: u64,
-    /// Tên đầy đủ đã đọc từ dòng lệnh, theo (pid, lúc bắt đầu): (comm lúc đọc, tên). Mỗi tiến
-    /// trình chỉ đọc /proc/<pid>/cmdline một lần (đọc nó phải chờ khoá bộ nhớ của tiến trình đó,
-    /// có thể lâu khi máy đang tràn swap).
-    names: HashMap<(i32, u64), (String, String)>,
+    /// Tên đầy đủ của tiến trình có comm bị cắt, theo (pid, lúc bắt đầu): (comm lúc hỏi, tên khi
+    /// luồng đọc dòng lệnh đã đọc xong). Mỗi tiến trình chỉ hỏi một lần.
+    names: HashMap<(i32, u64), (String, Option<String>)>,
+    /// Gửi yêu cầu cho luồng đọc dòng lệnh ([`spawn_name_reader`]) và nhận kết quả.
+    name_ask: SyncSender<NameAsk>,
+    name_got: Receiver<NameGot>,
+    /// Các dòng đang hiện trước lần đọc /proc gần nhất làm chúng đổi, và lúc đổi (xem [`AIM_GRACE`]).
+    /// Người dùng tự cuộn / dời vệt chọn / đổi cột sắp xếp thì bỏ.
+    reordered: Option<(Vec<(i32, u64)>, Instant)>,
 
     me: kill::Me,
     confirm: kill::Confirm,
@@ -188,13 +338,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             None
         }
     };
-    // Bảo hiểm sinh tồn: mỗi cái lỗi thì bỏ qua, không chặn cửa sổ mở.
-    unsafe {
-        let _ = libc::setpriority(libc::PRIO_PROCESS, 0, -10);
-    }
-    if let Err(e) = set_oom_score_adj() {
-        eprintln!("tre-taskman: không đặt được oom_score_adj ({e}), vẫn tiếp tục");
-    }
+    // Nạp font có thể chạy `fc-match`: làm trước `survive`, để tiến trình con không thừa hưởng
+    // nice -10 và oom_score_adj -1000.
     let Some(fonts) = draw::Fonts::load() else {
         return Err("không tìm thấy font để vẽ".into());
     };
@@ -209,6 +354,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let output_state = OutputState::new(&globals, &qh);
     let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
     let pool = SlotPool::new(2 * draw::WIDTH as usize * draw::HEIGHT as usize * 4 * 4, &shm)?;
+
+    // Bảo hiểm sinh tồn (mỗi cái lỗi thì bỏ qua, không chặn cửa sổ mở), rồi bỏ quyền thừa. Từ đây
+    // không mở tiến trình con nào nữa.
+    survive();
+    // Luồng đọc tên đầy đủ: tạo sau `survive` (thừa hưởng nice -10), trước mlockall.
+    let (name_ask, name_got) = spawn_name_reader();
 
     // An toàn: sysconf và getppid không nhận con trỏ nào.
     let page_kb = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) / 1024) as u64;
@@ -242,6 +393,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         last_scan: None,
         page_kb,
         names: HashMap::new(),
+        name_ask,
+        name_got,
+        reordered: None,
         me: kill::Me { pid: std::process::id() as i32, parent: kill::parent_compositor(ppid, &parent_comm) },
         confirm: kill::Confirm::default(),
         status: kill::Status::default(),
@@ -294,44 +448,47 @@ impl App {
         let dt = total.saturating_sub(self.prev_total);
         self.prev_total = total;
 
+        // Tên đầy đủ luồng đọc dòng lệnh đã đọc xong từ lần trước (không chờ).
+        while let Ok((key, comm, full)) = self.name_got.try_recv() {
+            if let Some(entry) = self.names.get_mut(&key).filter(|e| e.0 == comm) {
+                entry.1 = Some(full);
+            }
+        }
+
         let mut rows: Vec<(proc::Proc, f32)> = Vec::new();
         let mut ticks_now: HashMap<(i32, u64), u64> = HashMap::new();
-        let mut names: HashMap<(i32, u64), (String, String)> = HashMap::new();
-        if let Ok(rd) = std::fs::read_dir("/proc") {
-            for e in rd.flatten() {
-                if !e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())) {
-                    continue;
-                }
-                let Some(st) = read_stat(&e.path().join("stat"), self.page_kb) else { continue };
-                // Luồng của kernel (kworker/…): không phải chương trình, không kết thúc được.
-                if st.is_kernel_thread() {
-                    continue;
-                }
-                let key = (st.pid, st.start);
-                let name = if st.comm.len() >= 15 {
-                    // comm bị kernel cắt còn 15 byte: tên đầy đủ từ dòng lệnh, đọc một lần.
-                    let full = match self.names.remove(&key) {
-                        Some((comm, full)) if comm == st.comm => full,
-                        _ => {
-                            let cmdline = std::fs::read(e.path().join("cmdline")).unwrap_or_default();
-                            proc::full_name(&st.comm, &cmdline).unwrap_or_else(|| st.comm.clone())
-                        }
-                    };
-                    names.insert(key, (st.comm.clone(), full.clone()));
-                    full
-                } else {
-                    st.comm.clone()
+        let mut names: HashMap<(i32, u64), (String, Option<String>)> = HashMap::new();
+        for st in read_all(self.page_kb) {
+            let key = (st.pid, st.start);
+            let name = if st.comm.len() >= 15 {
+                // comm bị kernel cắt còn 15 byte: tên đầy đủ do luồng đọc dòng lệnh đọc, hỏi một
+                // lần cho mỗi tiến trình; chưa có thì hiện comm. Hàng chờ đầy (luồng đó đang kẹt)
+                // thì lần đọc /proc sau hỏi lại.
+                let entry = match self.names.remove(&key) {
+                    Some(e) if e.0 == st.comm => Some(e),
+                    _ => self.name_ask.try_send((key, st.comm.clone())).ok().map(|()| (st.comm.clone(), None)),
                 };
-                let cpu = proc::cpu_percent(st.ticks.saturating_sub(self.prev_ticks.get(&key).copied().unwrap_or(st.ticks)), dt);
-                ticks_now.insert(key, st.ticks);
-                rows.push((proc::Proc { pid: st.pid, comm: name, state: st.state, rss_kb: st.rss_kb, ticks: st.ticks, start: st.start }, cpu));
-            }
+                let shown = entry.as_ref().and_then(|e| e.1.clone()).unwrap_or_else(|| st.comm.clone());
+                if let Some(e) = entry {
+                    names.insert(key, e);
+                }
+                shown
+            } else {
+                st.comm.clone()
+            };
+            let cpu = proc::cpu_percent(st.ticks.saturating_sub(self.prev_ticks.get(&key).copied().unwrap_or(st.ticks)), dt);
+            ticks_now.insert(key, st.ticks);
+            rows.push((proc::Proc { pid: st.pid, comm: name, state: st.state, rss_kb: st.rss_kb, ticks: st.ticks, start: st.start }, cpu));
         }
         self.prev_ticks = ticks_now;
         self.names = names;
         let visible = self.rows();
+        let before = self.list.visible_keys(visible);
         if self.list.replace(rows, visible) {
             self.selection_changed();
+        }
+        if self.list.visible_keys(visible) != before {
+            self.reordered = Some((before, now));
         }
     }
 
@@ -366,62 +523,80 @@ impl App {
         }
     }
 
-    /// Bấm nút End task / phím Del: tiến trình mà kết thúc là mất cả phiên thì hỏi lại trước;
-    /// rồi SIGTERM, FORCE_AFTER sau vẫn sống thì SIGKILL (xem `force_pending`).
+    /// Bấm nút End task / phím Del: kết thúc tiến trình đang chọn cùng mọi con cháu của nó (kết
+    /// thúc `cargo` mà để `rustc` chạy tiếp thì máy vẫn quá tải). Trong cây có tiến trình mà kết
+    /// thúc là mất cả phiên thì hỏi lại trước; rồi SIGTERM, FORCE_AFTER sau vẫn sống thì SIGKILL
+    /// (xem `force_pending`).
     fn end_task(&mut self) {
         let now = Instant::now();
         let Some(p) = self.list.selected() else { return };
         let (pid, start, name) = (p.pid, p.start, p.comm.clone());
-        match self.confirm.request(pid, &name, self.me, now) {
+        let kids = self.children_of(pid, start);
+        let inner = kill::tree_danger(&kids, self.me);
+        match self.confirm.request_tree(pid, &name, inner, self.me, now) {
             Decision::Refuse(msg) => self.status.set(msg, Tone::Error, now),
             Decision::Ask(msg) => self.status.set(msg, Tone::Warn, now),
-            Decision::End => self.terminate(pid, start, &name, now),
+            Decision::End => self.terminate(pid, start, &name, &kids, now),
         }
     }
 
-    /// Gửi SIGTERM qua pidfd và hẹn SIGKILL; kết quả lên dòng trạng thái.
-    fn terminate(&mut self, pid: i32, start: u64, name: &str, now: Instant) {
-        // Đã gửi SIGTERM cho đúng tiến trình này mà nó chưa thoát: không gửi lại, không hẹn
-        // SIGKILL lần hai. Nó đã thoát (pid được cấp lại) thì bỏ mục cũ.
-        if let Some(i) = self.pending.iter().position(|p| p.pid == pid) {
-            if !self.pending[i].fd.exited() {
-                self.status.set(kill::already_ending(name, pid), Tone::Info, now);
+    /// Con cháu của tiến trình (`pid`, `start`), cha trước con, đọc lại /proc lúc này (danh sách
+    /// đang hiện có thể cũ tới một giây). Không gồm chính cửa sổ này. Tiến trình đó đã thoát (pid
+    /// có thể đã thuộc tiến trình khác) thì không có con cháu nào.
+    fn children_of(&self, pid: i32, start: u64) -> Vec<kill::Target> {
+        let all = read_all(self.page_kb);
+        if !all.iter().any(|s| s.pid == pid && s.start == start) {
+            return Vec::new();
+        }
+        let by_pid: HashMap<i32, &proc::Stat> = all.iter().map(|s| (s.pid, s)).collect();
+        let table: Vec<(i32, i32)> = all.iter().map(|s| (s.pid, s.ppid)).collect();
+        kill::descendants(pid, &table, self.me.pid)
+            .into_iter()
+            .filter_map(|k| by_pid.get(&k))
+            .map(|s| kill::Target { pid: s.pid, start: s.start, name: s.comm.clone() })
+            .collect()
+    }
+
+    /// Gửi SIGTERM cho tiến trình rồi cho từng con cháu `kids` (qua pidfd, kiểm tra lại lúc bắt
+    /// đầu của từng cái) và hẹn SIGKILL; kết quả lên dòng trạng thái. Không gửi được cho tiến trình
+    /// đang chọn (EPERM, đã thoát) thì không đụng tới con cháu của nó.
+    fn terminate(&mut self, pid: i32, start: u64, name: &str, kids: &[kill::Target], now: Instant) {
+        // Bỏ mục đã thoát (pid có thể đã được cấp lại). Còn mục của đúng tiến trình này: đã gửi
+        // SIGTERM mà nó chưa thoát, không gửi lại, không hẹn SIGKILL lần hai.
+        self.pending.retain(|p| !p.fd.exited());
+        if self.pending.iter().any(|p| p.pid == pid) {
+            self.status.set(kill::already_ending(name, pid), Tone::Info, now);
+            return;
+        }
+        match send_term(pid, start) {
+            Ok(fd) => {
+                eprintln!("tre-taskman: SIGTERM tiến trình {name} ({pid})");
+                if let Some(fd) = fd {
+                    self.pending.push(Pending { fd, pid, name: name.to_string(), force_at: now + kill::FORCE_AFTER });
+                }
+            }
+            Err(errno) => {
+                self.status.set(kill::failure(name, pid, errno), Tone::Error, now);
                 return;
             }
-            self.pending.swap_remove(i);
         }
-        match PidFd::open(pid) {
-            Ok(fd) => {
-                // pidfd mở sau lần đọc /proc: pid phải vẫn là tiến trình đang hiện.
-                if !same_process(pid, start) {
-                    self.status.set(kill::failure(name, pid, libc::ESRCH), Tone::Error, now);
-                    return;
-                }
-                match fd.signal(libc::SIGTERM) {
-                    Ok(()) => {
-                        eprintln!("tre-taskman: SIGTERM tiến trình {name} ({pid})");
-                        self.status.set(kill::ending(name, pid), Tone::Info, now);
-                        self.pending.push(Pending { fd, pid, name: name.to_string(), force_at: now + kill::FORCE_AFTER });
-                    }
-                    Err(e) => self.status.set(kill::failure(name, pid, e.raw_os_error().unwrap_or(0)), Tone::Error, now),
-                }
+        let mut ended = 0;
+        for k in kids {
+            if self.pending.iter().any(|p| p.pid == k.pid) {
+                continue;
             }
-            Err(e) if e.raw_os_error() == Some(libc::ESRCH) => {
-                self.status.set(kill::failure(name, pid, libc::ESRCH), Tone::Error, now);
-            }
-            Err(e) => {
-                // Kernel cũ không có pidfd (ENOSYS): SIGTERM bằng pid, không hẹn SIGKILL vì lúc tới
-                // hạn pid có thể đã thuộc tiến trình khác.
-                eprintln!("tre-taskman: không mở được pidfd ({e}), gửi SIGTERM thường cho {name} ({pid})");
-                // An toàn: kill chỉ gửi tín hiệu.
-                if unsafe { libc::kill(pid, libc::SIGTERM) } == 0 {
-                    self.status.set(kill::ending(name, pid), Tone::Info, now);
-                } else {
-                    let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-                    self.status.set(kill::failure(name, pid, errno), Tone::Error, now);
+            // Con cháu của người dùng khác (EPERM) hay đã thoát (ESRCH): bỏ qua.
+            if let Ok(fd) = send_term(k.pid, k.start) {
+                ended += 1;
+                if let Some(fd) = fd {
+                    self.pending.push(Pending { fd, pid: k.pid, name: k.name.clone(), force_at: now + kill::FORCE_AFTER });
                 }
             }
         }
+        if ended > 0 {
+            eprintln!("tre-taskman: SIGTERM {ended} tiến trình con cháu của {name} ({pid})");
+        }
+        self.status.set(kill::ending_tree(name, pid, ended), Tone::Info, now);
     }
 
     /// Một phím. `repeat`: phím đang giữ tự lặp — Del và F5 bỏ qua (giữ Del không được kết thúc
@@ -442,12 +617,12 @@ impl App {
                 self.rescan();
                 false
             }
-            Keysym::Up => self.list.move_by(-1, visible),
-            Keysym::Down => self.list.move_by(1, visible),
-            Keysym::Home => self.list.select(0, visible),
-            Keysym::End => self.list.select(usize::MAX, visible),
-            Keysym::Page_Up => self.list.move_by(-(visible as isize), visible),
-            Keysym::Page_Down => self.list.move_by(visible as isize, visible),
+            Keysym::Up => self.nav(|l| l.move_by(-1, visible)),
+            Keysym::Down => self.nav(|l| l.move_by(1, visible)),
+            Keysym::Home => self.nav(|l| l.select(0, visible)),
+            Keysym::End => self.nav(|l| l.select(usize::MAX, visible)),
+            Keysym::Page_Up => self.nav(|l| l.move_by(-(visible as isize), visible)),
+            Keysym::Page_Down => self.nav(|l| l.move_by(visible as isize, visible)),
             _ => return,
         };
         if moved {
@@ -456,16 +631,37 @@ impl App {
         self.redraw();
     }
 
+    /// Người dùng tự dời vệt chọn (có thể cuộn danh sách): từ đây bấm chuột theo đúng những gì
+    /// đang hiện (xem [`AIM_GRACE`]).
+    fn nav(&mut self, f: impl FnOnce(&mut List) -> bool) -> bool {
+        self.reordered = None;
+        f(&mut self.list)
+    }
+
     /// Bấm chuột trái. Không đọc lại /proc (chỉ đồng hồ mỗi giây và F5 đọc): đổi cột sắp xếp chỉ
     /// sắp lại danh sách đang có.
     fn click(&mut self, x: f32, y: f32) {
+        let now = Instant::now();
         let visible = self.rows();
         let l = draw::layout(visible);
         match draw::hit(&l, x, y) {
-            Some(draw::Hit::SortCpu) => self.list.set_sort(Sort::Cpu, visible),
-            Some(draw::Hit::SortRam) => self.list.set_sort(Sort::Ram, visible),
+            Some(draw::Hit::SortCpu) => {
+                self.reordered = None;
+                self.list.set_sort(Sort::Cpu, visible);
+            }
+            Some(draw::Hit::SortRam) => {
+                self.reordered = None;
+                self.list.set_sort(Sort::Ram, visible);
+            }
             Some(draw::Hit::Row(i)) => {
-                if self.list.select_row(i, visible) {
+                // Danh sách vừa tự sắp lại chưa tới AIM_GRACE: người dùng nhắm vào tiến trình đã
+                // thấy ở dòng đó trước khi sắp lại (nó đã thoát thì không chọn gì).
+                let aimed = self.reordered.as_ref().filter(|(_, at)| now.duration_since(*at) < AIM_GRACE).and_then(|(old, _)| old.get(i).copied());
+                let changed = match aimed {
+                    Some(k) => self.list.select_key(k, visible),
+                    None => self.list.select_row(i, visible),
+                };
+                if changed {
                     self.selection_changed();
                 }
             }
@@ -485,7 +681,7 @@ impl App {
             mem: &self.mem,
             procs: &self.list.procs,
             cpu: &self.list.cpu,
-            sel: self.list.sel,
+            sel: self.list.selected_index(),
             scroll: self.list.scroll,
             sort: self.list.sort,
             status: self.status.visible(now),
@@ -560,15 +756,15 @@ impl SeatHandler for App {
         }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
-        if capability == Capability::Keyboard {
-            if let Some(k) = self.keyboard.take() {
-                k.release();
-            }
+        if capability == Capability::Keyboard
+            && let Some(k) = self.keyboard.take()
+        {
+            k.release();
         }
-        if capability == Capability::Pointer {
-            if let Some(p) = self.pointer.take() {
-                p.release();
-            }
+        if capability == Capability::Pointer
+            && let Some(p) = self.pointer.take()
+        {
+            p.release();
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
@@ -611,6 +807,7 @@ impl PointerHandler for App {
                 PointerEventKind::Axis { vertical, .. } => {
                     let rows = self.wheel.add(vertical.value120, vertical.discrete, vertical.absolute, f64::from(draw::ROW_H));
                     if rows != 0 && self.list.scroll_by(rows, self.rows()) {
+                        self.reordered = None;
                         self.redraw();
                     }
                 }

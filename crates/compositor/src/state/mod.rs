@@ -198,9 +198,10 @@ pub struct Comp {
     /// Bề mặt layer-shell (thanh bar…) chưa có màn hình nào để hiện: màn hình của nó vừa rút, hay
     /// nó mở lúc không có màn hình. Cắm màn hình vào thì đặt lên đó (`outputs_changed`).
     pub orphan_layers: Vec<smithay::desktop::LayerSurface>,
-    /// Bề mặt layer-shell không xin màn hình nào (thanh bar, bảng của nó, menu ứng dụng…): luôn nằm trên
-    /// màn hình chính, đổi màn hình chính thì chuyển theo (`Comp::outputs_changed`).
-    pub follow_main: Vec<smithay::desktop::LayerSurface>,
+    /// Bề mặt layer-shell xin riêng một màn hình (hình nền, dock của từng màn hình) và tên màn hình đó:
+    /// màn hình đó tắt thì tạm nằm ở màn hình chính, bật lại thì về (`Comp::outputs_changed`). Bề mặt
+    /// không xin màn hình nào (thanh bar, bảng của nó, menu ứng dụng…) luôn theo màn hình chính.
+    pub layer_homes: Vec<(smithay::desktop::LayerSurface, String)>,
     /// Lần gần nhất người dùng bấm vào thanh bar (biểu tượng ở khay…).
     pub bar_clicked_at: Option<std::time::Instant>,
     /// Số liệu khung hình, số lần app vẽ (`domain::stats`; `tre --stats`).
@@ -340,7 +341,7 @@ impl Comp {
             xdg_activation_state,
             xdg_foreign_state,
             orphan_layers: Vec::new(),
-            follow_main: Vec::new(),
+            layer_homes: Vec::new(),
             bar_clicked_at: None,
             stats: crate::domain::stats::FrameStats::default(),
             launcher,

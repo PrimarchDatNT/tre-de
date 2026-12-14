@@ -102,13 +102,20 @@ pub fn is_internal(connector: &str) -> bool {
 }
 
 /// Màn hình chính khi người dùng chưa chọn trong phiên này, trong các màn hình đang cắm `connected`
-/// (tên cổng, mã EDID nếu có): màn hình đã nhớ là màn hình chính, không có thì màn hình laptop,
-/// không có thì `None` (màn hình đầu tiên).
-pub fn pick_primary(connected: &[(String, Option<String>)], saved: &[Saved]) -> Option<String> {
+/// (tên cổng, mã EDID nếu có, theo thứ tự cắm): màn hình đã nhớ là màn hình chính, không có thì màn
+/// hình laptop, không có thì màn hình chính hiện tại `current` nếu còn cắm, không thì màn hình cắm
+/// trước nhất. Luôn có (trừ khi không cắm gì) và không đổi theo màn hình nào đang bật: máy bàn hai
+/// màn hình ngoài mà màn hình chính là "màn hình đang bật đầu tiên" thì vòng Super+P kẹt ở "chỉ A"
+/// ↔ "chỉ B", soi gương lấy nhầm màn hình làm chuẩn.
+pub fn pick_primary(connected: &[(String, Option<String>)], saved: &[Saved], current: Option<&str>) -> Option<String> {
     let remembered = connected.iter().find(|(_, id)| {
         id.as_deref().is_some_and(|id| saved.iter().any(|s| s.identifier == id && s.primary))
     });
-    remembered.or_else(|| connected.iter().find(|(name, _)| is_internal(name))).map(|(name, _)| name.clone())
+    remembered
+        .or_else(|| connected.iter().find(|(name, _)| is_internal(name)))
+        .or_else(|| connected.iter().find(|(name, _)| Some(name.as_str()) == current))
+        .or_else(|| connected.first())
+        .map(|(name, _)| name.clone())
 }
 
 /// Nắp laptop đang gập không, từ nội dung `/proc/acpi/button/lid/*/state` ("state:      closed").
@@ -273,23 +280,28 @@ mod tests {
         };
         let laptop_and_hdmi = connected(&[("HDMI-A-1", Some("VSC 1")), ("LVDS-1", Some("LGD 2"))]);
         // Chưa chọn bao giờ: màn hình laptop, dù cổng HDMI đứng trước.
-        assert_eq!(pick_primary(&laptop_and_hdmi, &[]), Some("LVDS-1".into()));
-        assert_eq!(pick_primary(&connected(&[("DP-1", None), ("eDP-1", None)]), &[]), Some("eDP-1".into()));
-        // Không có màn hình laptop (máy bàn): để màn hình đầu tiên.
-        assert_eq!(pick_primary(&connected(&[("DP-1", None), ("HDMI-A-1", None)]), &[]), None);
+        assert_eq!(pick_primary(&laptop_and_hdmi, &[], None), Some("LVDS-1".into()));
+        assert_eq!(pick_primary(&connected(&[("DP-1", None), ("eDP-1", None)]), &[], None), Some("eDP-1".into()));
+        // Không có màn hình laptop (máy bàn): màn hình cắm trước nhất, rồi giữ nó dù màn hình đó
+        // đang tắt hay màn hình khác cắm thêm; nó rút ra thì màn hình còn lại.
+        let desk = connected(&[("HDMI-A-1", None), ("DP-1", None)]);
+        assert_eq!(pick_primary(&desk, &[], None), Some("HDMI-A-1".into()));
+        assert_eq!(pick_primary(&desk, &[], Some("DP-1")), Some("DP-1".into()), "giữ màn hình chính hiện tại");
+        assert_eq!(pick_primary(&connected(&[("DP-1", None)]), &[], Some("HDMI-A-1")), Some("DP-1".into()));
+        assert_eq!(pick_primary(&[], &[], Some("DP-1")), None);
         // Chọn màn hình ngoài làm chính: nhớ theo EDID, cắm lại (cổng nào cũng được) vẫn là nó.
         let mut saved = Vec::new();
         remember_primary(&mut saved, &[("VSC 1", "VA2432"), ("LGD 2", "")], Some("VSC 1"), false);
-        assert_eq!(pick_primary(&laptop_and_hdmi, &saved), Some("HDMI-A-1".into()));
+        assert_eq!(pick_primary(&laptop_and_hdmi, &saved, None), Some("HDMI-A-1".into()));
         let moved = connected(&[("DP-2", Some("VSC 1")), ("LVDS-1", Some("LGD 2"))]);
-        assert_eq!(pick_primary(&moved, &saved), Some("DP-2".into()));
+        assert_eq!(pick_primary(&moved, &saved, None), Some("DP-2".into()));
         // Ở chỗ khác cắm màn hình khác: laptop.
         let office = connected(&[("HDMI-A-1", Some("DEL 9")), ("LVDS-1", Some("LGD 2"))]);
-        assert_eq!(pick_primary(&office, &saved), Some("LVDS-1".into()));
+        assert_eq!(pick_primary(&office, &saved, None), Some("LVDS-1".into()));
         // Chọn lại laptop: màn hình ngoài thôi là chính, không còn gì để nhớ thì xoá mục.
         remember_primary(&mut saved, &[("VSC 1", "VA2432"), ("LGD 2", "")], Some("LGD 2"), true);
         assert!(saved.is_empty(), "{saved:?}");
-        assert_eq!(pick_primary(&laptop_and_hdmi, &saved), Some("LVDS-1".into()));
+        assert_eq!(pick_primary(&laptop_and_hdmi, &saved, None), Some("LVDS-1".into()));
     }
 
     #[test]

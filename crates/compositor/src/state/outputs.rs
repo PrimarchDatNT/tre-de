@@ -70,7 +70,7 @@ impl Comp {
 
     /// Màn hình chính: màn hình người dùng chọn trong phiên này (còn cắm), không thì màn hình đã nhớ
     /// là màn hình chính (`outputs.json`, theo EDID), không thì màn hình laptop, không thì màn hình
-    /// đang bật đầu tiên (`main_output`).
+    /// chính hiện tại (còn cắm), không thì màn hình cắm trước nhất.
     fn refresh_primary(&mut self) {
         use crate::domain::displays::{Identity, load_saved, pick_primary};
         let connected: Vec<(String, Option<String>)> = self
@@ -81,7 +81,7 @@ impl Comp {
         if self.primary_choice.as_ref().is_some_and(|c| !connected.iter().any(|(n, _)| n == c)) {
             self.primary_choice = None;
         }
-        let primary = self.primary_choice.clone().or_else(|| pick_primary(&connected, &load_saved()));
+        let primary = self.primary_choice.clone().or_else(|| pick_primary(&connected, &load_saved(), self.primary.as_deref()));
         if primary != self.primary {
             eprintln!("Màn hình chính: {}.", primary.as_deref().unwrap_or("màn hình đầu tiên"));
             self.primary = primary;
@@ -150,17 +150,29 @@ impl Comp {
         self.orphan_layers.extend(layers);
     }
 
-    /// Bề mặt layer-shell đi theo màn hình chính (`follow_main`: thanh bar, bảng của nó…) đang nằm trên
-    /// màn hình khác (vừa đổi màn hình chính bằng ngôi sao, Super+P, hay màn hình chính vừa bật lại):
-    /// gỡ ra để `place_orphan_layers` đặt lên màn hình chính. Không thì thanh bar ở lại màn hình cũ mà
-    /// chuột chỉ dò bề mặt của màn hình chính (`surface_under`): thanh bar không bấm được.
-    fn rehome_main_layers(&mut self) {
-        self.follow_main.retain(|l| l.alive());
-        let Some(main) = self.main_output() else { return };
-        let others: Vec<Output> = self.space.outputs().filter(|o| **o != main).cloned().collect();
-        for o in others {
+    /// Màn hình bề mặt layer-shell `layer` nên nằm: màn hình nó xin (`layer_homes`: hình nền, dock
+    /// của từng màn hình) nếu đang bật, không thì màn hình chính (thanh bar, bảng của nó, menu…
+    /// không xin màn hình nào). `None`: chưa có màn hình nào.
+    pub(crate) fn layer_target(&self, layer: &LayerSurface) -> Option<Output> {
+        let home = self.layer_homes.iter().find(|(l, _)| l == layer).map(|(_, name)| name.as_str());
+        let enabled = self.enabled_outputs();
+        home.and_then(|name| enabled.iter().find(|o| o.name() == name).cloned()).or_else(|| self.main_output())
+    }
+
+    /// Bề mặt layer-shell đang nằm sai màn hình (`layer_target`): thanh bar sau khi đổi màn hình chính
+    /// (ngôi sao, Super+P, nắp laptop), hình nền của màn hình vừa bật lại (lúc tắt nó được dồn sang
+    /// màn hình chính). Gỡ ra để `place_orphan_layers` đặt đúng chỗ. Không thì thanh bar ở lại màn
+    /// hình cũ mà chuột chỉ dò bề mặt của màn hình chính (`surface_under`): thanh bar không bấm được.
+    fn rehome_layers(&mut self) {
+        self.layer_homes.retain(|(l, _)| l.alive());
+        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        for o in outputs {
+            let layers: Vec<LayerSurface> = layer_map_for_output(&o).layers().cloned().collect();
+            let moving: Vec<LayerSurface> = layers.into_iter().filter(|l| self.layer_target(l).is_some_and(|t| t != o)).collect();
+            if moving.is_empty() {
+                continue;
+            }
             let mut map = layer_map_for_output(&o);
-            let moving: Vec<LayerSurface> = map.layers().filter(|l| self.follow_main.contains(l)).cloned().collect();
             for layer in &moving {
                 map.unmap_layer(layer);
             }
@@ -169,16 +181,15 @@ impl Comp {
         }
     }
 
-    /// Đặt các bề mặt layer-shell đang chờ lên màn hình chính (nếu đã có màn hình).
+    /// Đặt các bề mặt layer-shell đang chờ lên màn hình của chúng (`layer_target`), nếu đã có màn hình.
     pub fn place_orphan_layers(&mut self) {
-        if self.orphan_layers.is_empty() {
-            return;
-        }
-        let Some(output) = self.main_output() else { return };
-        let mut map = layer_map_for_output(&output);
         for layer in std::mem::take(&mut self.orphan_layers).into_iter().filter(|l| l.alive()) {
+            let Some(output) = self.layer_target(&layer) else {
+                self.orphan_layers.push(layer);
+                continue;
+            };
             eprintln!("Đặt lại bề mặt layer-shell \"{}\" lên màn hình {}.", layer.namespace(), output.name());
-            if let Err(e) = map.map_layer(&layer) {
+            if let Err(e) = layer_map_for_output(&output).map_layer(&layer) {
                 eprintln!("Không đặt lại được bề mặt layer-shell: {e}");
             }
         }
@@ -190,15 +201,19 @@ impl Comp {
     /// màn hình chính (`apply_mirror_scales`). Màn hình đang tắt xếp tiếp bên phải các màn hình đang
     /// bật, không chồng lên chúng (app không bị báo là đang nằm trên màn hình tắt).
     pub fn outputs_changed(&mut self) {
-        self.rehome_main_layers();
-        self.place_orphan_layers();
         // Màn hình đã rút: quên việc nó từng bị tắt (cắm lại thì bật như thường).
         self.outputs_off.retain(|name| self.space.outputs().any(|o| &o.name() == name));
         self.refresh_primary();
         // Nắp đang gập: tắt màn hình laptop khi có màn hình ngoài, bật lại khi rút màn hình ngoài.
         self.apply_lid();
+        // Chuyển thanh bar sau khi đã biết màn hình chính và màn hình nào bật: làm trước thì bấm ngôi
+        // sao hay mở nắp để thanh bar lại màn hình cũ (không bấm được), gập nắp làm mất thanh bar.
+        self.rehome_layers();
+        self.place_orphan_layers();
         let mut outputs = self.enabled_outputs();
-        let primary = self.primary.clone();
+        // Màn hình chứa desktop đứng đầu (bên trái; chuẩn của soi gương), kể cả khi màn hình chính
+        // đang tắt và desktop tạm nằm ở màn hình bật đầu tiên.
+        let primary = self.main_output().map(|o| o.name());
         outputs.sort_by(|a, b| {
             let a_primary = Some(a.name().as_str()) == primary.as_deref();
             let b_primary = Some(b.name().as_str()) == primary.as_deref();
@@ -266,11 +281,13 @@ impl Comp {
     }
 
     /// Báo tỉ lệ cho mọi bề mặt: cửa sổ (cả cửa sổ đang ẩn, để lúc hiện đã đúng tỉ lệ) kèm menu
-    /// của chúng, thanh bar, bề mặt khoá. App chỉ nhận tin khi tỉ lệ thật sự đổi.
+    /// của chúng theo màn hình đang hiện nó (`window_output`: cửa sổ trên màn hình phụ 4K tỉ lệ 2 thì
+    /// tỉ lệ 2, không theo màn hình chính), thanh bar, bề mặt khoá. App chỉ nhận tin khi tỉ lệ thật
+    /// sự đổi.
     pub fn refresh_scales(&self) {
-        if let Some(main) = self.main_output() {
-            let scale = main.current_scale();
-            for (_, w) in self.desks.windows() {
+        for (id, w) in self.desks.windows() {
+            if let Some(output) = self.window_output(*id) {
+                let scale = output.current_scale();
                 w.with_surfaces(|s, d| apply(s, d, scale));
             }
         }
@@ -285,20 +302,26 @@ impl Comp {
         }
     }
 
-    /// Màn hình của một bề mặt gốc: bề mặt khoá và thanh bar nằm trên màn hình riêng của chúng,
-    /// còn lại (cửa sổ, menu) nằm trên màn hình desktop.
+    /// Màn hình của một bề mặt gốc: bề mặt khoá và thanh bar nằm trên màn hình riêng của chúng, cửa
+    /// sổ và menu (xdg_popup) của nó trên màn hình đang hiện cửa sổ (`window_output`), còn lại màn
+    /// hình chính.
     pub(crate) fn output_of(&self, root: &WlSurface) -> Option<Output> {
+        use smithay::wayland::seat::WaylandFocus;
         if let Some((o, _)) = self.lock.surfaces().find(|(_, s)| s.wl_surface() == root) {
             return Some(o.clone());
         }
-        self.space
-            .outputs()
-            .find(|o| {
-                layer_map_for_output(o)
-                    .layer_for_surface(root, smithay::desktop::WindowSurfaceType::TOPLEVEL)
-                    .is_some()
-            })
-            .cloned()
-            .or_else(|| self.main_output())
+        let layer = self.space.outputs().find(|o| {
+            layer_map_for_output(o).layer_for_surface(root, smithay::desktop::WindowSurfaceType::TOPLEVEL).is_some()
+        });
+        if let Some(o) = layer {
+            return Some(o.clone());
+        }
+        let toplevel = self
+            .popups
+            .find_popup(root)
+            .and_then(|p| smithay::desktop::find_popup_root_surface(&p).ok())
+            .unwrap_or_else(|| root.clone());
+        let id = self.desks.windows().find(|(_, w)| w.wl_surface().is_some_and(|s| *s == toplevel)).map(|(id, _)| *id);
+        id.and_then(|id| self.window_output(id)).or_else(|| self.main_output())
     }
 }

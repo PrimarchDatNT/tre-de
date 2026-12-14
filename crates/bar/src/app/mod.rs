@@ -225,6 +225,8 @@ struct Bar {
     picker: Option<PickerView>,
     /// Đang có hẹn giờ ẩn cửa sổ chọn chế độ hiển thị.
     picker_timer: bool,
+    /// Bấm Super+P lúc chưa biết đủ hai màn hình: đã hỏi lại compositor, chờ trả lời để mở.
+    picker_wanted: bool,
     /// Vừa bấm phím âm lượng / độ sáng: tới lúc này vẫn giữ mức đã đặt, không lấy mức đọc từ máy.
     media_hold: Option<Instant>,
     /// Phần của trung tâm điều khiển chờ vẽ lại.
@@ -383,6 +385,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         osd_timer: false,
         picker: None,
         picker_timer: false,
+        picker_wanted: false,
         media_hold: None,
         panel_dirty: PanelDirty::Clean,
         night_hold: None,

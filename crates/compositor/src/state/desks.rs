@@ -810,9 +810,12 @@ impl<W> Desks<W> {
 
     /// Màn hình mà cửa sổ toàn màn hình `id` phủ: cửa sổ tự do (Desktop 3, lớp nổi) trên màn hình
     /// đang chứa nó, cửa sổ Desktop 1, 2 trên màn hình chính (`screens[0]`, không có thì `usable`).
+    /// Cửa sổ của màn hình phụ chưa có chỗ (xin toàn màn hình ngay lúc mở, chưa qua lần commit đầu):
+    /// màn hình phụ đó, không phải màn hình chính.
     pub fn fullscreen_screen(&self, id: WinId, usable: Rectangle32, screens: &[Rectangle32]) -> Rectangle32 {
         let main = screens.first().copied().unwrap_or(usable);
-        let Some(g) = self.float_of(id).and_then(|f| f.geo(id)) else { return main };
+        let geo = self.float_of(id).and_then(|f| f.geo(id)).or_else(|| self.side_of(id).and_then(|n| self.side_area(n)));
+        let Some(g) = geo else { return main };
         let geos: Vec<Geo> = screens.iter().map(|r| float_area(*r)).collect();
         layout::area_for(g, &geos).map_or(main, from_geo)
     }
@@ -1336,5 +1339,19 @@ mod tests {
         assert!(!shown.iter().any(|(w, _)| *w == other), "cửa sổ khác của màn hình phụ bị che");
         assert!(shown.iter().any(|(w, _)| *w == main), "màn hình chính vẫn hiện");
         assert!(!d.fullscreen_covers(rect(FULL.0, FULL.1, FULL.2, FULL.3)), "thanh bar không ẩn");
+    }
+
+    #[test]
+    fn fullscreen_from_the_start_on_the_side_screen_stays_there() {
+        // `mpv --fs` mở khi con trỏ ở màn hình phụ: toàn màn hình trước lần commit đầu (chưa có chỗ).
+        let mut d = Desks::new();
+        with_side(&mut d);
+        let main = open(&mut d, "main");
+        let video = d.add("video");
+        d.place_side(video, "HDMI-A-1");
+        d.set_fullscreen(video, true);
+        let shown = visible2(&mut d);
+        assert!(shown.contains(&(video, rect(SIDE.0, SIDE.1, SIDE.2, SIDE.3))), "{shown:?}");
+        assert!(shown.iter().any(|(w, _)| *w == main), "màn hình chính vẫn hiện");
     }
 }

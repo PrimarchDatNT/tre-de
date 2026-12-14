@@ -9,7 +9,8 @@
 //!
 //! Thời gian dựng cảnh gồm cả chép ảnh của app vẽ bằng CPU lên GPU (đầu lần vẽ). Phần GPU vẽ sau khi CPU
 //! xong đo bằng fence của khung (`record_gpu`), cũng giữ đỉnh giảm dần: chừa đỉnh đó cộng `FLIP_MARGIN`.
-//! Chưa đo được (GPU không xuất được fence, hay khung chưa phải vẽ lần nào) thì chừa `GPU_MARGIN` như cũ.
+//! Chưa đo khung nào thì chừa `GPU_MARGIN` như cũ. Driver không xuất được fence thì Smithay chờ GPU xong
+//! ngay trong lần dựng cảnh (glFinish): phần GPU nằm trong thời gian dựng, GPU đo ra bằng 0.
 //! Màn 4K, app gửi cả cửa sổ: chép ảnh 4–6 ms, GPU 1–2 ms, nên một khoản cố định là không đủ.
 
 use std::time::{Duration, Instant};

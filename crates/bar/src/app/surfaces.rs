@@ -617,6 +617,11 @@ impl Bar {
     /// bảo compositor đổi sang chế độ kế tiếp (như KDE). Dưới hai màn hình thì không mở.
     pub(super) fn show_picker(&mut self) {
         if self.outputs.len() < 2 {
+            // Danh sách màn hình chỉ được hỏi khi mở trang Display hay cửa sổ này, nên có thể chưa có
+            // (vừa đăng nhập) hay đã cũ (vừa cắm màn hình): hỏi lại, đủ hai màn hình thì mở ở
+            // `outputs_received`.
+            self.picker_wanted = true;
+            self.request_outputs();
             return;
         }
         // Đang mở: đổi vòng chế độ (compositor báo lại danh sách màn hình qua `outputs_received`,

@@ -86,6 +86,13 @@ impl Comp {
             Action::Desk(d) => self.desks.set_desk(d),
             Action::Terminal => spawn_terminal(&mut *self.launcher, self.config.terminal.as_deref()),
             Action::Taskman => {
+                // Đang mở (kể cả đang thu nhỏ hay đang treo): đưa cửa sổ đó ra trước. tre-taskman chỉ
+                // cho một cửa sổ mỗi lúc, mở thêm thì tiến trình mới thoát ngay: phím tắt vô tác dụng.
+                let open = self.desks.windows().map(|(id, _)| *id).find(|&id| self.window_app_id(id) == "tre-taskman");
+                if let Some(id) = open {
+                    self.activate_window(id);
+                    return;
+                }
                 // Trình quản lý tiến trình: tiến trình riêng của nó, mở bằng Ctrl+Shift+Esc.
                 let mut cmd = std::process::Command::new("tre-taskman");
                 if self.launcher.spawn(&mut cmd).is_err() {

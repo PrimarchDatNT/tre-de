@@ -86,8 +86,10 @@ echo "Đang chạy $copies bản build TRE và ${#cmds[@]} lệnh thêm; log ở
 wait "${pids[@]}" || true
 sleep 5 # bắt nốt `tre --stats` sau khi build xong
 
-max() { sort -k"$1" -g "$out/samples.txt" | tail -n 1 | cut -d' ' -f"$1"; }
-min() { sort -k"$1" -g "$out/samples.txt" | head -n 1 | cut -d' ' -f"$1"; }
+# LC_ALL=C: với LC_NUMERIC=vi_VN (dấu phẩy thập phân) `sort -g` chỉ đọc phần nguyên, xếp sai số lẻ
+# (lapHP từng báo RAM còn 3.8 GB trong khi mẫu thấp nhất là 3.2).
+max() { LC_ALL=C sort -k"$1" -g "$out/samples.txt" | tail -n 1 | cut -d' ' -f"$1"; }
+min() { LC_ALL=C sort -k"$1" -g "$out/samples.txt" | head -n 1 | cut -d' ' -f"$1"; }
 echo
 cat "$out/done.txt"
 echo "Áp lực cao nhất (PSI some avg10): RAM $(max 2)%, CPU $(max 3)%"

@@ -45,6 +45,7 @@ use smithay::wayland::input_method::InputMethodManagerState;
 use smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 use smithay::wayland::xdg_foreign::XdgForeignState;
+use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
 use smithay::wayland::session_lock::SessionLockManagerState;
 use smithay::wayland::text_input::TextInputManagerState;
 use smithay::wayland::viewporter::ViewporterState;
@@ -272,6 +273,9 @@ impl Comp {
         // App xin đưa cửa sổ ra trước (bấm biểu tượng ở khay, mở lại app đang chạy…): `state::launch`.
         let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
         let xdg_foreign_state = XdgForeignState::new::<Self>(&dh);
+        // Nhãn cửa sổ (xdg-toplevel-tag): chưa dùng, nhưng thiếu nó thì Spectacle trên KWindowSystem
+        // 6.31 chết lúc mở màn chọn vùng (`wayland::xdg_toplevel_tag`).
+        XdgToplevelTagManager::new::<Self>(&dh);
 
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
         // Bàn phím và chuột luôn có. Compositor thật trên phần cứng sẽ theo dõi thiết bị cắm/rút.

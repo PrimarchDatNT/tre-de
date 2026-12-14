@@ -772,6 +772,8 @@ code của niri.
   mọi cửa sổ mở ra đúng cỡ màn hình (kiểu toàn màn hình của game X11 cũ). Như KWin, compositor chỉ
   coi cửa sổ không viền là toàn màn hình; cửa sổ X11 xin có viền thì được phóng to, vẫn có thanh
   tiêu đề và thanh bar (`wayland/xdg_shell.rs`, `keeps_initial_fullscreen`).
+- xdg-toplevel-tag: nhận nhãn cửa sổ app gửi (chưa dùng). Phải có vì KWindowSystem 6.31 gửi nhãn
+  mà không kiểm compositor có giao thức này không: thiếu nó Spectacle chết lúc mở màn chọn vùng.
 - xdg-activation: app xin đưa cửa sổ ra trước thì sang desktop chứa nó và chọn nó, nhưng chỉ khi
   người dùng muốn (vừa bấm vào thanh bar, app mở từ menu ứng dụng, hoặc app đang giữ bàn phím),
   để app không tự giành bàn phím (`state/launch.rs`).

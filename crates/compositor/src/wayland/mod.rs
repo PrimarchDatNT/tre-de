@@ -14,3 +14,4 @@ pub mod seat;
 mod session_lock;
 mod xdg_foreign;
 mod xdg_shell;
+mod xdg_toplevel_tag;

@@ -74,6 +74,8 @@ pub fn run() -> Result<(), Error> {
         // Dịch vụ D-Bus cho Spectacle (chụp màn hình). Mở sau mọi lần đặt biến môi trường ở trên:
         // zbus chạy thêm luồng, mà đặt biến môi trường chỉ an toàn khi còn một luồng.
         crate::services::screenshot::start(&event_loop.handle());
+        // Kho khoá: Brave/Chrome chỉ chờ nó 3 giây lúc khởi động (services/secret_warm.rs).
+        crate::services::secret_warm::start();
         schedule_autostart(&event_loop.handle(), &mut data.state, has_bar);
         // Tự khoá khi không dùng máy (chạy lồng thì để desktop bên ngoài lo việc này).
         if lock_after > 0 {

@@ -15,7 +15,8 @@ vkbd/              Bàn phím và chuột ảo (zwp_virtual_keyboard_v1, zwlr_vi
 stress.sh          Chạy trên máy thật, trong phiên TRE: ép CPU và RAM bằng vài bản build sạch song song
                    (thêm build Gradle bằng -c để đầy RAM), rồi báo áp lực đạt được và các lần
                    compositor đứng hình kèm lý do. tools/stress.sh -h
-                   Kết quả trên HP: stress-hp-2026-12-15.md
+                   Kết quả trên HP: stress-hp-2026-12-15.md; trên desktop (buffer GPU của app
+                   bị đẩy ra zram): stress-desktop-2026-12-15.md
 ```
 
 ## Dựng máy ảo (một lần)

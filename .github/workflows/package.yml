@@ -25,7 +25,7 @@ jobs:
         run: |
           source packaging/arch/PKGBUILD
           # Font và terminal dự phòng chỉ cần lúc chạy, không cần lúc dựng.
-          mapfile -t build_deps < <(printf '%s\n' "${makedepends[@]}" "${depends[@]}" \
+          mapfile -t build_deps < <(printf '%s\n' "${makedepends[@]}" "${checkdepends[@]}" "${depends[@]}" \
             | grep -vE '^(ttf-|konsole$)' | sed 's/[<>=].*//')
           echo "Cài: ${build_deps[*]}"
           pacman -S --noconfirm --needed "${build_deps[@]}"

@@ -8,9 +8,12 @@
 //! trang nhớ của nó dễ bị đẩy ra khỏi RAM; lúc cần thì phải đọc lại từ ổ đĩa đang bận.
 //!
 //! Sau khi vào phiên, sau khi mở khoá màn hình và sau mỗi lần mở app từ menu ứng dụng, luồng này
-//! hỏi kho khoá vài giây một lần trong `WINDOW` (đúng các lời gọi Chromium dùng: mở phiên "plain",
-//! tìm mục theo schema của Chromium, đóng phiên; không đọc khoá nào). Trả lời chậm thì ghi vào log
-//! phiên để đối chiếu khi lại có người mất đăng nhập.
+//! hỏi kho khoá vài giây một lần trong `WINDOW`, bằng đúng chuỗi lời gọi Chromium dùng (`ask`). Trả
+//! lời chậm thì ghi vào log phiên, kèm lời gọi lâu nhất, để đối chiếu khi lại có người mất đăng nhập.
+//!
+//! Phải đủ cả chuỗi: mỗi lời gọi chạy phần code và dữ liệu riêng của ksecretd. Đợt ép tải 9 trên lapHP
+//! (16-12-2026): chỉ giữ nóng OpenSession, SearchItems, Close mỗi 2 s thì ReadAlias của lần hỏi kiểu
+//! Chromium ngay sau đó vẫn mất 8 s; bỏ lạnh 3 phút thì 2,4–5,6 s.
 
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -30,7 +33,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 const SERVICE: &str = "org.freedesktop.secrets";
 const SERVICE_PATH: &str = "/org/freedesktop/secrets";
 const SERVICE_IFACE: &str = "org.freedesktop.Secret.Service";
+const COLLECTION_IFACE: &str = "org.freedesktop.Secret.Collection";
 const SESSION_IFACE: &str = "org.freedesktop.Secret.Session";
+const PROPERTIES_IFACE: &str = "org.freedesktop.DBus.Properties";
 /// Schema Chromium ghi khoá "Safe Storage" (Brave, Chrome, Chromium, app Electron dùng chung).
 const CHROMIUM_SCHEMA: &str = "chrome_libsecret_os_crypt_password_v2";
 
@@ -110,11 +115,16 @@ fn run(kicks: Receiver<()>) {
         }
         let started = Instant::now();
         match ask(&mut conn) {
-            Ok(()) => {
+            Ok(slowest) => {
                 said_missing = false;
                 let took = started.elapsed();
                 if took >= SLOW {
-                    eprintln!("Kho khoá (Secret Service) trả lời chậm: {} ms.", took.as_millis());
+                    eprintln!(
+                        "Kho khoá (Secret Service) trả lời chậm: {} ms, lâu nhất {} {} ms (Brave chỉ chờ mỗi lời gọi 3 s).",
+                        took.as_millis(),
+                        slowest.method,
+                        slowest.took.as_millis()
+                    );
                 }
             }
             Err(Missing) => {
@@ -144,32 +154,81 @@ enum AskError {
 use AskError::{Failed, Missing};
 
 
-/// Mở phiên "plain", tìm mục theo schema của Chromium, đóng phiên: như Chromium làm trước khi đọc
-/// khoá, chỉ không đọc khoá.
-fn ask(conn: &mut Option<Connection>) -> Result<(), AskError> {
+/// Lời gọi lâu nhất của một lần hỏi.
+#[derive(Clone, Copy, Debug, Default)]
+struct Slowest {
+    method: &'static str,
+    took: Duration,
+    /// Số lời gọi đã làm (đủ chuỗi là 9).
+    calls: u8,
+}
+
+/// Hỏi kho khoá đúng như Chromium lúc khởi động (`freedesktop_secret_key_provider.cc`): ReadAlias
+/// "default", Get Label của kho đó, Unlock kho, OpenSession "plain", SearchItems trong kho, Unlock mục,
+/// GetSecrets, Close. Khác Chromium:
+/// - hỏi thêm Locked và thôi nếu kho đang khoá: không bao giờ gọi Prompt (hộp thoại mở khoá);
+/// - không có kho mặc định hay không có mục nào thì thôi, không tạo gì;
+/// - tìm theo schema Chromium (Brave, Chrome, app Electron) thay vì tên một app;
+/// - câu trả lời của GetSecrets (có khoá trong đó) bị bỏ ngay, không đọc ra.
+fn ask(conn: &mut Option<Connection>) -> Result<Slowest, AskError> {
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
     if conn.is_none() {
         let built = zbus::blocking::connection::Builder::session().and_then(|b| b.method_timeout(CALL_TIMEOUT).build());
         *conn = Some(built.map_err(Failed)?);
     }
-    let Some(c) = conn.as_ref() else { return Ok(()) };
-    let reply = call(c, SERVICE_PATH, SERVICE_IFACE, "OpenSession", &("plain", Value::from("")))?;
+    let Some(c) = conn.as_ref() else { return Ok(Slowest::default()) };
+    let mut a = Asker { c, slowest: Slowest::default() };
+    let collection: OwnedObjectPath = a.call(SERVICE_PATH, SERVICE_IFACE, "ReadAlias", &("default",))?.body().deserialize().map_err(Failed)?;
+    if collection.as_str() == "/" {
+        return Ok(a.slowest);
+    }
+    let path = collection.as_str();
+    a.call(path, PROPERTIES_IFACE, "Get", &(COLLECTION_IFACE, "Label"))?;
+    let locked: OwnedValue = a.call(path, PROPERTIES_IFACE, "Get", &(COLLECTION_IFACE, "Locked"))?.body().deserialize().map_err(Failed)?;
+    if bool::try_from(locked).unwrap_or(true) {
+        return Ok(a.slowest);
+    }
+    a.call(SERVICE_PATH, SERVICE_IFACE, "Unlock", &(vec![collection.clone()],))?;
+    let reply = a.call(SERVICE_PATH, SERVICE_IFACE, "OpenSession", &("plain", Value::from("")))?;
     let (_, session): (OwnedValue, OwnedObjectPath) = reply.body().deserialize().map_err(Failed)?;
     let attrs = std::collections::HashMap::from([("xdg:schema", CHROMIUM_SCHEMA)]);
-    let searched = call(c, SERVICE_PATH, SERVICE_IFACE, "SearchItems", &(attrs,));
-    let closed = call(c, session.as_str(), SESSION_IFACE, "Close", &());
-    searched?;
-    closed.map(|_| ())
+    let read: Result<(), AskError> = (|| {
+        let items: Vec<OwnedObjectPath> = a.call(path, COLLECTION_IFACE, "SearchItems", &(attrs,))?.body().deserialize().map_err(Failed)?;
+        let Some(item) = items.into_iter().next() else { return Ok(()) };
+        a.call(SERVICE_PATH, SERVICE_IFACE, "Unlock", &(vec![item.clone()],))?;
+        // Khoá nằm trong câu trả lời: bỏ ngay, không đọc.
+        a.call(SERVICE_PATH, SERVICE_IFACE, "GetSecrets", &(vec![item], session.clone()))?;
+        Ok(())
+    })();
+    let closed = a.call(session.as_str(), SESSION_IFACE, "Close", &());
+    read?;
+    closed?;
+    Ok(a.slowest)
 }
 
-fn call<B>(c: &Connection, path: &str, iface: &str, method: &str, body: &B) -> Result<zbus::Message, AskError>
-where
-    B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
-{
-    c.call_method(Some(SERVICE), path, Some(iface), method, body).map_err(|e| match &e {
-        zbus::Error::MethodError(name, _, _) if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" => Missing,
-        _ => Failed(e),
-    })
+/// Gọi kho khoá và nhớ lời gọi lâu nhất.
+struct Asker<'a> {
+    c: &'a Connection,
+    slowest: Slowest,
+}
+
+impl Asker<'_> {
+    fn call<B>(&mut self, path: &str, iface: &str, method: &'static str, body: &B) -> Result<zbus::Message, AskError>
+    where
+        B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        let started = Instant::now();
+        let reply = self.c.call_method(Some(SERVICE), path, Some(iface), method, body);
+        let took = started.elapsed();
+        self.slowest.calls += 1;
+        if took > self.slowest.took {
+            self.slowest = Slowest { method, took, ..self.slowest };
+        }
+        reply.map_err(|e| match &e {
+            zbus::Error::MethodError(name, _, _) if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" => Missing,
+            _ => Failed(e),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -227,7 +286,7 @@ mod tests {
             let t = Instant::now();
             let r = ask(&mut conn);
             println!("lần {i}: {} ms, {}", t.elapsed().as_millis(), match &r {
-                Ok(()) => "được".to_string(),
+                Ok(slowest) => format!("được, {} lời gọi, lâu nhất {} {} µs", slowest.calls, slowest.method, slowest.took.as_micros()),
                 Err(Missing) => "không có kho khoá".to_string(),
                 Err(Failed(e)) => format!("lỗi: {e}"),
             });

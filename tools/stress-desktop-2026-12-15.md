@@ -19,6 +19,7 @@ với `G='./gradlew assembleDebug --rerun-tasks --no-daemon -Pkotlin.compiler.ex
 | 2 | 12:45 | luồng chính của tre | 27% | 80% | 2,4 GB | 9,4 GB | 2067 ms, chờ khoá buffer GPU |
 | 3 | 12:56 | + buffer có chia sẻ không | 31% | 80% | 1,1 GB | 17,2 GB | 246 ms, chờ bộ nén zram (lúc rảnh) |
 | 4 | 13:07 | + app nào cùng dùng buffer | 38% | 84% | 1,8 GB | 18,8 GB | 322 ms, chờ bộ nén zram |
+| 5 | 13:21 | + app nào giữ khoá | 19% | 80% | 1,1 GB | 17,3 GB | 421 ms, chờ khoá buffer GPU (Telegram) |
 
 Dòng "Dựng cảnh lâu" lúc rảnh trong `session.log` không có giờ: xếp vào đợt theo thứ tự dòng và theo trace.
 
@@ -28,9 +29,10 @@ Kết luận:
   của chính nó từ swap.
 - **Đứng hình còn lại đều do buffer GPU bị đẩy ra zram**, thứ khoá bộ nhớ không với tới (i915 nhả buffer GPU
   ra swap khi thiếu RAM). Có ba dạng:
-  - *Chờ khoá buffer GPU mà app khác giữ* (`i915_gem_ww_ctx_backoff`): tới 2,1 s, nặng nhất. Đợt này không ghi
-    được app giữ khoá đang làm gì; theo trace 14/12 (CLAUDE.md, "Giật cả màn hình do kernel") là app đang gửi
-    lệnh GPU và nạp lại buffer của nó từ swap trong lúc giữ khoá.
+  - *Chờ khoá buffer GPU mà app khác giữ* (`i915_gem_ww_ctx_backoff`): tới 2,1 s, nặng nhất. Đợt 5 đo được
+    app giữ khoá: chủ yếu Telegram (20 trên 24 lần, 1711 trên 1852 ms), rồi claude-sessions. Trong lúc giữ khoá
+    buffer, app đó đang ở giữa lệnh gửi GPU của nó và nạp lại buffer GPU của chính nó từ zram (lần 420 ms:
+    419 ms nạp, 178 MB đọc từ zram); compositor cần khoá buffer cửa sổ của app để vẽ nên đứng chờ theo.
   - *Chạy trong kernel*: 43–452 ms, chính compositor nạp lại buffer GPU từ zram. Phần lớn là **buffer của
     app** gửi sang qua dmabuf (Slack, Telegram, Brave, claude-sessions), chỉ 13–22% thời gian là buffer riêng
     của compositor.
@@ -104,10 +106,40 @@ khác cùng dùng:
 Không app nào đặc biệt: app nào có cửa sổ được vẽ lại sau khi buffer của nó đã bị đẩy ra zram thì
 compositor phải nạp lại buffer đó. Slack nặng nhất vì mỗi buffer của nó lớn.
 
+## Đợt 5: app nào giữ khoá (13:21)
+
+Ghi `sched_switch` và `sched_waking` của luồng chính tre, mỗi sự kiện kèm stack (trigger
+`-R 'stacktrace if prev_pid == <tid>'` và `-R 'stacktrace if pid == <tid>'`), cùng `gp_in` / `gp_out` và các
+lần đọc zram (`block:block_bio_queue` lọc `rwbs ~ "R*"`) của mọi tiến trình. Kẻ đánh thức tre sau một lần
+ngủ chờ khoá là kẻ vừa nhả khoá; trong khoảng tre chờ, xem kẻ đó nạp buffer GPU và đọc zram bao nhiêu.
+
+Lâu nhất trong `tre --stats`: dựng cảnh 420,6 ms và 419,9 ms, chờ khoá buffer GPU. Trong 5,5 phút, luồng
+chính ngủ chờ khoá buffer GPU 24 lần, tổng 1852 ms:
+
+| Kẻ nhả khoá | Số lần | Tổng tre chờ | Lâu nhất |
+|---|---|---|---|
+| Telegram (luồng chính) | 20 | 1711 ms | 420 ms (ba lần 418–420 ms) |
+| claude-sessions | 3 | 141 ms | 131 ms |
+| Brave (tiến trình GPU) | 1 | 0,2 ms | 0,2 ms |
+
+Mọi lần chờ lâu cùng một dạng (lần 420 ms):
+
+1. tre gửi lệnh vẽ (`i915_gem_do_execbuffer`), cần khoá buffer cửa sổ Telegram mà Telegram đang giữ, nên ngủ ở
+   `__ww_mutex_lock ← i915_gem_ww_ctx_backoff`.
+2. Luồng chính Telegram đang ở giữa lệnh gửi GPU của nó, đã khoá các buffer. Vẫn giữ khoá, nó nạp trang buffer
+   GPU 14 lần, mất 419 ms trên 420 ms, đọc 45 nghìn trang (178 MB) từ zram; buffer lớn nhất 256 MiB.
+3. Telegram nhả khoá ở `i915_gem_ww_ctx_fini ← i915_gem_do_execbuffer` và đánh thức tre.
+
+Các lần 419 ms, 418 ms, 222 ms của Telegram và 131 ms của claude-sessions (nạp lại buffer 35,5 MiB của nó,
+đọc 18,8 nghìn trang) đều như vậy. Các lần chờ 16–43 ms của Telegram có nạp trang nhưng không đọc zram.
+
+Chuỗi nguyên nhân từ trace 14/12 (CLAUDE.md, "Giật cả màn hình do kernel") giờ đo được đủ: máy thiếu RAM thì
+i915 đẩy buffer GPU của app ra zram; app gửi lệnh vẽ tiếp thì nạp lại chúng trong lúc giữ khoá; compositor cần
+khoá buffer cửa sổ của app đó để vẽ màn hình nên đứng chờ theo, cả màn hình đứng.
+
 ## Còn để ngỏ
 
-- **App giữ khoá trong các lần chờ 0,9–2,1 s:** trace đợt 2–4 chỉ ghi phía compositor. Muốn biết thì ghi
-  thêm `sched_switch` / `sched_waking` của luồng chính kèm stack như trace 14/12.
+- **Buffer 256 MiB của Telegram:** chưa biết là gì; nó nằm trong mọi lệnh gửi GPU lâu của Telegram.
 - **Ba buffer 64 MiB của Slack:** chưa ghi lúc đó cửa sổ Slack có đang hiện hay không.
 - **Bộ nhớ GPU từng app qua fdinfo DRM:** trên kernel 7.3 với i915, `drm-resident-system0` báo 0 cả với cửa
   sổ đang hiện, nên không dùng được để xem app nào bị đẩy ra zram.
@@ -116,5 +148,6 @@ compositor phải nạp lại buffer đó. Slack nặng nhất vì mỗi buffer 
 - **Giảm việc đẩy buffer GPU ra zram** (`vm.watermark_scale_factor`, THP defrag, swappiness): chưa thử.
 
 Log ở `~/.cache/tre-stress/` trên máy này: các đợt `20261215-123904`, `20261215-124547`, `20261215-125624`,
-`20261215-130747`; trace và script ghi (`run.sh`, `root.sh` chạy bằng pkexec) cùng script phân tích ở
-`trace-124510` (đợt 2), `owner-125556` (đợt 3), `app-130741` (đợt 4).
+`20261215-130747`, `20261215-132155`; trace và script ghi (`run.sh`, `root.sh` chạy bằng pkexec) cùng script
+phân tích ở `trace-124510` (đợt 2), `owner-125556` (đợt 3), `app-130741` (đợt 4), `lock-132148` (đợt 5,
+`lock.py`).

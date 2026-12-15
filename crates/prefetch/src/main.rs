@@ -94,10 +94,10 @@ fn boot() -> i32 {
             // Màn hình đăng nhập đang chờ đúng các file này (driver đồ hoạ): đọc ở mức ưu tiên thường như
             // chính nó đọc. Ở mức thấp nhất thì phải nhường đĩa cho các dịch vụ đang khởi động: trên
             // lapHP phần này không làm màn đăng nhập nạp driver nhanh hơn (9,4 giây thành 9,0).
-            set_io_priority(false);
+            set_io_priority(IoPriority::Normal);
             let mut report = replay::replay(&greeter);
             log_replay(Some("màn hình đăng nhập"), &report);
-            set_io_priority(true);
+            set_io_priority(IoPriority::Idle);
             if !report.short_of_memory {
                 let part = replay::replay(&early);
                 log_replay(Some("tới 30 giây sau khi vào phiên"), &part);
@@ -105,7 +105,7 @@ fn boot() -> i32 {
             }
             if !report.short_of_memory {
                 preload_favorites();
-                set_io_priority(true);
+                set_io_priority(IoPriority::Idle);
                 let part = replay::replay(&late);
                 log_replay(Some("từ 30 giây sau khi vào phiên"), &part);
                 report.add(part);
@@ -146,7 +146,7 @@ fn preload_favorites() {
             println!("{app}: gói lớn hơn phần còn lại ({:.0} MB): không đọc trước lúc khởi động.", mb(budget));
             continue;
         }
-        set_io_priority(true);
+        set_io_priority(IoPriority::Idle);
         let r = replay::replay(&entries[..n]);
         budget = budget.saturating_sub(r.bytes);
         println!(
@@ -202,7 +202,7 @@ fn replay_cmd() -> i32 {
 
 #[cfg(target_os = "linux")]
 fn run_record(now: bool, window: Duration) -> i32 {
-    set_io_priority(true);
+    set_io_priority(IoPriority::Idle);
     let opts = record::Options { now, window, give_up: GIVE_UP, skip_dir: STATE_DIR.into() };
     println!("Ghi lại các file được đọc tới {} giây sau khi vào phiên.", window.as_secs());
     let mut entries = match record::record(&opts) {
@@ -228,7 +228,7 @@ fn run_record(now: bool, window: Duration) -> i32 {
 
 #[cfg(target_os = "linux")]
 fn run_replay(entries: &[pack::Entry]) -> replay::Report {
-    set_io_priority(true);
+    set_io_priority(IoPriority::Idle);
     let r = replay::replay(entries);
     log_replay(None, &r);
     save_last_replay(&r);
@@ -426,16 +426,34 @@ fn max_bytes() -> u64 {
     (ram / 4).clamp(64 << 20, 1536 << 20)
 }
 
-/// Mức ưu tiên đọc đĩa của luồng đang chạy: `idle` thì lớp "idle" (chỉ đọc khi không ai khác cần
-/// đĩa: lúc vào phiên, lúc ghi), không thì lớp thường, mức giữa (đọc trước cho app người dùng vừa mở).
+/// Mức ưu tiên đọc đĩa của luồng đọc trước.
+#[derive(Clone, Copy)]
+enum IoPriority {
+    /// Lớp thường, mức giữa, như mọi tiến trình: gói của màn hình đăng nhập (lúc đó chưa ai khác cần
+    /// đĩa).
+    Normal,
+    /// Lớp thường, mức thấp nhất: đọc trước cho app người dùng vừa mở. Vẫn đọc được khi đĩa bận,
+    /// nhưng với BFQ (lập lịch đĩa của ổ quay) chỉ được một phần tư lượt đọc so với tiến trình ở mức
+    /// giữa. Trên lapHP (15-12-2026) ksecretd không kịp trả lời Brave trong 3 giây (Brave coi như không
+    /// có khoá, mất hết cookie) đúng lúc đang đọc trước 600 MB cho hai app ở mức giữa.
+    BelowNormal,
+    /// Lớp "idle": chỉ đọc khi không ai khác cần đĩa (lúc vào phiên, lúc ghi).
+    Idle,
+}
+
+/// Đặt mức ưu tiên đọc đĩa của luồng đang chạy.
 #[cfg(target_os = "linux")]
-fn set_io_priority(idle: bool) {
+fn set_io_priority(prio: IoPriority) {
     const IOPRIO_WHO_PROCESS: libc::c_long = 1;
-    const IOPRIO_IDLE: libc::c_long = 3 << 13;
-    const IOPRIO_BEST_EFFORT_4: libc::c_long = (2 << 13) | 4;
-    let prio = if idle { IOPRIO_IDLE } else { IOPRIO_BEST_EFFORT_4 };
+    const CLASS_BEST_EFFORT: libc::c_long = 2 << 13;
+    const CLASS_IDLE: libc::c_long = 3 << 13;
+    let value = match prio {
+        IoPriority::Normal => CLASS_BEST_EFFORT | 4,
+        IoPriority::BelowNormal => CLASS_BEST_EFFORT | 7,
+        IoPriority::Idle => CLASS_IDLE,
+    };
     // An toàn: chỉ đổi mức ưu tiên đọc đĩa của chính luồng này (who = 0).
-    unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0 as libc::c_long, prio) };
+    unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0 as libc::c_long, value) };
 }
 
 fn unix_now() -> u64 {

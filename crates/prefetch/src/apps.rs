@@ -9,7 +9,8 @@
 //! - app chưa có gói (hay gói đã cũ): ghi lại các file nó đọc trong 30 giây đầu (tiến trình PID và
 //!   con cháu của nó, cộng chương trình và thư viện nó ánh xạ), lưu thành gói của app;
 //! - có gói: đọc trước gói đó ngay lúc app đang khởi động, theo thứ tự trên đĩa, ở mức ưu tiên đọc đĩa
-//!   bình thường (người dùng đang chờ app này). App cần tới file nào thì phần lớn đã nằm sẵn trong RAM.
+//!   thấp nhất của lớp thường: vẫn đọc khi đĩa bận (người dùng đang chờ app này), nhưng nhường phần
+//!   lớn lượt đọc cho tiến trình khác. App cần tới file nào thì phần lớn đã nằm sẵn trong RAM.
 //!
 //! Gói ở /var/lib/tre/prefetch/apps/APP (chỉ root đọc được), cùng dạng với gói lúc vào phiên.
 //!
@@ -129,12 +130,18 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
     (r == 0).then_some(cred.uid)
 }
 
+/// Mỗi lúc chỉ đọc trước cho một app. Hai app mở cùng lúc (lapHP 15-12-2026: Telegram và web app
+/// Brave, 162 MB và 435 MB) thì hai luồng đọc xen nhau, đầu đọc nhảy qua lại giữa hai gói, đĩa bận
+/// liền 37 giây, và mỗi luồng tự cho mình nửa phần RAM còn dùng được.
+static REPLAYING: Mutex<()> = Mutex::new(());
+
 /// Ghi hay đọc trước cho app vừa mở.
 fn handle(pid: u32, app: &str) {
     let path = Path::new(DIR).join(app);
     match crate::load_pack_at(&path) {
         Some((entries, age)) if age < crate::MAX_AGE => {
-            crate::set_io_priority(false);
+            let _one = REPLAYING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            crate::set_io_priority(crate::IoPriority::BelowNormal);
             let r = replay::replay(&entries);
             println!(
                 "{app}: đọc trước {} file, {:.1} MB trong {:.1} giây ({} file đã đổi, {} file không còn).{}",
@@ -151,7 +158,7 @@ fn handle(pid: u32, app: &str) {
             }
         }
         _ => {
-            crate::set_io_priority(true);
+            crate::set_io_priority(crate::IoPriority::Idle);
             println!("{app}: ghi lại các file được đọc trong {} giây đầu.", WINDOW.as_secs());
             let opts = record::AppOptions { root: pid, window: WINDOW, skip_dir: crate::STATE_DIR.into() };
             let mut entries = match record::record_app(&opts) {

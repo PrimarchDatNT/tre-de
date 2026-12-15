@@ -434,8 +434,9 @@ enum IoPriority {
     Normal,
     /// Lớp thường, mức thấp nhất: đọc trước cho app người dùng vừa mở. Vẫn đọc được khi đĩa bận,
     /// nhưng với BFQ (lập lịch đĩa của ổ quay) chỉ được một phần tư lượt đọc so với tiến trình ở mức
-    /// giữa. Trên lapHP (15-12-2026) ksecretd không kịp trả lời Brave trong 3 giây (Brave coi như không
-    /// có khoá, mất hết cookie) đúng lúc đang đọc trước 600 MB cho hai app ở mức giữa.
+    /// giữa. Trên lapHP (15-12-2026) đọc trước 600 MB cho hai app ở mức giữa xong lúc 23:28:41; 13 giây
+    /// sau ksecretd không trả lời Brave trong 3 giây (Brave coi như không có khoá, mất hết cookie).
+    /// Chưa rõ đọc trước có góp phần không (đẩy trang nhớ của ksecretd ra khỏi RAM?).
     BelowNormal,
     /// Lớp "idle": chỉ đọc khi không ai khác cần đĩa (lúc vào phiên, lúc ghi).
     Idle,

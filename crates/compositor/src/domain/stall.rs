@@ -195,9 +195,30 @@ pub fn memory_pressure(psi: &str) -> Option<f32> {
     line.split_whitespace().find_map(|f| f.strip_prefix("avg10="))?.parse().ok()
 }
 
+/// Áp lực RAM (`memory_pressure`, %) từ mức này thì coi là thiếu RAM. Ép tải trên desktop
+/// (tools/stress-desktop-2026-12-15.md): các lần đứng hình vì nạp lại buffer GPU từ swap đi cùng áp
+/// lực 17–38%; máy rảnh 0–7%, kể cả lúc zram còn giữ 22 GB sau đợt ép.
+pub const LOW_MEMORY_ON: f32 = 10.0;
+/// Đang thiếu RAM thì áp lực xuống dưới mức này mới thôi, không bật tắt liên tục quanh một mức.
+pub const LOW_MEMORY_OFF: f32 = 5.0;
+
+/// Còn thiếu RAM không, theo áp lực `avg10` vừa đọc và lần trước `was`.
+pub fn memory_low(was: bool, avg10: f32) -> bool {
+    avg10 >= if was { LOW_MEMORY_OFF } else { LOW_MEMORY_ON }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn low_memory_turns_on_and_off_at_different_levels() {
+        assert!(!memory_low(false, 9.9));
+        assert!(memory_low(false, 10.0));
+        // Đang thiếu: 6% vẫn còn thiếu, dưới 5% mới thôi.
+        assert!(memory_low(true, 6.0));
+        assert!(!memory_low(true, 4.9));
+    }
 
     fn s(state: char, wchan: &str) -> Sample {
         Sample { state, wchan: wchan.to_string(), times: Times::default() }

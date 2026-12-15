@@ -301,6 +301,7 @@ fn every_second(handle: &LoopHandle<'static, LoopData>, mut bar: Option<crate::s
         data.state.xwayland_check();
         data.state.launcher.reap();
         data.state.send_idle_frames();
+        data.state.check_memory();
         TimeoutAction::ToDuration(every)
     });
     if timer.is_err() {

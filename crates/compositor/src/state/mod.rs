@@ -27,7 +27,7 @@ use smithay::backend::renderer::element::solid::{SolidColorBuffer, SolidColorRen
 use smithay::desktop::{PopupManager, Space, Window};
 use smithay::input::{Seat, SeatState};
 use smithay::reexports::calloop::generic::Generic;
-use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode as LoopMode, PostAction};
+use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode as LoopMode, PostAction, RegistrationToken};
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
 use smithay::utils::{Logical, Point};
@@ -93,6 +93,9 @@ pub const REPEAT_RATE: u64 = 25;
 
 pub struct Comp {
     pub start_time: Instant,
+    /// Có khi máy đang thiếu RAM (`check_memory`, mỗi giây): timer báo vẽ thưa cho cửa sổ bị che
+    /// (`send_covered_frames`).
+    pub low_memory: Option<RegistrationToken>,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
     pub loop_handle: LoopHandle<'static, LoopData>,
@@ -287,6 +290,7 @@ impl Comp {
 
         Self {
             start_time: Instant::now(),
+            low_memory: None,
             socket_name,
             display_handle: dh,
             loop_handle: event_loop.handle(),

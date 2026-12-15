@@ -84,6 +84,15 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   đặt trong PKGBUILD): cùng phép thử nặng hơn (áp lực RAM 78%) không còn lần nào chờ ổ, lâu nhất 68 ms
   (chờ CPU); giá là ~75 MB RAM luôn bị giữ (`VmLck` báo lớn hơn nhiều vì tính cả vùng mới đặt chỗ).
 
+- **Thiếu RAM thì cửa sổ bị che vẽ thưa (0.58.0).** Áp lực RAM từ 10% (`stall::memory_low`, thôi dưới
+  5%): `send_frames` bỏ qua cửa sổ không được chọn mà có cửa sổ đè lên, timer 200 ms
+  (`send_covered_frames`, chỉ có lúc thiếu RAM) báo vẽ cho chúng. Báo theo timer chứ không theo lần vẽ:
+  giữ lại báo vẽ của lần vẽ thì app bị che có thể chờ mãi khi không còn gì khác làm màn hình vẽ lại (như
+  lỗi đứng video của 0.26.5). Đo ở TRE lồng, áp lực thật 27%: foot bị che từ 60 xuống 5 commit/giây. App
+  bớt vẽ thì bớt lần compositor chờ khoá buffer GPU: đây là giả thuyết, chưa đo trên phiên thật. Không giúp
+  khi áp lực thấp mà buffer của app đã nằm sẵn trong zram (Telegram giật lúc máy rảnh, áp lực 0–7%, sau
+  một đợt ép): mở lại app đó.
+
 ## Nhiều màn hình (0.49.1, 0.50.0)
 
 - **Báo vẽ (frame callback) chỉ từ màn hình chính của bề mặt.** `Comp::send_frames(output)` chạy sau

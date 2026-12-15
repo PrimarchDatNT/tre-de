@@ -4,7 +4,8 @@
 
 use std::time::Duration;
 
-use smithay::desktop::layer_map_for_output;
+use smithay::desktop::{Window, layer_map_for_output};
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::backend::renderer::element::{RenderElementStates, default_primary_scanout_output_compare};
 use smithay::desktop::utils::{send_frames_surface_tree, surface_primary_scanout_output, update_surface_primary_scanout_output};
 use smithay::output::Output;
@@ -12,13 +13,26 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{SurfaceData, with_states};
 use smithay::wayland::seat::WaylandFocus;
 
+use crate::domain::stall;
 use crate::render::cursor::PointerLook;
 use crate::render::elements::Scene;
 use crate::state::Comp;
+use crate::state::desks::Rectangle32;
 
 /// Bề mặt không hiện trên màn hình nào (bị che kín, ở desktop đang ẩn mà vẫn trong space…) vẫn được
 /// báo vẽ, nhưng thưa: mỗi chừng này một lần (như anvil, niri), để app không đứng chờ mãi.
 const FRAME_THROTTLE: Duration = Duration::from_millis(995);
+
+/// Lúc thiếu RAM, cửa sổ không được chọn mà bị cửa sổ khác che (một phần) chỉ được báo vẽ mỗi chừng
+/// này một lần (5 khung/giây, `send_covered_frames`): app bớt vẽ nên bớt đụng tới buffer GPU đã bị
+/// đẩy ra swap. Nạp lại chúng là lúc app giữ khoá buffer, compositor vẽ cửa sổ đó phải đứng chờ
+/// (tools/stress-desktop-2026-12-15.md).
+const COVERED_EVERY: Duration = Duration::from_millis(200);
+
+/// Theo thứ tự chồng (dưới trước): khung nào có một khung nằm trên đè lên (chỉ chạm cạnh thì không).
+fn covered(geos: &[Rectangle32]) -> Vec<bool> {
+    geos.iter().enumerate().map(|(i, g)| geos[i + 1..].iter().any(|above| above.overlaps(*g))).collect()
+}
 
 impl Comp {
     /// Màn hình `output` vừa vẽ: báo các app có hình trên nó được vẽ khung tiếp theo. Đang khoá thì
@@ -38,6 +52,7 @@ impl Comp {
             }
             return;
         }
+        let covered = if self.low_memory.is_some() { self.covered_windows() } else { Vec::new() };
         for window in self.space.elements() {
             // Cửa sổ đã có màn hình chính khác: màn hình đó báo, ở đây bỏ qua hẳn (kể cả lần báo
             // thưa mỗi giây, vốn chen một khung lệch nhịp vào video).
@@ -47,7 +62,8 @@ impl Comp {
                     o != *output && !self.outputs_off.contains(&o.name()) && self.space.outputs().any(|x| *x == o)
                 })
             });
-            if !elsewhere {
+            // Thiếu RAM mà bị che: timer của `check_memory` báo, thưa hơn.
+            if !elsewhere && !covered.contains(window) {
                 window.send_frame(output, now, Some(FRAME_THROTTLE), surface_primary_scanout_output);
             }
         }
@@ -58,6 +74,68 @@ impl Comp {
         for layer in layer_map_for_output(output).layers() {
             layer.send_frame(output, now, Some(Duration::ZERO), this);
         }
+    }
+
+    /// Cửa sổ đang hiện, không được chọn, mà có cửa sổ nằm trên che một phần hay cả nó. Cửa sổ ẩn (tab
+    /// khác, desktop khác, thu nhỏ) không nằm trong space, đã chỉ được báo vẽ mỗi giây.
+    fn covered_windows(&self) -> Vec<Window> {
+        let focused = self.desks.focused().and_then(|id| self.desks.window(id));
+        let shown: Vec<(&Window, Rectangle32)> =
+            self.space.elements().filter_map(|w| Some((w, self.space.element_geometry(w)?))).collect();
+        let geos: Vec<Rectangle32> = shown.iter().map(|(_, g)| *g).collect();
+        covered(&geos).into_iter().zip(shown).filter(|(c, (w, _))| *c && Some(*w) != focused).map(|(_, (w, _))| w.clone()).collect()
+    }
+
+    /// Mỗi giây: đọc áp lực RAM (`/proc/pressure/memory`). Bắt đầu thiếu RAM thì bật timer
+    /// `send_covered_frames`, hết thì tắt; ghi một dòng mỗi lần đổi.
+    pub fn check_memory(&mut self) {
+        let psi = std::fs::read_to_string("/proc/pressure/memory").ok();
+        let Some(avg10) = psi.as_deref().and_then(stall::memory_pressure) else { return };
+        let was = self.low_memory.is_some();
+        if stall::memory_low(was, avg10) == was {
+            return;
+        }
+        if let Some(timer) = self.low_memory.take() {
+            self.loop_handle.remove(timer);
+            // Cửa sổ bị che có thể đang chờ báo vẽ: vẽ lại để `send_frames` báo ngay.
+            self.queue_redraw();
+            eprintln!("Hết thiếu RAM (áp lực {avg10:.0}%): báo vẽ như thường");
+            return;
+        }
+        let timer = self.loop_handle.insert_source(Timer::from_duration(COVERED_EVERY), |_, _, data| {
+            data.state.send_covered_frames();
+            TimeoutAction::ToDuration(COVERED_EVERY)
+        });
+        match timer {
+            Ok(token) => {
+                self.low_memory = Some(token);
+                eprintln!("Thiếu RAM (áp lực {avg10:.0}%): cửa sổ bị che chỉ được báo vẽ 5 lần/giây");
+            }
+            Err(e) => eprintln!("Thiếu RAM (áp lực {avg10:.0}%) mà không bật được timer báo vẽ: {e}"),
+        }
+    }
+
+    /// Lúc thiếu RAM, mỗi `COVERED_EVERY`: báo vẽ cho cửa sổ bị che còn hiện trên màn hình. Theo timer
+    /// chứ không theo lần vẽ của màn hình: app bị che vẽ xong lúc chưa tới lượt được báo thì có thể
+    /// không còn gì làm màn hình vẽ lại, nó chờ mãi. Cửa sổ bị che kín vẫn theo `send_idle_frames`
+    /// (thưa hơn nữa).
+    fn send_covered_frames(&self) {
+        if self.lock.active() {
+            return;
+        }
+        let Some(main) = self.main_output() else { return };
+        let now = self.start_time.elapsed();
+        for window in self.covered_windows() {
+            if self.on_shown_screen(&window) {
+                window.send_frame(&main, now, Some(Duration::ZERO), |_, _| None);
+            }
+        }
+    }
+
+    /// Cửa sổ có màn hình chính (Smithay ghi sau mỗi lần vẽ) và màn hình đó còn cắm, còn bật.
+    fn on_shown_screen(&self, window: &Window) -> bool {
+        let shown = |o: &Output| !self.outputs_off.contains(&o.name()) && self.space.outputs().any(|x| x == o);
+        window.wl_surface().is_some_and(|s| with_states(&s, |d| surface_primary_scanout_output(&s, d)).is_some_and(|o| shown(&o)))
     }
 
     /// Mỗi giây (`every_second`): cửa sổ không hiện trên màn hình nào đang bật (bị che kín, màn hình của
@@ -71,12 +149,8 @@ impl Comp {
         }
         let Some(main) = self.main_output() else { return };
         let now = self.start_time.elapsed();
-        let shown = |o: &Output| !self.outputs_off.contains(&o.name()) && self.space.outputs().any(|x| x == o);
         for window in self.space.elements() {
-            let visible = window
-                .wl_surface()
-                .is_some_and(|s| with_states(&s, |d| surface_primary_scanout_output(&s, d)).is_some_and(|o| shown(&o)));
-            if !visible {
+            if !self.on_shown_screen(window) {
                 window.send_frame(&main, now, Some(FRAME_THROTTLE), |_, _| None);
             }
         }
@@ -139,5 +213,22 @@ impl Comp {
         let (hide_bar, mirror_of) = (self.bar_hidden(), self.mirror_source());
         let scene = Scene { space: &self.space, lock: &self.lock, decor: &self.deco_cache, hide_bar, mirror_of };
         self.backend.capture(output, &scene, include_cursor.then_some(&pointer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::utils::Rectangle;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle32 {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn only_windows_under_another_window_are_covered() {
+        // Hai ô cạnh nhau (chạm cạnh), một cửa sổ nổi đè lên ô trái, trên cùng là cửa sổ nổi đó.
+        let geos = [rect(0, 0, 500, 800), rect(500, 0, 500, 800), rect(400, 100, 50, 50)];
+        assert_eq!(covered(&geos), [true, false, false]);
     }
 }

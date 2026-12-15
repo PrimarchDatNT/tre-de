@@ -39,7 +39,8 @@ crates/
     render/      cảnh vẽ lên màn hình, con trỏ, ảnh thanh tiêu đề; trait `Backend` (nơi vẽ ra)
     input/       phím tắt (`keys`), việc của phím tắt (`actions`), chuột, kéo thả, phím âm lượng
     wayland/     các giao thức Wayland: mỗi file một nhóm `*Handler` của Smithay và `delegate_*!`
-    backend/     `udev/` (phần cứng: DRM/KMS, libinput, libseat; tách dò màn hình, nhịp vẽ, chụp ảnh)
+    backend/     `udev/` (phần cứng: DRM/KMS, libinput, libseat; tách dò màn hình, nhịp vẽ, chụp ảnh,
+                 luồng input)
                  và `winit` (chạy lồng), đều cài trait `Backend`
     services/    chương trình con (`Children`), IPC cho thanh bar, D-Bus chụp màn hình cho Spectacle
     app/         dựng tất cả lại: tham số dòng lệnh, chương trình của phiên, `--stats`
@@ -157,6 +158,14 @@ thiếu RAM thì kernel không đẩy code, thư viện đồ hoạ hay dữ li�
 đệm, nên màn hình không đứng vài giây chờ đọc lại từ ổ (đo trên HP có ổ HDD lúc build Rust và RAM còn
 0,4 GB). Gói đặt quyền `cap_ipc_lock` cho `/usr/bin/tre` (`getcap /usr/bin/tre` để xem); thiếu quyền
 thì log phiên ghi một dòng và compositor chạy như cũ. `TRE_NO_MLOCK=1` để tắt.
+
+**Chuột vẫn chạy khi compositor kẹt** (`crates/compositor/src/backend/udev/input_thread.rs`): bàn
+phím, chuột, touchpad (libinput) đọc trên luồng riêng `tre:input` rồi gửi sang luồng chính. Luồng chính
+kẹt hơn 10 ms (thường là kẹt trong kernel lúc gửi lệnh GPU, xem "Giật cả màn hình do kernel" trong
+`CLAUDE.md`) mà chuột đang di thì luồng input tự dời mặt phẳng con trỏ của màn hình (KMS cursor plane)
+tới đúng chỗ luồng chính sẽ tính: nội dung màn hình đứng nhưng con trỏ vẫn theo tay. Sự kiện được giữ
+theo thứ tự và luồng chính xử lý hết khi chạy lại. Chỉ khi con trỏ đang nằm trên mặt phẳng con trỏ (màn
+hình không xoay); lần kẹt có dời con trỏ ghi một dòng "Luồng chính kẹt ít nhất … ms" vào session.log.
 
 **Card NVIDIA (driver độc quyền):** cần bật kernel mode setting, `nvidia-drm.modeset=1` (CachyOS
 thường bật sẵn; kiểm tra bằng `cat /sys/module/nvidia_drm/parameters/modeset`, phải ra `Y`).

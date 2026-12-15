@@ -62,10 +62,11 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
 
 ## Giật cả màn hình do kernel (0.53.0)
 
-- **Dựng cảnh kẹt trong kernel thì cả màn hình đứng, con trỏ cũng đứng** (compositor vẽ mọi thứ trên
-  một luồng). Vụ 14-12-2026 (Telegram "lag" trên màn 4K, UHD 730): dựng cảnh 40–264 ms vì luồng chính
-  chờ khoá buffer GPU (`i915_gem_ww_ctx_backoff`) mà app khác giữ trong lệnh gửi GPU của nó (lúc
-  Telegram, lúc claude-sessions). Gốc: THP `defrag=defer+madvise` (mặc định CachyOS) làm kswapd thức
+- **Dựng cảnh kẹt trong kernel thì cả màn hình đứng** (compositor vẽ mọi thứ trên một luồng; con trỏ
+  từ 0.57.0 vẫn chạy nhờ luồng input, `backend/udev/input_thread.rs`). Vụ 14-12-2026 (Telegram "lag"
+  trên màn 4K, UHD 730): dựng cảnh 40–264 ms vì luồng chính chờ khoá buffer GPU
+  (`i915_gem_ww_ctx_backoff`) mà app khác giữ trong lệnh gửi GPU của nó (lúc Telegram, lúc
+  claude-sessions). Gốc: THP `defrag=defer+madvise` (mặc định CachyOS) làm kswapd thức
   dậy kiếm khối 2 MB (`order=9`) dù còn ~10 GB trống nhưng vụn, rồi ép i915 nhả buffer GPU ra zram
   (~39 lần/giây, swap đầy); dùng lại buffer thì phải nạp lại từ swap trong lúc giữ khoá. Không phải lỗi
   của app nào, không sửa được ở compositor; ưu tiên app đang focus không giúp (người giữ khoá có thể là

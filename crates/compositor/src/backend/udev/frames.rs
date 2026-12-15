@@ -33,6 +33,7 @@ use smithay::wayland::compositor::SurfaceData;
 use smithay::wayland::dmabuf::{DmabufFeedback, DmabufFeedbackBuilder};
 use smithay::wayland::presentation::Refresh;
 
+use super::input_thread::Plane;
 use super::{Allocator, Exporter, Feedback, Udev, udev_of, upload};
 use crate::domain::stats::Pending;
 use crate::render::cursor::{PointerLook, cursor_elements};
@@ -396,8 +397,12 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     let started = Instant::now();
     // Bỏ `watch` (thoát sớm) cũng là báo lần vẽ đã xong.
     let watch = udev.watchdog.as_ref().map(|w| w.begin());
-    let (import, uploaded) = import_pending(state);
+    // Báo luồng input chỗ con trỏ và các màn hình trước phần có thể kẹt (chép ảnh, vẽ): kẹt thì nó
+    // tự dời con trỏ từ đây.
+    let share = udev.cursor_share.clone();
     let pointer_pos = state.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
+    share.frame_start(pointer_pos, state.enabled_output_rects(), state.output_rect());
+    let (import, uploaded) = import_pending(state);
     let overlay = state.overlay_elements();
     state.prepare_decorations();
     let shape = state.cursor;
@@ -431,6 +436,9 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     let locking = state.lock.awaiting(&output);
     let mut shown_locked = false;
     let (mut queued, mut planes) = (false, (false, false));
+    // Chỗ con trỏ trên mặt phẳng con trỏ của khung vừa đưa lên (pixel thật của màn hình).
+    let mut cursor_at = None;
+    let scale = Scale::from(output.current_scale().fractional_scale());
     // Fence của khung vừa vẽ vào bộ đệm màn hình (không có khi đưa thẳng ảnh của app lên).
     let mut gpu_sync = None;
     let element_count = elements.len();
@@ -449,6 +457,7 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
         match screen.drm.render_frame(renderer, &elements, CLEAR, flags) {
             Ok(result) if !result.is_empty => {
                 planes = (matches!(result.primary_element, PrimaryPlaneElement::Element(_)), result.cursor_element.is_some());
+                cursor_at = result.cursor_element.map(|e| e.location(scale));
                 let sync = match &result.primary_element {
                     PrimaryPlaneElement::Swapchain(e) => Some(e.sync.clone()),
                     PrimaryPlaneElement::Element(_) => None,
@@ -489,6 +498,16 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
             }
         }
     };
+
+    if queued {
+        // Màn hình xoay thì vị trí mặt phẳng còn phải đổi theo chiều xoay: để luồng chính tự lo.
+        let plane = cursor_at.filter(|_| output.current_transform() == Transform::Normal).map(|at| Plane {
+            rect: out_geo,
+            scale: scale.x,
+            offset: at.to_f64() - (pointer_pos - out_geo.loc.to_f64()).to_physical(scale),
+        });
+        share.frame_done(crtc, plane);
+    }
 
     // Số liệu: chỉ vài mốc thời gian vào bộ đệm vòng có sẵn (`domain::stats`).
     let rendered = crate::domain::stats::Rendered {

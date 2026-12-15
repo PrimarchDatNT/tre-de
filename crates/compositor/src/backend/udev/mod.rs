@@ -9,11 +9,13 @@
 mod capture;
 mod connectors;
 mod frames;
+mod input_thread;
 mod upload;
 mod watchdog;
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use smithay::backend::allocator::Fourcc;
@@ -23,20 +25,18 @@ use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
 use smithay::backend::drm::output::DrmOutputManager;
 use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode};
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
-use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::{ImportDma, ImportMemWl};
 use smithay::backend::session::libseat::{LibSeatSession, LibSeatSessionNotifier};
-use smithay::backend::session::{Event as SessionEvent, Session};
+use smithay::backend::session::{AsErrno, Event as SessionEvent, Session};
 use smithay::backend::udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu};
 use smithay::desktop::utils::OutputPresentationFeedback;
 use smithay::backend::drm::output::DrmOutputRenderElements;
 use smithay::output::{Mode as WlMode, Output};
-use smithay::reexports::calloop::{Dispatcher, EventLoop, LoopHandle};
+use smithay::reexports::calloop::{Dispatcher, EventLoop, LoopHandle, channel};
 use smithay::reexports::drm::control::Device as _;
 use smithay::reexports::drm::control::crtc;
-use smithay::reexports::input::Libinput;
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Clock, DeviceFd, Monotonic};
@@ -81,6 +81,9 @@ pub struct Udev {
     imports: Vec<WlSurface>,
     /// Canh lần vẽ: vẽ lâu thì ghi lại luồng chính đang chờ gì (lý do của dòng "Giật hình").
     watchdog: Option<watchdog::Watchdog>,
+    /// Chung với luồng input: chỗ con trỏ, các màn hình, mặt phẳng con trỏ (luồng input dời con trỏ
+    /// khi luồng chính kẹt).
+    cursor_share: Arc<input_thread::CursorShare>,
 }
 
 /// Backend đang chạy là backend phần cứng: lấy lại kiểu cụ thể (trong các callback backend này tự
@@ -151,6 +154,7 @@ impl Backend for Udev {
             }
             self.mark_all_dirty();
         } else {
+            self.cursor_share.forget_planes();
             self.power_off_screens();
         }
     }
@@ -275,6 +279,7 @@ pub fn init_udev(event_loop: &mut EventLoop<'static, LoopData>, data: &mut LoopD
         .open(&gpu_path, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)
         .map_err(|e| format!("không mở được {}: {e}", gpu_path.display()))?;
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+    let cursor_fd = fd.clone();
     let (drm, drm_notifier) = DrmDevice::new(fd.clone(), true)?;
     let gbm = GbmDevice::new(fd)?;
 
@@ -323,31 +328,54 @@ pub fn init_udev(event_loop: &mut EventLoop<'static, LoopData>, data: &mut LoopD
         })
         .map_err(|e| e.error)?;
 
-    // Bàn phím, chuột, touchpad.
-    let mut libinput = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
-    libinput.udev_assign_seat(&seat_name).map_err(|_| "libinput không gán được seat")?;
+    // Bàn phím, chuột, touchpad: libinput chạy ở luồng `tre:input` (`input_thread`), mở thiết bị qua
+    // phiên đăng nhập của luồng này, sự kiện gửi về đây.
+    let cursor_share = Arc::new(input_thread::CursorShare::new());
+    let (requests, request_inbox) = channel::channel();
+    let mut opener = session.clone();
     event_loop
         .handle()
-        .insert_source(LibinputInputBackend::new(libinput.clone()), |event, _, data| {
-            data.state.process_input_event(event);
+        .insert_source(request_inbox, move |request, _, _| match request {
+            channel::Event::Msg(input_thread::Request::Open { path, flags, reply }) => {
+                let fd = opener.open(&path, OFlags::from_bits_truncate(flags as u32)).map_err(|e| e.as_errno().unwrap_or(libc::EPERM));
+                let _ = reply.send(fd);
+            }
+            channel::Event::Msg(input_thread::Request::Close(fd)) => {
+                let _ = opener.close(fd);
+            }
+            channel::Event::Closed => {}
         })
         .map_err(|e| e.error)?;
+    let (events, event_inbox) = channel::channel();
+    let share = cursor_share.clone();
+    event_loop
+        .handle()
+        .insert_source(event_inbox, move |event, _, data| {
+            if let channel::Event::Msg(input_thread::Input { seq, event }) = event {
+                data.state.process_input_event(event);
+                let pos = data.state.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
+                share.input_done(seq, pos);
+            }
+        })
+        .map_err(|e| e.error)?;
+    let input = input_thread::InputThread::spawn(seat_name.clone(), requests, events, cursor_share.clone(), cursor_fd)?;
 
     // Chuyển sang TTY khác rồi quay lại: tạm dừng và khôi phục màn hình, thiết bị nhập.
+    let share = cursor_share.clone();
     event_loop
         .handle()
         .insert_source(notifier, move |event, _, data| match event {
             SessionEvent::PauseSession => {
-                libinput.suspend();
+                input.suspend();
+                share.set_active(false);
                 if let Some(u) = udev_of(&mut data.state.backend) {
                     u.reset_gamma();
                     u.manager.pause();
                 }
             }
             SessionEvent::ActivateSession => {
-                if libinput.resume().is_err() {
-                    eprintln!("libinput không khôi phục được thiết bị nhập");
-                }
+                input.resume();
+                share.set_active(true);
                 if let Some(u) = udev_of(&mut data.state.backend) {
                     if let Err(e) = u.manager.activate(false) {
                         eprintln!("Không khôi phục được màn hình: {e}");
@@ -400,6 +428,7 @@ pub fn init_udev(event_loop: &mut EventLoop<'static, LoopData>, data: &mut LoopD
         gamma_error: false,
         imports: Vec::new(),
         watchdog: watchdog::Watchdog::spawn(),
+        cursor_share,
     });
     connectors::scan_connectors(&mut data.state);
     if data.state.space.outputs().next().is_none() {

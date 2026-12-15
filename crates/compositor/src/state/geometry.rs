@@ -26,6 +26,22 @@ fn usable_of(output: &Output, out: Rectangle32) -> Rectangle32 {
     zone
 }
 
+/// Giữ điểm `pos` trong phạm vi các màn hình `geos`. Dùng chung cho luồng chính và luồng input
+/// (`backend::udev::input_thread`, dời con trỏ lúc luồng chính kẹt): cùng công thức thì cùng chỗ.
+pub fn clamp_to_rects(pos: Point<f64, Logical>, geos: &[Rectangle32]) -> Point<f64, Logical> {
+    if geos.is_empty() {
+        return pos;
+    }
+    let min_x = geos.iter().map(|g| g.loc.x).min().unwrap_or(0) as f64;
+    let max_x = geos.iter().map(|g| g.loc.x + g.size.w).max().unwrap_or(0) as f64;
+    let x = pos.x.clamp(min_x, (max_x - 1.0).max(min_x));
+    let max_y = geos
+        .iter()
+        .find(|g| (g.loc.x as f64..(g.loc.x + g.size.w) as f64).contains(&x))
+        .map_or(geos[0].size.h, |g| g.loc.y + g.size.h) as f64;
+    (x, pos.y.clamp(0.0, (max_y - 1.0).max(0.0))).into()
+}
+
 /// Một khe kéo được: giữa ô `index` và `index + 1` của nhóm `split`.
 
 impl Comp {
@@ -159,22 +175,12 @@ impl Comp {
 
     /// Giữ con trỏ trong phạm vi các màn hình đang bật (khi chuột di chuyển tương đối, trên phần cứng).
     pub fn clamp_to_outputs(&self, pos: Point<f64, Logical>) -> Point<f64, Logical> {
-        let geos: Vec<Rectangle32> = self
-            .enabled_outputs()
-            .into_iter()
-            .filter_map(|o| self.space.output_geometry(&o))
-            .collect();
-        if geos.is_empty() {
-            return pos;
-        }
-        let min_x = geos.iter().map(|g| g.loc.x).min().unwrap_or(0) as f64;
-        let max_x = geos.iter().map(|g| g.loc.x + g.size.w).max().unwrap_or(0) as f64;
-        let x = pos.x.clamp(min_x, (max_x - 1.0).max(min_x));
-        let max_y = geos
-            .iter()
-            .find(|g| (g.loc.x as f64..(g.loc.x + g.size.w) as f64).contains(&x))
-            .map_or(geos[0].size.h, |g| g.loc.y + g.size.h) as f64;
-        (x, pos.y.clamp(0.0, (max_y - 1.0).max(0.0))).into()
+        clamp_to_rects(pos, &self.enabled_output_rects())
+    }
+
+    /// Vùng của các màn hình đang bật.
+    pub fn enabled_output_rects(&self) -> Vec<Rectangle32> {
+        self.enabled_outputs().into_iter().filter_map(|o| self.space.output_geometry(&o)).collect()
     }
 
     /// Có bề mặt layer-shell lớp Overlay/Top (thanh bar) dưới điểm `pos`.

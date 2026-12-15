@@ -823,6 +823,12 @@ mod tests {
     /// libinput mở và đóng thiết bị nhờ luồng chính (`Request`), chờ trả lời mà không treo.
     #[test]
     fn libinput_opens_and_closes_devices_through_the_main_thread() {
+        // libinput chỉ mở thiết bị udev đã nhận (có trong /run/udev/data): không có udevd (container
+        // dựng gói trên CI) thì nó chờ 2 s rồi bỏ /dev/null mà không mở, test này không kiểm được gì.
+        if !udev_initialized(Path::new("/dev/null")) {
+            eprintln!("bỏ qua: udev chưa nhận /dev/null (không có udevd)");
+            return;
+        }
         let (requests, inbox) = channel::channel();
         let input = std::thread::spawn(move || Libinput::new_from_path(Opener(requests)).path_add_device("/dev/null").is_some());
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -842,5 +848,15 @@ mod tests {
         assert_eq!(seen, ["open", "close"]);
         // /dev/null không phải thiết bị nhập: libinput mở, thử, đóng, rồi báo không thêm được.
         assert!(!input.join().unwrap());
+    }
+
+    /// Cùng phép kiểm libinput làm trước khi mở thiết bị theo đường dẫn.
+    fn udev_initialized(node: &Path) -> bool {
+        use smithay::reexports::udev::{Device, DeviceType};
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(node)
+            .ok()
+            .and_then(|m| Device::from_devnum(DeviceType::Character, m.rdev()).ok())
+            .is_some_and(|d| d.is_initialized())
     }
 }

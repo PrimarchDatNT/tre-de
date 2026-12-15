@@ -30,6 +30,8 @@ depends=(
   'konsole'
 )
 makedepends=('rust' 'pkgconf' 'git' 'clang' 'libcap')
+# Test của xwayland-satellite trong check() chạy Xwayland thật.
+checkdepends=('xorg-xwayland')
 optdepends=(
   'tre-term: terminal chính (repo tre-term riêng); không có thì Super+Enter mở konsole'
   'foot: terminal nhẹ thay cho konsole (đặt terminal = foot trong cấu hình)'

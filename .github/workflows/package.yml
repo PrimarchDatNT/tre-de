@@ -12,20 +12,30 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - name: Cài công cụ và thư viện
-        run: |
-          pacman -Syu --noconfirm --needed base-devel git rust pkgconf \
-            libinput libxkbcommon libdrm mesa libglvnd seatd systemd-libs wayland pam
+      - name: Cài công cụ dựng gói
+        run: pacman -Syu --noconfirm --needed base-devel git
 
       - name: Lấy mã nguồn
         uses: actions/checkout@v4
+
+      # Danh sách thư viện đọc thẳng từ PKGBUILD, đừng chép tay ra đây: danh sách chép tay không theo kịp
+      # thư viện mới thêm vào PKGBUILD (xcb-util-cursor, pixman...) và gói hỏng suốt 08–15/12/2026.
+      - name: Cài thư viện theo PKGBUILD
+        shell: bash
+        run: |
+          source packaging/arch/PKGBUILD
+          # Font và terminal dự phòng chỉ cần lúc chạy, không cần lúc dựng.
+          mapfile -t build_deps < <(printf '%s\n' "${makedepends[@]}" "${checkdepends[@]}" "${depends[@]}" \
+            | grep -vE '^(ttf-|konsole$)' | sed 's/[<>=].*//')
+          echo "Cài: ${build_deps[*]}"
+          pacman -S --noconfirm --needed "${build_deps[@]}"
 
       - name: Dựng gói (biên dịch, chạy test, đóng gói)
         run: |
           useradd -m builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
           cd packaging/arch
-          # Thư viện đã cài ở bước trên; font và các gói chỉ cần lúc chạy thì bỏ qua khi dựng.
+          # Thư viện đã cài ở bước trên; --nodeps để makepkg không đòi font và terminal chỉ cần lúc chạy.
           sudo -u builder makepkg --nodeps --noconfirm
 
       - name: Đưa gói lên mục Artifacts
@@ -34,17 +44,3 @@ jobs:
           name: tre-desktop-x86_64
           path: packaging/arch/*.pkg.tar.zst
           if-no-files-found: error
-
-  # Ảnh xem trước (thanh bar, màn khoá, thanh tiêu đề) và các phần không dính Linux phải biên dịch và
-  # chạy test được trên máy không phải Linux. Chưa chắc chắn trên macOS nên chưa chặn việc dựng gói.
-  portable:
-    runs-on: macos-latest
-    continue-on-error: true
-    steps:
-      - name: Lấy mã nguồn
-        uses: actions/checkout@v4
-
-      - name: Biên dịch và chạy test phần chạy mọi hệ điều hành
-        run: |
-          cargo check --locked -p compositor -p bar -p lock -p greeter -p perf
-          cargo test --locked -p layout -p ipc -p textrender -p platform -p ui-kit -p bar -p lock -p greeter -p perf -p compositor

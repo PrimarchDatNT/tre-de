@@ -2,7 +2,9 @@
 //! đang làm gì (`/proc/self/task/<tid>/stat`, `wchan`, `schedstat`, `syscall`) và áp lực RAM
 //! (`/proc/pressure/memory`), để dòng "Giật hình" ghi được lý do (`domain::stall`). Mẫu nằm trong lỗi
 //! trang thì tra thư viện chứa lệnh gây lỗi trong `/proc/self/maps` (đọc lại khi không thấy), cũng trên
-//! luồng này.
+//! luồng này. Lần vẽ đã bị lấy mẫu thì lúc xong luồng chính đọc số lỗi trang của nó (`getrusage`), để
+//! đếm lỗi trang từ mẫu đầu tới lúc xong: lần "chạy trong kernel" không đọc được `syscall` nhưng vẫn
+//! biết có phải đang xử lý lỗi trang không.
 //!
 //! Trong một giây sau lần vẽ gần nhất, luồng này thức mỗi `TICK` để xem lần vẽ đang chạy đã quá hạn
 //! chưa (bất kể tần số màn hình); rảnh hơn thế thì ngủ hẳn, lần vẽ sau đánh thức. Mỗi lần vẽ luồng
@@ -113,7 +115,7 @@ impl Watch {
         if taken.of != self.id {
             return None;
         }
-        Stall::from_samples(&taken.list, taken.memory_pressure)
+        Stall::from_render(&taken.list, taken.memory_pressure, page_faults())
     }
 }
 
@@ -180,6 +182,19 @@ fn run(s: &Shared) {
         s.sampled.store(id, Ordering::Release);
         thread::sleep(EVERY);
     }
+}
+
+/// Số lỗi trang (nhẹ, nặng) của luồng gọi; cùng bộ đếm với trường minflt, majflt của
+/// `/proc/self/task/<tid>/stat`.
+fn page_faults() -> Option<(u64, u64)> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: con trỏ trỏ tới chỗ đủ cho một `rusage`; trả về 0 nghĩa là kernel đã ghi đầy nó.
+    if unsafe { libc::getrusage(libc::RUSAGE_THREAD, usage.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: getrusage thành công ở trên.
+    let usage = unsafe { usage.assume_init() };
+    Some((usage.ru_minflt as u64, usage.ru_majflt as u64))
 }
 
 /// Một mẫu của luồng `tid` trong tiến trình này.
@@ -255,6 +270,24 @@ mod tests {
         let stall = watch.finish().expect("phải có mẫu");
         assert!(matches!(stall.call, Call::Syscall(_)), "{}", stall.describe());
         assert!(stall.describe().contains(", trong syscall "), "{}", stall.describe());
+    }
+
+    #[test]
+    fn a_render_that_touches_new_memory_counts_its_page_faults() {
+        let dog = Watchdog::spawn().unwrap();
+        let watch = dog.begin();
+        // Qua mốc lấy mẫu đầu rồi mới chạm vào 8 MB mới cấp: mỗi trang (hay mỗi trang 2 MB) một lỗi trang.
+        thread::sleep(Duration::from_millis(30));
+        let mut fresh = vec![0u8; 8 << 20];
+        for i in (0..fresh.len()).step_by(4096) {
+            fresh[i] = 1;
+        }
+        std::hint::black_box(&fresh);
+        thread::sleep(Duration::from_millis(10));
+        let stall = watch.finish().expect("phải có mẫu");
+        let faults = stall.faults.expect("có bộ đếm lúc xong");
+        assert!(faults.minor >= 1, "{}", stall.describe());
+        assert!(stall.describe().contains(" page fault"), "{}", stall.describe());
     }
 
     #[test]

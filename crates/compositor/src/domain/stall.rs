@@ -132,6 +132,8 @@ impl Call {
 /// Bộ đếm của luồng chính lúc lấy mẫu.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Times {
+    /// Lỗi trang không phải nạp gì (trang mới cấp, trang đã nằm trong RAM).
+    pub minor_faults: u64,
     /// Lỗi trang phải nạp trang (từ swap hay file).
     pub major_faults: u64,
     /// Thời gian chạy code của chính tiến trình và chạy trong kernel (tick, thường 10 ms).
@@ -160,11 +162,11 @@ impl Sample {
     /// được).
     pub fn parse(stat: &str, wchan: &str, schedstat: &str, syscall: &str) -> Option<Self> {
         // Tên luồng nằm trong ngoặc và có thể chứa dấu cách hay ")": các trường nằm sau ") " cuối cùng,
-        // bắt đầu từ trạng thái (trường 3 của proc(5)); majflt là trường 12, utime 14, stime 15.
+        // bắt đầu từ trạng thái (trường 3 của proc(5)); minflt là trường 10, majflt 12, utime 14, stime 15.
         let f: Vec<&str> = stat.rsplit_once(") ")?.1.split_whitespace().collect();
         let n = |i: usize| f.get(i).and_then(|v| v.parse().ok());
         let mut q = schedstat.split_whitespace().map(|v| v.parse().unwrap_or(0));
-        let times = Times { major_faults: n(9)?, user: n(11)?, kernel: n(12)?, run_ns: q.next().unwrap_or(0), queue_ns: q.next().unwrap_or(0) };
+        let times = Times { minor_faults: n(7)?, major_faults: n(9)?, user: n(11)?, kernel: n(12)?, run_ns: q.next().unwrap_or(0), queue_ns: q.next().unwrap_or(0) };
         let (call, pc) = Call::parse(syscall);
         Some(Self { state: f.first()?.chars().next()?, wchan: wchan.trim().to_string(), times, call, pc, lib: String::new() })
     }
@@ -207,6 +209,14 @@ fn fixed<const N: usize>(text: &str) -> ([u8; N], u8) {
     (out, len as u8)
 }
 
+/// Số lỗi trang của luồng chính từ mẫu đầu (mốc `STALL_AFTER` của luồng canh) tới lúc lần vẽ xong.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Faults {
+    pub minor: u32,
+    /// Phải nạp trang từ swap (kể cả zram) hay từ ổ.
+    pub major: u32,
+}
+
 /// Lý do một lần vẽ kéo dài, gom từ các mẫu của luồng canh. Kiểu `Copy` để nằm trong bộ đệm vòng của
 /// `domain::stats` mà không cấp phát.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -223,11 +233,21 @@ pub struct Stall {
     pub call: Call,
     lib: [u8; LIB],
     lib_len: u8,
+    /// Lỗi trang trong lúc kẹt; `None` khi không có bộ đếm lúc lần vẽ xong.
+    pub faults: Option<Faults>,
 }
 
 impl Stall {
-    /// Chỗ chờ gặp nhiều nhất trong các mẫu; không có mẫu thì `None`.
+    /// `from_render` không có số lỗi trang lúc xong (cho test).
+    #[cfg(test)]
     pub fn from_samples(samples: &[Sample], memory_pressure: Option<f32>) -> Option<Self> {
+        Self::from_render(samples, memory_pressure, None)
+    }
+
+    /// Chỗ chờ gặp nhiều nhất trong các mẫu (không có mẫu thì `None`). `end` là số lỗi trang (nhẹ,
+    /// nặng) của luồng chính lúc lần vẽ xong, để đếm lỗi trang từ mẫu đầu tới lúc đó. Bộ đếm tăng khi lỗi trang xong, nên lần lỗi trang đã bắt đầu trước
+    /// mẫu đầu (vd. một lần tự dọn bộ nhớ dài) vẫn được đếm.
+    pub fn from_render(samples: &[Sample], memory_pressure: Option<f32>, end: Option<(u64, u64)>) -> Option<Self> {
         // Đang chạy thì wchan là "0": gộp mọi mẫu chạy làm một.
         fn key(Sample { state, wchan, .. }: &Sample) -> (Wait, &str) {
             let wait = classify(*state, wchan);
@@ -242,7 +262,10 @@ impl Stall {
         }
         let (wchan, wchan_len) = fixed::<NAME>(wchan);
         let (lib, lib_len) = fixed::<LIB>(lib);
-        Some(Self { wait, wchan, wchan_len, hits, samples: samples.len().min(u16::MAX as usize) as u16, memory_pressure, call, lib, lib_len })
+        let first = samples[0].times;
+        let count = |now: u64, then: u64| now.saturating_sub(then).min(u32::MAX as u64) as u32;
+        let faults = end.map(|(minor, major)| Faults { minor: count(minor, first.minor_faults), major: count(major, first.major_faults) });
+        Some(Self { wait, wchan, wchan_len, hits, samples: samples.len().min(u16::MAX as usize) as u16, memory_pressure, call, lib, lib_len, faults })
     }
 
     /// Hàm kernel luồng chính ngủ trong đó (rỗng khi đang chạy).
@@ -256,7 +279,7 @@ impl Stall {
     }
 
     /// Ví dụ "chờ khoá buffer GPU mà app khác đang giữ (i915_gem_ww_ctx_backoff, 9/10 mẫu, trong ioctl
-    /// DRM 0x69), áp lực RAM 35%".
+    /// DRM 0x69), 12 page fault (2 nạp từ swap hay ổ), áp lực RAM 35%".
     pub fn describe(&self) -> String {
         let mut s = self.wait.describe().to_string();
         let wchan = self.wchan();
@@ -269,6 +292,16 @@ impl Stall {
             let _ = write!(s, ", trong {call}");
         }
         s.push(')');
+        match self.faults {
+            Some(Faults { minor: 0, major: 0 }) => s.push_str(", không page fault nào"),
+            Some(Faults { minor, major: 0 }) => {
+                let _ = write!(s, ", {minor} page fault");
+            }
+            Some(Faults { minor, major }) => {
+                let _ = write!(s, ", {} page fault ({major} nạp từ swap hay ổ)", minor as u64 + major as u64);
+            }
+            None => {}
+        }
         if let Some(p) = self.memory_pressure {
             let _ = write!(s, ", áp lực RAM {p:.0}%");
         }
@@ -348,7 +381,7 @@ mod tests {
 
     #[test]
     fn running_time_is_split_by_the_counters() {
-        let t0 = Times { major_faults: 10, user: 100, kernel: 50, run_ns: 1_000_000, queue_ns: 1_000_000 };
+        let t0 = Times { minor_faults: 0, major_faults: 10, user: 100, kernel: 50, run_ns: 1_000_000, queue_ns: 1_000_000 };
         let wait = |b: Times| Stall::from_samples(&[running(t0), running(b)], None).unwrap().wait;
         // zram giải nén trong luồng: chạy trong kernel và có nạp trang.
         assert_eq!(wait(Times { major_faults: 13, kernel: 55, user: 101, run_ns: 51_000_000, ..t0 }), Wait::Memory);
@@ -366,7 +399,7 @@ mod tests {
         let stat = "1931 (tre:a) b) R 1 1931 1931 0 -1 4194560 123456 0 42 0 5000 1200 0 0 20 0 12 0\n";
         let s = Sample::parse(stat, "0\n", "5321000000 1200000 900\n", "running\n").unwrap();
         assert_eq!((s.state, s.wchan.as_str()), ('R', "0"));
-        assert_eq!(s.times, Times { major_faults: 42, user: 5000, kernel: 1200, run_ns: 5_321_000_000, queue_ns: 1_200_000 });
+        assert_eq!(s.times, Times { minor_faults: 123456, major_faults: 42, user: 5000, kernel: 1200, run_ns: 5_321_000_000, queue_ns: 1_200_000 });
         // Kernel không có schedstat: vẫn đọc được phần còn lại.
         assert_eq!(Sample::parse(stat, "", "", "").unwrap().times.run_ns, 0);
         assert!(Sample::parse("1931 (tre) R 1", "", "", "").is_none());
@@ -399,6 +432,22 @@ mod tests {
         assert_eq!(fault.describe(), "tự dọn bộ nhớ khi xin trang mới lúc RAM cạn (try_to_free_pages, 1/1 mẫu, trong page fault ở libgallium-25.3.2.so)");
         assert_eq!(Call::Ioctl(0x5401).describe(""), Some("ioctl 0x5401".to_string()));
         assert_eq!(Call::Syscall(7).describe(""), Some("syscall 7".to_string()));
+    }
+
+    #[test]
+    fn page_faults_are_counted_from_the_first_sample_to_the_end() {
+        let at = |minor_faults, major_faults| running(Times { minor_faults, major_faults, ..Times::default() });
+        let samples = [at(1000, 7), at(1030, 7), at(1100, 8)];
+        // Bộ đếm lúc xong lớn hơn mẫu cuối: lỗi trang xong sau mẫu cuối vẫn được đếm.
+        let st = Stall::from_render(&samples, Some(12.0), Some((1250, 9))).unwrap();
+        assert_eq!(st.faults, Some(Faults { minor: 250, major: 2 }));
+        assert_eq!(st.describe(), "đang chạy trên CPU (hoặc chờ tới lượt CPU) (3/3 mẫu), 252 page fault (2 nạp từ swap hay ổ), áp lực RAM 12%");
+        let only_minor = Stall::from_render(&samples, None, Some((1040, 7))).unwrap();
+        assert!(only_minor.describe().ends_with("(3/3 mẫu), 40 page fault"), "{}", only_minor.describe());
+        let none = Stall::from_render(&samples, None, Some((1000, 7))).unwrap();
+        assert!(none.describe().ends_with(", không page fault nào"), "{}", none.describe());
+        // Không có bộ đếm lúc xong: không ghi gì về page fault.
+        assert_eq!(Stall::from_samples(&samples, None).unwrap().faults, None);
     }
 
     #[test]

@@ -77,6 +77,11 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   (i915: 0x40 + `DRM_I915_*`, vd 0x69 GEM_EXECBUFFER2, 0x5b GEM_CREATE, 0x6c GEM_WAIT). `try_to_free_pages`,
   compaction xếp là "tự dọn bộ nhớ" (direct reclaim): chính compositor đang xin trang mới, đường vào cho
   biết ai xin. Lần 2,2 s ở đợt 5 trên HP (`tools/stress-hp-2026-12-15.md`) là loại này, chưa rõ chỗ xin.
+  `syscall` chỉ đọc được khi luồng đang ngủ; đang chạy (chờ CPU, "chạy trong kernel") thì nó chỉ báo
+  `running` (đợt 8). Vì vậy từ 0.57.3 dòng có thêm số page fault của luồng chính từ mẫu đầu (mốc 10 ms)
+  tới lúc lần vẽ xong: `12 page fault (2 nạp từ swap hay ổ)` hay `không page fault nào`. Luồng canh đọc
+  minflt/majflt ở mỗi mẫu; lúc xong luồng chính đọc lại bằng `getrusage(RUSAGE_THREAD)`, chỉ khi lần vẽ
+  đã bị lấy mẫu, nên lần vẽ bình thường vẫn không gọi hệ thống nào.
   Cần biết *ai* giữ khoá thì dùng `trace-cmd` (cần root): `sched_switch` lọc `prev_pid==<tid của tre>`
   và `sched_waking` lọc `pid==<tid của tre>`, cả hai với `-T`: stack của kẻ đánh thức `tre` sau lần chờ
   là kẻ vừa nhả khoá. `trace-cmd report` chỉ in 8 tầng stack; muốn đủ thì đọc `report -R` (mảng địa chỉ

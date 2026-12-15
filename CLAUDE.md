@@ -72,6 +72,11 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   của app nào, không sửa được ở compositor; ưu tiên app đang focus không giúp (người giữ khoá có thể là
   app bị che).
 - **Dòng "Giật hình" có lý do** (`domain::stall`, luồng canh `backend/udev/watchdog.rs`): xem nó trước.
+  Từ 0.57.2 nó ghi cả đường vào kernel phổ biến nhất của lần chờ (`/proc/self/task/TID/syscall`):
+  `trong page fault ở LIB` (chạm trang chưa có; LIB tra bằng `/proc/self/maps`) hay `trong ioctl DRM 0xNN`
+  (i915: 0x40 + `DRM_I915_*`, vd 0x69 GEM_EXECBUFFER2, 0x5b GEM_CREATE, 0x6c GEM_WAIT). `try_to_free_pages`,
+  compaction xếp là "tự dọn bộ nhớ" (direct reclaim): chính compositor đang xin trang mới, đường vào cho
+  biết ai xin. Lần 2,2 s ở đợt 5 trên HP (`tools/stress-hp-2026-12-15.md`) là loại này, chưa rõ chỗ xin.
   Cần biết *ai* giữ khoá thì dùng `trace-cmd` (cần root): `sched_switch` lọc `prev_pid==<tid của tre>`
   và `sched_waking` lọc `pid==<tid của tre>`, cả hai với `-T`: stack của kẻ đánh thức `tre` sau lần chờ
   là kẻ vừa nhả khoá. `trace-cmd report` chỉ in 8 tầng stack; muốn đủ thì đọc `report -R` (mảng địa chỉ

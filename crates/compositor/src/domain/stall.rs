@@ -5,6 +5,10 @@
 //! Dựng cảnh bị kẹt trong kernel thì cả màn hình đứng, con trỏ cũng đứng: ví dụ chờ khoá buffer GPU
 //! mà app khác đang giữ (`i915_gem_ww_ctx_backoff`, khi app đó phải nạp lại buffer từ swap), hay chờ
 //! đọc lại bộ nhớ của chính compositor từ swap. Không cần `trace-cmd` hay quyền root để biết loại nào.
+//!
+//! Mỗi mẫu còn ghi luồng chính vào kernel bằng đường nào (`/proc/…/syscall`): lỗi trang, kèm thư viện
+//! chứa lệnh gây lỗi, hay ioctl nào (driver GPU cấp trang cho buffer, gửi lệnh vẽ). Lần tự dọn bộ nhớ
+//! (`Wait::Reclaim`) nhờ vậy chỉ ra được ai xin trang: code hay heap của compositor, Mesa, hay driver.
 
 use std::fmt::Write as _;
 
@@ -24,6 +28,9 @@ pub enum Wait {
     GpuLock,
     /// Chờ GPU vẽ xong (fence).
     Gpu,
+    /// Xin trang mới lúc RAM cạn nên kernel bắt chính luồng này dọn bộ nhớ (direct reclaim: đẩy trang
+    /// của app khác ra swap, chờ ghi) hay gom bộ nhớ (compaction). Không phải đọc lại bộ nhớ của mình.
+    Reclaim,
     /// Đọc lại bộ nhớ từ swap hay file từ ổ đĩa (cả khi đang chạy: zram giải nén ngay trong luồng chính).
     Memory,
     /// Chờ màn hình nhận khung (commit DRM, vblank).
@@ -41,6 +48,7 @@ impl Wait {
             Wait::Kernel => "chạy trong kernel (dọn hay gom bộ nhớ, nạp lại buffer GPU từ swap)",
             Wait::GpuLock => "chờ khoá buffer GPU mà app khác đang giữ",
             Wait::Gpu => "chờ GPU vẽ xong",
+            Wait::Reclaim => "tự dọn bộ nhớ khi xin trang mới lúc RAM cạn",
             Wait::Memory => "chờ đọc bộ nhớ từ swap hay ổ đĩa",
             Wait::Display => "chờ màn hình nhận khung",
             Wait::Other => "chờ trong kernel",
@@ -61,10 +69,63 @@ pub fn classify(state: char, wchan: &str) -> Wait {
         Wait::Gpu
     } else if has(&["drm_atomic", "commit_wait", "flip_done", "vblank"]) {
         Wait::Display
+    } else if has(&["try_to_free", "reclaim", "shrink_", "compact"]) {
+        // Trước "page": `try_to_free_pages` là dọn bộ nhớ, không phải nạp trang (đợt 5, 15-12-2026).
+        Wait::Reclaim
     } else if has(&["swap", "folio", "page", "bit_wait_io", "io_schedule", "extent", "filemap", "shmem"]) {
         Wait::Memory
     } else {
         Wait::Other
+    }
+}
+
+/// Số của ioctl trong bảng lời gọi hệ thống: x86_64 dùng bảng riêng, aarch64 và các kiến trúc mới dùng
+/// bảng chung.
+const SYS_IOCTL: i64 = if cfg!(target_arch = "x86_64") { 16 } else { 29 };
+
+/// Luồng chính vào kernel bằng đường nào lúc lấy mẫu (`/proc/self/task/<tid>/syscall`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Call {
+    /// Đang chạy, hay không đọc được.
+    #[default]
+    Unknown,
+    /// Lỗi trang: chạm tới bộ nhớ chưa có trang (cấp trang mới, hay nạp lại từ swap hoặc file).
+    Fault,
+    /// ioctl với mã yêu cầu này (driver GPU: tạo buffer, gửi lệnh vẽ, commit màn hình).
+    Ioctl(u32),
+    /// Lời gọi hệ thống khác (số theo bảng của kiến trúc đang chạy).
+    Syscall(u32),
+}
+
+impl Call {
+    /// Từ nội dung `/proc/…/syscall`: "running", "-1 SP PC" khi không ở trong lời gọi hệ thống (luồng
+    /// ngủ thì đó là lỗi trang), hay "NR A1 … A6 SP PC". Trả kèm PC (lệnh người dùng, 0 nếu không có).
+    pub fn parse(text: &str) -> (Self, u64) {
+        let f: Vec<&str> = text.split_whitespace().collect();
+        let hex = |v: &str| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok();
+        let Some(nr) = f.first().and_then(|v| v.parse::<i64>().ok()) else { return (Call::Unknown, 0) };
+        let pc = f.last().and_then(|v| hex(v)).unwrap_or(0);
+        let call = if nr < 0 {
+            Call::Fault
+        } else if nr == SYS_IOCTL {
+            f.get(2).and_then(|v| hex(v)).map_or(Call::Syscall(nr as u32), |r| Call::Ioctl(r as u32))
+        } else {
+            Call::Syscall(nr as u32)
+        };
+        (call, pc)
+    }
+
+    /// Ví dụ "page fault ở libgallium-25.3.2.so", "ioctl DRM 0x69" (i915: 0x40 + `DRM_I915_*` trong
+    /// `i915_drm.h`, 0x69 là `GEM_EXECBUFFER2`), "syscall 7".
+    fn describe(self, lib: &str) -> Option<String> {
+        Some(match self {
+            Call::Unknown => return None,
+            Call::Fault if lib.is_empty() => "page fault".to_string(),
+            Call::Fault => format!("page fault ở {lib}"),
+            Call::Ioctl(r) if (r >> 8) & 0xff == u32::from(b'd') => format!("ioctl DRM {:#04x}", r & 0xff),
+            Call::Ioctl(r) => format!("ioctl {r:#x}"),
+            Call::Syscall(n) => format!("syscall {n}"),
+        })
     }
 }
 
@@ -87,23 +148,30 @@ pub struct Sample {
     pub state: char,
     pub wchan: String,
     pub times: Times,
+    pub call: Call,
+    /// Lệnh người dùng đang chạy khi vào kernel (0 nếu không biết).
+    pub pc: u64,
+    /// Thư viện chứa `pc` khi `call` là lỗi trang (luồng canh tra trong `/proc/self/maps`), không thì rỗng.
+    pub lib: String,
 }
 
 impl Sample {
-    /// Từ nội dung `/proc/self/task/<tid>/stat`, `wchan` và `schedstat` (rỗng nếu không đọc được).
-    pub fn parse(stat: &str, wchan: &str, schedstat: &str) -> Option<Self> {
+    /// Từ nội dung `/proc/self/task/<tid>/stat`, `wchan`, `schedstat` và `syscall` (rỗng nếu không đọc
+    /// được).
+    pub fn parse(stat: &str, wchan: &str, schedstat: &str, syscall: &str) -> Option<Self> {
         // Tên luồng nằm trong ngoặc và có thể chứa dấu cách hay ")": các trường nằm sau ") " cuối cùng,
         // bắt đầu từ trạng thái (trường 3 của proc(5)); majflt là trường 12, utime 14, stime 15.
         let f: Vec<&str> = stat.rsplit_once(") ")?.1.split_whitespace().collect();
         let n = |i: usize| f.get(i).and_then(|v| v.parse().ok());
         let mut q = schedstat.split_whitespace().map(|v| v.parse().unwrap_or(0));
         let times = Times { major_faults: n(9)?, user: n(11)?, kernel: n(12)?, run_ns: q.next().unwrap_or(0), queue_ns: q.next().unwrap_or(0) };
-        Some(Self { state: f.first()?.chars().next()?, wchan: wchan.trim().to_string(), times })
+        let (call, pc) = Call::parse(syscall);
+        Some(Self { state: f.first()?.chars().next()?, wchan: wchan.trim().to_string(), times, call, pc, lib: String::new() })
     }
 
     #[cfg(test)]
     pub fn sleeping(wchan: &str) -> Self {
-        Self { state: 'S', wchan: wchan.to_string(), times: Times::default() }
+        Self { state: 'S', wchan: wchan.to_string(), times: Times::default(), call: Call::Unknown, pc: 0, lib: String::new() }
     }
 }
 
@@ -125,6 +193,19 @@ fn split(a: Times, b: Times) -> Wait {
 
 /// Độ dài tối đa của `wchan` giữ lại (tên hàm kernel; dài hơn thì cắt).
 const NAME: usize = 40;
+/// Độ dài tối đa của tên thư viện giữ lại.
+const LIB: usize = 32;
+
+/// Chép `text` vào mảng cố định, cắt ở ranh giới ký tự.
+fn fixed<const N: usize>(text: &str) -> ([u8; N], u8) {
+    let mut out = [0u8; N];
+    let mut len = text.len().min(N);
+    while !text.is_char_boundary(len) {
+        len -= 1;
+    }
+    out[..len].copy_from_slice(&text.as_bytes()[..len]);
+    (out, len as u8)
+}
 
 /// Lý do một lần vẽ kéo dài, gom từ các mẫu của luồng canh. Kiểu `Copy` để nằm trong bộ đệm vòng của
 /// `domain::stats` mà không cấp phát.
@@ -138,33 +219,30 @@ pub struct Stall {
     pub samples: u16,
     /// Áp lực RAM (PSI "some" avg10, %: phần thời gian có tiến trình phải chờ bộ nhớ).
     pub memory_pressure: Option<f32>,
+    /// Đường vào kernel gặp nhiều nhất trong các mẫu của chỗ chờ trên.
+    pub call: Call,
+    lib: [u8; LIB],
+    lib_len: u8,
 }
 
 impl Stall {
     /// Chỗ chờ gặp nhiều nhất trong các mẫu; không có mẫu thì `None`.
     pub fn from_samples(samples: &[Sample], memory_pressure: Option<f32>) -> Option<Self> {
-        let mut counts: Vec<((Wait, &str), u16)> = Vec::new();
-        for Sample { state, wchan, .. } in samples {
+        // Đang chạy thì wchan là "0": gộp mọi mẫu chạy làm một.
+        fn key(Sample { state, wchan, .. }: &Sample) -> (Wait, &str) {
             let wait = classify(*state, wchan);
-            // Đang chạy thì wchan là "0": gộp mọi mẫu chạy làm một.
-            let key = (wait, if wait == Wait::Running { "" } else { wchan.as_str() });
-            match counts.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((key, 1)),
-            }
+            (wait, if wait == Wait::Running { "" } else { wchan.as_str() })
         }
-        // Bằng nhau thì lấy chỗ gặp trước (lúc bắt đầu kẹt).
-        let ((mut wait, wchan), hits) = counts.into_iter().rev().max_by_key(|(_, n)| *n)?;
+        let top = most_common(samples.iter().map(key))?;
+        // Đường vào kernel của chính các mẫu đó.
+        let (call, lib) = most_common(samples.iter().filter(|s| key(s) == top.0).map(|s| (s.call, s.lib.as_str())))?.0;
+        let ((mut wait, wchan), hits) = top;
         if wait == Wait::Running {
             wait = split(samples[0].times, samples[samples.len() - 1].times);
         }
-        let mut name = [0u8; NAME];
-        let mut len = wchan.len().min(NAME);
-        while !wchan.is_char_boundary(len) {
-            len -= 1;
-        }
-        name[..len].copy_from_slice(&wchan.as_bytes()[..len]);
-        Some(Self { wait, wchan: name, wchan_len: len as u8, hits, samples: samples.len().min(u16::MAX as usize) as u16, memory_pressure })
+        let (wchan, wchan_len) = fixed::<NAME>(wchan);
+        let (lib, lib_len) = fixed::<LIB>(lib);
+        Some(Self { wait, wchan, wchan_len, hits, samples: samples.len().min(u16::MAX as usize) as u16, memory_pressure, call, lib, lib_len })
     }
 
     /// Hàm kernel luồng chính ngủ trong đó (rỗng khi đang chạy).
@@ -172,20 +250,42 @@ impl Stall {
         std::str::from_utf8(&self.wchan[..self.wchan_len as usize]).unwrap_or("")
     }
 
-    /// Ví dụ "chờ khoá buffer GPU mà app khác đang giữ (i915_gem_ww_ctx_backoff, 9/10 mẫu), áp lực RAM 35%".
+    /// Thư viện chứa lệnh gây lỗi trang (rỗng nếu không phải lỗi trang hay không tra được).
+    pub fn lib(&self) -> &str {
+        std::str::from_utf8(&self.lib[..self.lib_len as usize]).unwrap_or("")
+    }
+
+    /// Ví dụ "chờ khoá buffer GPU mà app khác đang giữ (i915_gem_ww_ctx_backoff, 9/10 mẫu, trong ioctl
+    /// DRM 0x69), áp lực RAM 35%".
     pub fn describe(&self) -> String {
         let mut s = self.wait.describe().to_string();
         let wchan = self.wchan();
         if wchan.is_empty() || wchan == "0" {
-            let _ = write!(s, " ({}/{} mẫu)", self.hits, self.samples);
+            let _ = write!(s, " ({}/{} mẫu", self.hits, self.samples);
         } else {
-            let _ = write!(s, " ({wchan}, {}/{} mẫu)", self.hits, self.samples);
+            let _ = write!(s, " ({wchan}, {}/{} mẫu", self.hits, self.samples);
         }
+        if let Some(call) = self.call.describe(self.lib()) {
+            let _ = write!(s, ", trong {call}");
+        }
+        s.push(')');
         if let Some(p) = self.memory_pressure {
             let _ = write!(s, ", áp lực RAM {p:.0}%");
         }
         s
     }
+}
+
+/// Giá trị gặp nhiều nhất và số lần gặp; bằng nhau thì lấy giá trị gặp trước (lúc bắt đầu kẹt).
+fn most_common<T: PartialEq>(items: impl Iterator<Item = T>) -> Option<(T, u16)> {
+    let mut counts: Vec<(T, u16)> = Vec::new();
+    for item in items {
+        match counts.iter_mut().find(|(k, _)| *k == item) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((item, 1)),
+        }
+    }
+    counts.into_iter().rev().max_by_key(|(_, n)| *n)
 }
 
 /// Đọc "some avg10" trong `/proc/pressure/memory`:
@@ -200,11 +300,15 @@ mod tests {
     use super::*;
 
     fn s(state: char, wchan: &str) -> Sample {
-        Sample { state, wchan: wchan.to_string(), times: Times::default() }
+        Sample { state, wchan: wchan.to_string(), ..Sample::sleeping("") }
     }
 
     fn running(times: Times) -> Sample {
-        Sample { state: 'R', wchan: "0".to_string(), times }
+        Sample { state: 'R', wchan: "0".to_string(), times, ..Sample::sleeping("") }
+    }
+
+    fn calling(wchan: &str, call: Call, lib: &str) -> Sample {
+        Sample { state: 'D', call, lib: lib.to_string(), ..Sample::sleeping(wchan) }
     }
 
     #[test]
@@ -217,6 +321,8 @@ mod tests {
         assert_eq!(classify('D', "folio_wait_bit_common"), Wait::Memory);
         assert_eq!(classify('D', "bit_wait_io"), Wait::Memory);
         assert_eq!(classify('D', "read_extent_buffer_pages"), Wait::Memory);
+        assert_eq!(classify('D', "try_to_free_pages"), Wait::Reclaim);
+        assert_eq!(classify('D', "reclaim_throttle"), Wait::Reclaim);
         assert_eq!(classify('D', "drm_atomic_helper_wait_for_flip_done"), Wait::Display);
         assert_eq!(classify('R', "0"), Wait::Running);
         assert_eq!(classify('S', "futex_wait_queue"), Wait::Other);
@@ -258,12 +364,41 @@ mod tests {
     #[test]
     fn stat_fields_are_read_after_the_thread_name() {
         let stat = "1931 (tre:a) b) R 1 1931 1931 0 -1 4194560 123456 0 42 0 5000 1200 0 0 20 0 12 0\n";
-        let s = Sample::parse(stat, "0\n", "5321000000 1200000 900\n").unwrap();
+        let s = Sample::parse(stat, "0\n", "5321000000 1200000 900\n", "running\n").unwrap();
         assert_eq!((s.state, s.wchan.as_str()), ('R', "0"));
         assert_eq!(s.times, Times { major_faults: 42, user: 5000, kernel: 1200, run_ns: 5_321_000_000, queue_ns: 1_200_000 });
         // Kernel không có schedstat: vẫn đọc được phần còn lại.
-        assert_eq!(Sample::parse(stat, "", "").unwrap().times.run_ns, 0);
-        assert!(Sample::parse("1931 (tre) R 1", "", "").is_none());
+        assert_eq!(Sample::parse(stat, "", "", "").unwrap().times.run_ns, 0);
+        assert!(Sample::parse("1931 (tre) R 1", "", "", "").is_none());
+    }
+
+    #[test]
+    fn the_way_into_the_kernel_is_read() {
+        assert_eq!(Call::parse("running\n"), (Call::Unknown, 0));
+        assert_eq!(Call::parse(""), (Call::Unknown, 0));
+        // Không ở trong lời gọi hệ thống: lỗi trang, kèm SP và PC.
+        assert_eq!(Call::parse("-1 0x7ffe0fd6acd0 0x7f12a4c0b3e1\n"), (Call::Fault, 0x7f12_a4c0_b3e1));
+        let ioctl = format!("{SYS_IOCTL} 0xe 0xc0406469 0x7ffe0fd6ad40 0x0 0x0 0x0 0x7ffe0fd6ad10 0x7f12a4d1f2bd\n");
+        assert_eq!(Call::parse(&ioctl), (Call::Ioctl(0xc040_6469), 0x7f12_a4d1_f2bd));
+        assert_eq!(Call::parse("230 0x0 0x0 0x7ffe 0x0 0x0 0x0 0x7ffe0fd6acd0 0x55f97d8ec289\n").0, Call::Syscall(230));
+    }
+
+    #[test]
+    fn the_way_into_the_kernel_of_the_top_wait_is_described() {
+        let execbuf = Call::Ioctl(0xc040_6469);
+        let samples = [
+            calling("i915_request_wait", Call::Ioctl(0xc010_646c), ""),
+            calling("try_to_free_pages", execbuf, ""),
+            calling("try_to_free_pages", Call::Fault, "libgallium-25.3.2.so"),
+            calling("try_to_free_pages", execbuf, ""),
+        ];
+        let st = Stall::from_samples(&samples, Some(40.0)).unwrap();
+        assert_eq!((st.wait, st.call, st.lib()), (Wait::Reclaim, execbuf, ""));
+        assert_eq!(st.describe(), "tự dọn bộ nhớ khi xin trang mới lúc RAM cạn (try_to_free_pages, 3/4 mẫu, trong ioctl DRM 0x69), áp lực RAM 40%");
+        let fault = Stall::from_samples(&[calling("try_to_free_pages", Call::Fault, "libgallium-25.3.2.so")], None).unwrap();
+        assert_eq!(fault.describe(), "tự dọn bộ nhớ khi xin trang mới lúc RAM cạn (try_to_free_pages, 1/1 mẫu, trong page fault ở libgallium-25.3.2.so)");
+        assert_eq!(Call::Ioctl(0x5401).describe(""), Some("ioctl 0x5401".to_string()));
+        assert_eq!(Call::Syscall(7).describe(""), Some("syscall 7".to_string()));
     }
 
     #[test]

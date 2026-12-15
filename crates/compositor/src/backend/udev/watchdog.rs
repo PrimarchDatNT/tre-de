@@ -1,6 +1,8 @@
 //! Luồng canh lần vẽ: lần vẽ nào kéo dài quá `STALL_AFTER` thì cứ `EVERY` đọc một lần luồng chính
-//! đang làm gì (`/proc/self/task/<tid>/stat`, `wchan`, `schedstat`) và áp lực RAM
-//! (`/proc/pressure/memory`), để dòng "Giật hình" ghi được lý do (`domain::stall`).
+//! đang làm gì (`/proc/self/task/<tid>/stat`, `wchan`, `schedstat`, `syscall`) và áp lực RAM
+//! (`/proc/pressure/memory`), để dòng "Giật hình" ghi được lý do (`domain::stall`). Mẫu nằm trong lỗi
+//! trang thì tra thư viện chứa lệnh gây lỗi trong `/proc/self/maps` (đọc lại khi không thấy), cũng trên
+//! luồng này.
 //!
 //! Trong một giây sau lần vẽ gần nhất, luồng này thức mỗi `TICK` để xem lần vẽ đang chạy đã quá hạn
 //! chưa (bất kể tần số màn hình); rảnh hơn thế thì ngủ hẳn, lần vẽ sau đánh thức. Mỗi lần vẽ luồng
@@ -13,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
-use crate::domain::stall::{self, Sample, Stall};
+use crate::domain::stall::{self, Call, Sample, Stall};
 
 /// Lần vẽ dài hơn chừng này thì bắt đầu lấy mẫu (hơn một chu kỳ 100 Hz).
 const STALL_AFTER: Duration = Duration::from_millis(10);
@@ -125,6 +127,7 @@ impl Drop for Watch {
 fn run(s: &Shared) {
     // Lần vẽ đang lấy mẫu.
     let mut collecting = 0;
+    let mut code = Code::default();
     loop {
         let id = s.current.load(Ordering::Acquire);
         let now = s.epoch.elapsed();
@@ -148,13 +151,16 @@ fn run(s: &Shared) {
             thread::park_timeout(due - now);
             continue;
         }
-        let Some(sample) = read(s.tid) else {
+        let Some(mut sample) = read(s.tid) else {
             thread::sleep(EVERY);
             continue;
         };
         // Lần vẽ đã xong trong lúc đọc: mẫu này là của lúc rảnh, bỏ.
         if s.current.load(Ordering::Acquire) != id {
             continue;
+        }
+        if sample.call == Call::Fault {
+            sample.lib = code.lib_of(sample.pc).to_string();
         }
         if collecting != id {
             // Lần vẽ mới bị kẹt: đọc áp lực RAM và cấp chỗ chứa ngoài khoá (lúc thiếu RAM hai việc này có
@@ -179,7 +185,39 @@ fn run(s: &Shared) {
 /// Một mẫu của luồng `tid` trong tiến trình này.
 fn read(tid: libc::pid_t) -> Option<Sample> {
     let file = |name: &str| std::fs::read_to_string(format!("/proc/self/task/{tid}/{name}"));
-    Sample::parse(&file("stat").ok()?, &file("wchan").unwrap_or_default(), &file("schedstat").unwrap_or_default())
+    let or_empty = |name: &str| file(name).unwrap_or_default();
+    Sample::parse(&file("stat").ok()?, &or_empty("wchan"), &or_empty("schedstat"), &or_empty("syscall"))
+}
+
+/// Các vùng code đã nạp của tiến trình (`/proc/self/maps`, chỉ vùng chạy được): địa chỉ đầu, cuối và tên
+/// file.
+#[derive(Default)]
+struct Code(Vec<(u64, u64, String)>);
+
+impl Code {
+    /// Tên file chứa địa chỉ `pc`; không thấy thì đọc lại bảng (thư viện mới nạp) rồi tìm lại.
+    fn lib_of(&mut self, pc: u64) -> &str {
+        if pc != 0 && !self.0.iter().any(|(a, b, _)| (*a..*b).contains(&pc)) {
+            self.0 = std::fs::read_to_string("/proc/self/maps").map_or_else(|_| Vec::new(), |t| code_ranges(&t));
+        }
+        self.0.iter().find(|(a, b, _)| (*a..*b).contains(&pc)).map_or("", |(_, _, name)| name.as_str())
+    }
+}
+
+/// Vùng chạy được trong nội dung `/proc/…/maps`: "ĐẦU-CUỐI QUYỀN OFFSET THIẾT_BỊ INODE ĐƯỜNG_DẪN".
+fn code_ranges(maps: &str) -> Vec<(u64, u64, String)> {
+    maps.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let (range, perms, path) = (f.first()?, f.get(1)?, f.get(5)?);
+            if !perms.contains('x') {
+                return None;
+            }
+            let (a, b) = range.split_once('-')?;
+            let name = path.rsplit('/').next().unwrap_or(path);
+            Some((u64::from_str_radix(a, 16).ok()?, u64::from_str_radix(b, 16).ok()?, name.to_string()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -207,6 +245,33 @@ mod tests {
         assert!(stall.wchan().contains("sleep"), "{}", stall.describe());
         // Lần sau ngắn: không mang mẫu của lần trước.
         assert!(dog.begin().finish().is_none());
+    }
+
+    #[test]
+    fn a_render_asleep_in_a_syscall_says_so() {
+        let dog = Watchdog::spawn().unwrap();
+        let watch = dog.begin();
+        thread::sleep(Duration::from_millis(40));
+        let stall = watch.finish().expect("phải có mẫu");
+        assert!(matches!(stall.call, Call::Syscall(_)), "{}", stall.describe());
+        assert!(stall.describe().contains(", trong syscall "), "{}", stall.describe());
+    }
+
+    #[test]
+    fn code_addresses_resolve_to_their_library() {
+        let mut code = Code::default();
+        // Một hàm của libc (glibc trên máy dựng) và một hàm của chính file chạy test.
+        let in_libc = libc::getpid as *const () as usize as u64;
+        assert!(code.lib_of(in_libc).starts_with("libc"), "{}", code.lib_of(in_libc));
+        let own = code_addresses_resolve_to_their_library as *const () as usize as u64;
+        assert!(!code.lib_of(own).is_empty());
+        assert_eq!(code.lib_of(0), "");
+        let maps = "55f97d000000-55f97d9f0000 r-xp 00080000 08:02 1311 /usr/bin/tre\n\
+                    7f12a4000000-7f12a4200000 rw-p 00000000 00:00 0 \n\
+                    7f12a4c00000-7f12a4d80000 r-xp 00028000 08:02 2222 /usr/lib/libgallium-25.3.2.so\n";
+        let ranges = code_ranges(maps);
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[1], (0x7f12_a4c0_0000, 0x7f12_a4d8_0000, "libgallium-25.3.2.so".to_string()));
     }
 
     #[test]

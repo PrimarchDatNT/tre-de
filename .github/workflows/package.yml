@@ -12,20 +12,30 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - name: Cài công cụ và thư viện
-        run: |
-          pacman -Syu --noconfirm --needed base-devel git rust pkgconf \
-            libinput libxkbcommon libdrm mesa libglvnd seatd systemd-libs wayland pam
+      - name: Cài công cụ dựng gói
+        run: pacman -Syu --noconfirm --needed base-devel git
 
       - name: Lấy mã nguồn
         uses: actions/checkout@v4
+
+      # Danh sách thư viện đọc thẳng từ PKGBUILD, đừng chép tay ra đây: danh sách chép tay không theo kịp
+      # thư viện mới thêm vào PKGBUILD (xcb-util-cursor, pixman...) và gói hỏng suốt 08–15/12/2026.
+      - name: Cài thư viện theo PKGBUILD
+        shell: bash
+        run: |
+          source packaging/arch/PKGBUILD
+          # Font và terminal dự phòng chỉ cần lúc chạy, không cần lúc dựng.
+          mapfile -t build_deps < <(printf '%s\n' "${makedepends[@]}" "${depends[@]}" \
+            | grep -vE '^(ttf-|konsole$)' | sed 's/[<>=].*//')
+          echo "Cài: ${build_deps[*]}"
+          pacman -S --noconfirm --needed "${build_deps[@]}"
 
       - name: Dựng gói (biên dịch, chạy test, đóng gói)
         run: |
           useradd -m builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
           cd packaging/arch
-          # Thư viện đã cài ở bước trên; font và các gói chỉ cần lúc chạy thì bỏ qua khi dựng.
+          # Thư viện đã cài ở bước trên; --nodeps để makepkg không đòi font và terminal chỉ cần lúc chạy.
           sudo -u builder makepkg --nodeps --noconfirm
 
       - name: Đưa gói lên mục Artifacts

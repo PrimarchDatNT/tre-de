@@ -350,15 +350,21 @@ pub fn init_udev(event_loop: &mut EventLoop<'static, LoopData>, data: &mut LoopD
     let share = cursor_share.clone();
     event_loop
         .handle()
-        .insert_source(event_inbox, move |event, _, data| {
-            if let channel::Event::Msg(input_thread::Input { seq, event }) = event {
+        .insert_source(event_inbox, move |event, _, data| match event {
+            channel::Event::Msg(input_thread::Input { seq, event }) => {
                 data.state.process_input_event(event);
                 let pos = data.state.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
                 share.input_done(seq, pos);
             }
+            // Luồng input dừng (lỗi, panic): không còn phím nào, kể cả phím sang TTY khác. Thoát phiên
+            // để về màn đăng nhập, như khi libinput lỗi lúc còn chạy ở luồng chính.
+            channel::Event::Closed => {
+                eprintln!("Luồng input đã dừng: không còn bàn phím, chuột; thoát phiên");
+                data.state.loop_signal.stop();
+            }
         })
         .map_err(|e| e.error)?;
-    let input = input_thread::InputThread::spawn(seat_name.clone(), requests, events, cursor_share.clone(), cursor_fd)?;
+    let input = input_thread::InputThread::start(&event_loop.handle(), seat_name.clone(), requests, events, cursor_share.clone(), cursor_fd);
 
     // Chuyển sang TTY khác rồi quay lại: tạm dừng và khôi phục màn hình, thiết bị nhập.
     let share = cursor_share.clone();

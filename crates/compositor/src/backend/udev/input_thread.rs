@@ -31,7 +31,7 @@ use smithay::backend::input::{
     PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent, TouchDownEvent, TouchEvent, TouchSlot, UnusedEvent,
 };
 use smithay::backend::libinput::LibinputInputBackend;
-use smithay::reexports::calloop::{EventLoop, channel};
+use smithay::reexports::calloop::{EventLoop, LoopHandle, channel};
 use smithay::reexports::drm::control::{Device as _, crtc};
 use smithay::reexports::input::{self as libinput, Libinput, LibinputInterface};
 use smithay::utils::{Logical, Physical, Point};
@@ -39,9 +39,10 @@ use smithay::utils::{Logical, Physical, Point};
 use crate::state::desks::Rectangle32;
 use crate::state::geometry::clamp_to_rects;
 
-/// Sự kiện chưa được luồng chính xử lý lâu hơn mức này thì coi là luồng chính đang kẹt (như
-/// `watchdog::STALL_AFTER`).
-const STALL: Duration = Duration::from_millis(10);
+/// Lần chuột di chưa được luồng chính xử lý lâu hơn mức này thì coi là luồng chính đang kẹt. Dài hơn
+/// một nhịp 60 Hz: khung vẽ hơi lâu hay một loạt việc dài của luồng chính không làm luồng này dời con
+/// trỏ lên trước rồi khung đó kéo nó lùi lại; chỉ lần kẹt thật (lỡ nhịp) mới tính.
+const STALL: Duration = Duration::from_millis(30);
 /// Ghi log lần kẹt có dời con trỏ (hay lỗi dời) nhiều nhất một dòng mỗi chừng này.
 const LOG_EVERY: Duration = Duration::from_secs(5);
 
@@ -307,7 +308,8 @@ impl InputBackend for ThreadInput {
     type TabletToolTipEvent = UnusedEvent;
     type TabletToolButtonEvent = UnusedEvent;
     type SwitchToggleEvent = Ev<Toggle>;
-    type SpecialEvent = UnusedEvent;
+    /// Sự kiện luồng chính chỉ cần biết là có (`convert`).
+    type SpecialEvent = ();
 }
 
 /// Thiết bị đã chép, theo tên hệ thống (mỗi sự kiện dùng lại bản chép, không chép chuỗi mỗi lần).
@@ -326,13 +328,14 @@ impl Devices {
     }
 }
 
-/// Chép sự kiện libinput thành sự kiện gửi được qua luồng. Sự kiện luồng chính không dùng (chạm và
-/// cử chỉ ngoài lần bắt đầu, bút vẽ, thêm / bớt thiết bị) thì bỏ.
-fn convert(event: InputEvent<LibinputInputBackend>, devices: &mut Devices) -> Option<InputEvent<ThreadInput>> {
+/// Chép sự kiện libinput thành sự kiện gửi được qua luồng. Sự kiện luồng chính không đọc (chạm và cử
+/// chỉ ngoài lần bắt đầu, bút vẽ, thêm / bớt thiết bị) thành `Special`: luồng chính vẫn tính là có
+/// người dùng máy (không tự khoá giữa lúc vẽ bằng bút) như khi libinput chạy ở luồng chính.
+fn convert(event: InputEvent<LibinputInputBackend>, devices: &mut Devices) -> InputEvent<ThreadInput> {
     fn ev<E: Event<LibinputInputBackend>, T>(e: &E, devices: &mut Devices, data: T) -> Ev<T> {
         Ev { time: e.time(), device: devices.get(&e.device()), data }
     }
-    Some(match event {
+    match event {
         InputEvent::Keyboard { event: e } => {
             let data = Key { code: e.key_code(), state: e.state(), count: e.count() };
             InputEvent::Keyboard { event: ev(&e, devices, data) }
@@ -378,8 +381,8 @@ fn convert(event: InputEvent<LibinputInputBackend>, devices: &mut Devices) -> Op
             let data = Gesture { fingers: e.fingers() };
             InputEvent::GestureHoldBegin { event: ev(&e, devices, data) }
         }
-        _ => return None,
-    })
+        _ => InputEvent::Special(()),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -527,59 +530,26 @@ pub(super) struct InputThread {
 }
 
 impl InputThread {
-    /// Chạy luồng `tre:input` cho ghế `seat`. Thiết bị được mở khi vòng lặp của luồng chính chạy (qua
-    /// `requests`), sự kiện tới `events`.
-    pub(super) fn spawn(
+    /// Chạy luồng `tre:input` cho ghế `seat` ở lần lặp đầu của vòng sự kiện `handle`: libinput đọc
+    /// biến môi trường (`getenv`), mà lúc dựng phiên luồng chính còn đặt biến môi trường, việc chỉ an
+    /// toàn khi còn một luồng (`app::run`). Thiết bị được mở qua `requests`, sự kiện tới `events`.
+    /// Luồng dừng vì bất cứ lý do gì (cả panic) thì `events` đóng (`Event::Closed`).
+    pub(super) fn start<D>(
+        handle: &LoopHandle<'static, D>,
         seat: String,
         requests: channel::Sender<Request>,
         events: channel::Sender<Input>,
         share: Arc<CursorShare>,
         drm: DrmDeviceFd,
-    ) -> std::io::Result<Self> {
+    ) -> Self {
         let (commands, inbox) = channel::channel();
-        std::thread::Builder::new().name("tre:input".into()).spawn(move || {
-            let mut libinput = Libinput::new_with_udev(Opener(requests));
-            if libinput.udev_assign_seat(&seat).is_err() {
-                eprintln!("libinput không gán được seat {seat}: không có bàn phím, chuột");
-                return;
+        handle.insert_idle(move |_| {
+            let spawned = std::thread::Builder::new().name("tre:input".into()).spawn(move || run(seat, requests, events, share, drm, inbox));
+            if let Err(e) = spawned {
+                eprintln!("Không mở được luồng input: {e}");
             }
-            let mut event_loop: EventLoop<Worker> = match EventLoop::try_new() {
-                Ok(l) => l,
-                Err(e) => {
-                    eprintln!("Không tạo được vòng lặp của luồng input: {e}");
-                    return;
-                }
-            };
-            let handle = event_loop.handle();
-            let inserted = handle
-                .insert_source(LibinputInputBackend::new(libinput.clone()), |event, _, w: &mut Worker| w.event(event))
-                .map_err(|e| e.error.to_string())
-                .and_then(|_| {
-                    handle
-                        .insert_source(inbox, |cmd, _, w: &mut Worker| match cmd {
-                            channel::Event::Msg(Command::Suspend) => w.libinput.suspend(),
-                            channel::Event::Msg(Command::Resume) => {
-                                if w.libinput.resume().is_err() {
-                                    eprintln!("libinput không khôi phục được thiết bị nhập");
-                                }
-                            }
-                            channel::Event::Closed => {}
-                        })
-                        .map_err(|e| e.error.to_string())
-                });
-            if let Err(e) = inserted {
-                eprintln!("Luồng input không chạy được: {e}");
-                return;
-            }
-            let mut worker = Worker { libinput, events, share, drm, devices: Devices::default(), cursor: Follow::default() };
-            loop {
-                if let Err(e) = event_loop.dispatch(None, &mut worker) {
-                    eprintln!("Luồng input dừng: {e}");
-                    return;
-                }
-            }
-        })?;
-        Ok(Self { commands })
+        });
+        Self { commands }
     }
 
     /// Sang TTY khác: thả thiết bị nhập.
@@ -590,6 +560,57 @@ impl InputThread {
     /// Quay lại: mở lại thiết bị nhập.
     pub(super) fn resume(&self) {
         let _ = self.commands.send(Command::Resume);
+    }
+}
+
+/// Thân luồng `tre:input`: chỉ trả về khi có lỗi.
+fn run(
+    seat: String,
+    requests: channel::Sender<Request>,
+    events: channel::Sender<Input>,
+    share: Arc<CursorShare>,
+    drm: DrmDeviceFd,
+    inbox: channel::Channel<Command>,
+) {
+    let mut libinput = Libinput::new_with_udev(Opener(requests));
+    if libinput.udev_assign_seat(&seat).is_err() {
+        eprintln!("libinput không gán được seat {seat}: không có bàn phím, chuột");
+        return;
+    }
+    let mut event_loop: EventLoop<Worker> = match EventLoop::try_new() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("Không tạo được vòng lặp của luồng input: {e}");
+            return;
+        }
+    };
+    let handle = event_loop.handle();
+    let inserted = handle
+        .insert_source(LibinputInputBackend::new(libinput.clone()), |event, _, w: &mut Worker| w.event(event))
+        .map_err(|e| e.error.to_string())
+        .and_then(|_| {
+            handle
+                .insert_source(inbox, |cmd, _, w: &mut Worker| match cmd {
+                    channel::Event::Msg(Command::Suspend) => w.libinput.suspend(),
+                    channel::Event::Msg(Command::Resume) => {
+                        if w.libinput.resume().is_err() {
+                            eprintln!("libinput không khôi phục được thiết bị nhập");
+                        }
+                    }
+                    channel::Event::Closed => {}
+                })
+                .map_err(|e| e.error.to_string())
+        });
+    if let Err(e) = inserted {
+        eprintln!("Luồng input không chạy được: {e}");
+        return;
+    }
+    let mut worker = Worker { libinput, events, share, drm, devices: Devices::default(), cursor: Follow::default() };
+    loop {
+        if let Err(e) = event_loop.dispatch(None, &mut worker) {
+            eprintln!("Luồng input dừng: {e}");
+            return;
+        }
     }
 }
 
@@ -607,7 +628,7 @@ impl Worker {
         if let InputEvent::DeviceRemoved { device } = &event {
             self.devices.0.remove(device.sysname());
         }
-        let Some(event) = convert(event, &mut self.devices) else { return };
+        let event = convert(event, &mut self.devices);
         let moved = match &event {
             InputEvent::PointerMotion { event } => Some(Move::By(event.delta())),
             InputEvent::PointerMotionAbsolute { event } => Some(Move::To(event.data)),
@@ -634,8 +655,6 @@ struct Pending {
 struct Follow {
     seq: u64,
     pending: VecDeque<Pending>,
-    /// Lần dời gần nhất (màn hình, chỗ): không dời lại tới cùng chỗ.
-    last: Option<(crtc::Handle, (i32, i32))>,
     /// Lần kẹt đang theo.
     stall: Option<Stall>,
     logged: Option<Instant>,
@@ -650,16 +669,6 @@ struct Stall {
     moves: u32,
 }
 
-/// Việc phải làm với con trỏ sau một lần chuột di.
-#[derive(Debug, PartialEq)]
-enum Step {
-    /// Luồng chính không kẹt: nó tự vẽ con trỏ.
-    Idle,
-    /// Luồng chính kẹt nhưng con trỏ không nằm trên mặt phẳng con trỏ của màn hình nó tới.
-    Wait,
-    Move(crtc::Handle, (i32, i32)),
-}
-
 impl Follow {
     /// Đánh số sự kiện sắp gửi; chỉ giữ lại lần chuột di (hàng đợi được dọn ở mỗi lần chuột di, nên
     /// gõ phím lâu không rê chuột cũng không làm nó dài ra).
@@ -671,50 +680,48 @@ impl Follow {
         self.seq
     }
 
-    /// Bỏ các sự kiện luồng chính đã xử lý, rồi quyết định có tự dời con trỏ không.
-    fn step(&mut self, now: Instant, s: &Shared) -> Step {
+    /// Bỏ các sự kiện luồng chính đã xử lý, rồi quyết định có tự dời con trỏ không: `None` khi luồng
+    /// chính không kẹt (nó tự vẽ con trỏ), không thì chỗ đặt con trỏ trên mọi màn hình có mặt phẳng con
+    /// trỏ chứa nó (soi gương thì nhiều màn hình; rỗng khi con trỏ tới màn hình không có).
+    fn step(&mut self, now: Instant, s: &Shared) -> Option<Vec<(crtc::Handle, (i32, i32))>> {
         while self.pending.front().is_some_and(|p| p.seq <= s.seq) {
             self.pending.pop_front();
         }
         let stalled = self.pending.front().is_some_and(|p| now.saturating_duration_since(p.sent) >= STALL);
         if !stalled {
-            return Step::Idle;
+            return None;
         }
         let pos = predict(s.pos, self.pending.iter().map(|p| &p.moved), &s.outputs, s.main);
-        match s.planes.iter().find_map(|(crtc, plane)| plane.place(pos).map(|at| (*crtc, at))) {
-            Some((crtc, at)) => Step::Move(crtc, at),
-            None => Step::Wait,
-        }
+        Some(s.planes.iter().filter_map(|(crtc, plane)| plane.place(pos).map(|at| (*crtc, at))).collect())
     }
 
     fn follow(&mut self, now: Instant, share: &CursorShare, drm: &DrmDeviceFd) {
-        let step = self.step(now, &share.lock());
-        if step == Step::Idle {
-            return self.stall_over();
-        }
+        let Some(places) = self.step(now, &share.lock()) else { return self.stall_over() };
         let since = self.pending.front().map_or(now, |p| p.sent);
         let stall = self.stall.get_or_insert(Stall { since, seen: now, moves: 0 });
         stall.seen = now;
-        let Step::Move(crtc, at) = step else { return };
-        if self.last == Some((crtc, at)) || !share.active.load(Ordering::Relaxed) {
+        if !share.active.load(Ordering::Relaxed) {
             return;
         }
-        // Lệnh con trỏ kiểu cũ: chỉ dời mặt phẳng con trỏ, không đụng trạng thái KMS mà luồng chính
-        // (DrmCompositor) giữ; khung sau của luồng chính đặt lại đúng chỗ của nó.
-        #[allow(deprecated)]
-        let moved = drm.move_cursor(crtc, at);
-        match moved {
-            Ok(()) => {
-                stall.moves += 1;
-                self.last = Some((crtc, at));
+        let mut failed = None;
+        for (crtc, at) in places {
+            // Lệnh con trỏ kiểu cũ: chỉ dời mặt phẳng con trỏ, không đụng trạng thái KMS mà luồng chính
+            // (DrmCompositor) giữ; khung sau của luồng chính đặt lại đúng chỗ của nó. Không bỏ lần dời
+            // tới chỗ cũ: khung luồng chính vừa đưa lên có thể đã kéo con trỏ đi chỗ khác.
+            #[allow(deprecated)]
+            let moved = drm.move_cursor(crtc, at);
+            match moved {
+                Ok(()) => stall.moves += 1,
+                Err(e) => failed = Some(e),
             }
-            Err(e) => self.log(now, format_args!("Luồng input không dời được con trỏ: {e}")),
+        }
+        if let Some(e) = failed {
+            self.log(now, format_args!("Luồng input không dời được con trỏ: {e}"));
         }
     }
 
     /// Luồng chính đã chạy lại: ghi lại lần kẹt vừa qua nếu đã phải tự dời con trỏ.
     fn stall_over(&mut self) {
-        self.last = None;
         if let Some(Stall { since, seen, moves }) = self.stall.take().filter(|s| s.moves > 0) {
             let ms = seen.saturating_duration_since(since).as_millis();
             self.log(seen, format_args!("Luồng chính kẹt ít nhất {ms} ms: luồng input tự dời con trỏ {moves} lần"));
@@ -770,27 +777,70 @@ mod tests {
         s
     }
 
+    fn handle(id: u32) -> crtc::Handle {
+        crtc::Handle::from(std::num::NonZeroU32::new(id).unwrap())
+    }
+
     #[test]
     fn the_cursor_is_moved_only_while_the_main_thread_is_stuck() {
         let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
         let mut f = Follow::default();
-        let crtc = crtc::Handle::from(std::num::NonZeroU32::new(7).unwrap());
         // Luồng chính theo kịp: không đụng tới con trỏ. Phím không vào hàng đợi.
         f.sent(t0, Some(by(5.0, 0.0)));
         f.sent(t0, None);
         assert_eq!(f.pending.len(), 1);
-        assert_eq!(f.step(t0, &shared(0)), Step::Idle);
-        assert_eq!(f.step(t0 + Duration::from_millis(30), &shared(1)), Step::Idle);
+        assert_eq!(f.step(t0, &shared(0)), None);
+        assert_eq!(f.step(ms(40), &shared(1)), None);
         assert!(f.pending.is_empty());
-        // Kẹt: lần di đầu tiên chưa xử lý đã chờ hơn 10 ms; con trỏ tới chỗ luồng chính sẽ tính sau
-        // hai lần di đang chờ.
+        // Chờ cỡ một khung vẽ (20 ms) chưa phải kẹt: luồng chính tự vẽ con trỏ.
         f.sent(t0, Some(by(10.0, 0.0)));
-        f.sent(t0 + Duration::from_millis(12), Some(by(0.0, -200.0)));
-        assert_eq!(f.step(t0 + Duration::from_millis(12), &shared(1)), Step::Move(crtc, (110, 0)));
+        assert_eq!(f.step(ms(20), &shared(1)), None);
+        // Kẹt: lần di đầu tiên chưa xử lý đã chờ quá 30 ms; con trỏ tới chỗ luồng chính sẽ tính sau
+        // hai lần di đang chờ.
+        f.sent(ms(35), Some(by(0.0, -200.0)));
+        assert_eq!(f.step(ms(35), &shared(1)), Some(vec![(handle(7), (110, 0))]));
         // Chuột đi sang chỗ không có mặt phẳng con trỏ: chờ luồng chính.
-        f.sent(t0 + Duration::from_millis(13), Some(by(5000.0, 0.0)));
+        f.sent(ms(36), Some(by(5000.0, 0.0)));
         let mut away = shared(1);
         away.outputs.push(rect(1000, 0, 1000, 800));
-        assert_eq!(f.step(t0 + Duration::from_millis(13), &away), Step::Wait);
+        assert_eq!(f.step(ms(36), &away), Some(vec![]));
+    }
+
+    #[test]
+    fn mirrored_screens_all_get_the_cursor() {
+        let t0 = Instant::now();
+        let mut f = Follow::default();
+        let mut s = shared(0);
+        // Soi gương: màn hình thứ hai cùng chỗ, tỉ lệ khác.
+        s.planes.insert(handle(8), Plane { rect: rect(0, 0, 1000, 800), scale: 2.0, offset: (-3.0, -3.0).into() });
+        f.sent(t0, Some(by(10.0, 0.0)));
+        let mut moves = f.step(t0 + Duration::from_millis(31), &s).unwrap();
+        moves.sort_by_key(|(crtc, _)| u32::from(*crtc));
+        assert_eq!(moves, vec![(handle(7), (110, 100)), (handle(8), (217, 197))]);
+    }
+
+    /// libinput mở và đóng thiết bị nhờ luồng chính (`Request`), chờ trả lời mà không treo.
+    #[test]
+    fn libinput_opens_and_closes_devices_through_the_main_thread() {
+        let (requests, inbox) = channel::channel();
+        let input = std::thread::spawn(move || Libinput::new_from_path(Opener(requests)).path_add_device("/dev/null").is_some());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut seen = Vec::new();
+        while !seen.contains(&"close") {
+            assert!(Instant::now() < deadline, "luồng input chờ mãi: {seen:?}");
+            match inbox.try_recv() {
+                Ok(Request::Open { path, reply, .. }) => {
+                    assert_eq!(path, Path::new("/dev/null"));
+                    seen.push("open");
+                    reply.send(std::fs::File::open(&path).map(OwnedFd::from).map_err(|_| libc::EIO)).unwrap();
+                }
+                Ok(Request::Close(_)) => seen.push("close"),
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        assert_eq!(seen, ["open", "close"]);
+        // /dev/null không phải thiết bị nhập: libinput mở, thử, đóng, rồi báo không thêm được.
+        assert!(!input.join().unwrap());
     }
 }

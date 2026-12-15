@@ -161,11 +161,14 @@ thì log phiên ghi một dòng và compositor chạy như cũ. `TRE_NO_MLOCK=1`
 
 **Chuột vẫn chạy khi compositor kẹt** (`crates/compositor/src/backend/udev/input_thread.rs`): bàn
 phím, chuột, touchpad (libinput) đọc trên luồng riêng `tre:input` rồi gửi sang luồng chính. Luồng chính
-kẹt hơn 10 ms (thường là kẹt trong kernel lúc gửi lệnh GPU, xem "Giật cả màn hình do kernel" trong
+kẹt hơn 30 ms (thường là kẹt trong kernel lúc gửi lệnh GPU, xem "Giật cả màn hình do kernel" trong
 `CLAUDE.md`) mà chuột đang di thì luồng input tự dời mặt phẳng con trỏ của màn hình (KMS cursor plane)
 tới đúng chỗ luồng chính sẽ tính: nội dung màn hình đứng nhưng con trỏ vẫn theo tay. Sự kiện được giữ
 theo thứ tự và luồng chính xử lý hết khi chạy lại. Chỉ khi con trỏ đang nằm trên mặt phẳng con trỏ (màn
 hình không xoay); lần kẹt có dời con trỏ ghi một dòng "Luồng chính kẹt ít nhất … ms" vào session.log.
+Con trỏ lên mặt phẳng con trỏ cả ở tỉ lệ lẻ như 2,25 (Smithay vẽ ảnh đã co giãn vào đó bằng pixman):
+trước 0.57.1 nó luôn bị vẽ chung vào khung, nên mỗi lần rê chuột là vẽ lại khung 4K (`tre --stats`:
+"con trỏ phần cứng").
 
 **Card NVIDIA (driver độc quyền):** cần bật kernel mode setting, `nvidia-drm.modeset=1` (CachyOS
 thường bật sẵn; kiểm tra bằng `cat /sys/module/nvidia_drm/parameters/modeset`, phải ra `Y`).

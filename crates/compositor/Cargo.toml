@@ -39,6 +39,9 @@ smithay = { version = "0.7.0", default-features = false, features = [
     "backend_udev",
     "backend_session_libseat",
     "renderer_gl",
+    # Con trỏ lên mặt phẳng con trỏ phần cứng cả ở tỉ lệ lẻ (2,25): Smithay chỉ chép thẳng ảnh không co
+    # giãn vào buffer con trỏ, còn lại thì vẽ bằng pixman; không có thì con trỏ vẽ chung vào khung.
+    "renderer_pixman",
 ] }
 smithay-drm-extras = { version = "0.1.0", default-features = false }
 xcursor = "0.3.11"

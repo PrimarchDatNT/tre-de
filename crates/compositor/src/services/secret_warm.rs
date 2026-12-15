@@ -83,11 +83,18 @@ impl Schedule {
     fn asked(&mut self, now: Instant) {
         self.next = Some(now + PERIOD);
     }
+
+    /// Thôi giữ nóng tới lần báo sau.
+    fn stop(&mut self) {
+        self.until = None;
+    }
 }
 
 fn run(kicks: Receiver<()>) {
     let mut conn = None;
     let mut schedule = Schedule::default();
+    // Đã ghi "không có kho khoá" (ghi một lần cho tới khi nó có lại).
+    let mut said_missing = false;
     loop {
         let got = match schedule.wait(Instant::now()) {
             None => kicks.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -104,14 +111,21 @@ fn run(kicks: Receiver<()>) {
         let started = Instant::now();
         match ask(&mut conn) {
             Ok(()) => {
+                said_missing = false;
                 let took = started.elapsed();
                 if took >= SLOW {
                     eprintln!("Kho khoá (Secret Service) trả lời chậm: {} ms.", took.as_millis());
                 }
             }
             Err(Missing) => {
-                eprintln!("Không có kho khoá (Secret Service) trên D-Bus: thôi giữ nóng.");
-                return;
+                // Chưa có (ksecretd do PAM chạy có thể lên sau compositor) hay không dùng: thôi tới lần
+                // báo sau, đừng thôi hẳn cả phiên.
+                if !said_missing {
+                    eprintln!("Không có kho khoá (Secret Service) trên D-Bus: thôi giữ nóng tới lần mở khoá màn hình hay mở app sau.");
+                    said_missing = true;
+                }
+                schedule.stop();
+                continue;
             }
             Err(Failed(e)) => {
                 eprintln!("Hỏi kho khoá (Secret Service) không được sau {} ms: {e}", started.elapsed().as_millis());
@@ -189,6 +203,18 @@ mod tests {
         let later = now + Duration::from_secs(600);
         s.kick(later);
         assert_eq!(s.wait(later), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn missing_service_stops_until_the_next_kick() {
+        let t0 = Instant::now();
+        let mut s = Schedule::default();
+        s.kick(t0);
+        s.stop();
+        assert_eq!(s.wait(t0), None, "thôi tới lần báo sau");
+        let later = t0 + Duration::from_secs(5);
+        s.kick(later);
+        assert_eq!(s.wait(later), Some(Duration::ZERO), "báo lại thì hỏi ngay");
     }
 
     /// Hỏi kho khoá thật của phiên đang chạy (cần D-Bus phiên): `cargo test -p compositor --bin

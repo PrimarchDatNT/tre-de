@@ -37,7 +37,8 @@ const SUMMARY_H: f32 = 26.0;
 const TITLE_H: f32 = 26.0;
 /// Biểu đồ khoảng cách giữa hai khung cao chừng này, thấp lại khi cửa sổ thấp (màn hình nhỏ).
 const INTERVAL_MAX: f32 = 150.0;
-const INTERVAL_MIN: f32 = 80.0;
+/// Đủ thấp để cửa sổ thấp nhất vừa màn 1280×720 logic (1080p ở tỉ lệ 150%) dưới thanh bar.
+const INTERVAL_MIN: f32 = 64.0;
 const TIMING_H: f32 = 90.0;
 const FPS_H: f32 = 56.0;
 const APP_ROW: f32 = 20.0;
@@ -46,6 +47,10 @@ const SYS_ROW: f32 = 40.0;
 const SYS_ROWS: [Sys; 4] = [Sys::Cpu, Sys::Memory, Sys::Disk, Sys::Gpu];
 /// Ít nhất chừng này dòng app trước khi thu biểu đồ khoảng cách.
 const MIN_APP_ROWS: f32 = 4.0;
+/// Phần cao cố định: mọi thứ trừ biểu đồ khoảng cách và các dòng app (năm tiêu đề, trục thời gian lấn
+/// lên 4, dòng chi tiết và lề 6 phía trên nó).
+const FIXED_H: f32 =
+    HEADER_H + SUMMARY_H + 5.0 * TITLE_H + TIMING_H + FPS_H + SYS_ROWS.len() as f32 * SYS_ROW + AXIS_H - 4.0 + READOUT_H + 6.0;
 const AXIS_H: f32 = 22.0;
 const READOUT_H: f32 = 34.0;
 /// Cột bên trái (tên app) và bên phải (nhãn trục, số lần vẽ mỗi giây) của vùng biểu đồ.
@@ -54,7 +59,8 @@ const GUTTER_R: f32 = 64.0;
 
 /// Cỡ cửa sổ (pixel logic) khi màn hình đủ chỗ, và nhỏ nhất.
 pub const DEFAULT_SIZE: (u32, u32) = (1100, 880);
-pub const MIN_SIZE: (u32, u32) = (760, 600);
+/// Thấp nhất còn đủ biểu đồ khoảng cách nhỏ nhất và một dòng app, không thì dòng chi tiết đè lên.
+pub const MIN_SIZE: (u32, u32) = (760, (FIXED_H + INTERVAL_MIN + APP_ROW).ceil() as u32);
 /// Chỗ chừa quanh cửa sổ trên màn hình: thanh bar (34), thanh tiêu đề do compositor vẽ (24), lề.
 const SCREEN_RESERVE: (i32, i32) = (32, 34 + 24 + 32);
 
@@ -65,6 +71,14 @@ pub fn window_size(screens: &[(i32, i32)]) -> (u32, u32) {
     let w = screens.iter().map(|s| s.0 - SCREEN_RESERVE.0).min();
     let h = screens.iter().map(|s| s.1 - SCREEN_RESERVE.1).min();
     (fit(DEFAULT_SIZE.0, MIN_SIZE.0, w), fit(DEFAULT_SIZE.1, MIN_SIZE.1, h))
+}
+
+/// Chia phần cao còn lại của cửa sổ cao `h`: biểu đồ khoảng cách (tới INTERVAL_MAX, chừa trước
+/// MIN_APP_ROWS dòng app) và số dòng app vừa phần còn lại.
+fn split_height(h: f32) -> (f32, usize) {
+    let interval = (h - FIXED_H - MIN_APP_ROWS * APP_ROW).clamp(INTERVAL_MIN, INTERVAL_MAX);
+    let rows = ((h - FIXED_H - interval) / APP_ROW).floor().max(0.0) as usize;
+    (interval, rows)
 }
 
 /// Một dòng của cả máy.
@@ -167,9 +181,7 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
     };
     let cols = v.timeline.columns(v.output, plot.from, plot.to, n);
     let hover_col = v.pointer.and_then(|(x, y)| (y >= HEADER_H + SUMMARY_H && y < h - READOUT_H).then(|| plot.column_at(x)).flatten());
-    // Phần cao cố định; còn lại chia cho biểu đồ khoảng cách (tới INTERVAL_MAX) và các dòng app.
-    let fixed = HEADER_H + SUMMARY_H + 5.0 * TITLE_H + TIMING_H + FPS_H + SYS_ROWS.len() as f32 * SYS_ROW + AXIS_H - 4.0 + READOUT_H + 6.0;
-    let interval_h = (h - fixed - MIN_APP_ROWS * APP_ROW).clamp(INTERVAL_MIN, INTERVAL_MAX);
+    let (interval_h, rows_room) = split_height(h);
 
     let mut y = HEADER_H;
     summary(&mut p, fonts, v, plot, y, w);
@@ -220,7 +232,6 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
     // App vẽ trong khoảng này.
     title(&mut p, fonts, "Apps drawing (commits)", &[], y);
     y += TITLE_H;
-    let rows_room = ((h - READOUT_H - 6.0 - y) / APP_ROW).floor().max(0.0) as usize;
     let apps = v.timeline.apps(plot.from, plot.to, n);
     let shown = apps.len().min(rows_room);
     for (i, app) in apps.iter().take(shown).enumerate() {
@@ -232,7 +243,7 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
         let more = format!("+{} more", apps.len() - shown);
         p.right(&mut fonts.regular, &more, 11.0, x0 - 8.0, y + shown as f32 * APP_ROW - APP_ROW / 2.0, DIM);
     }
-    let bottom = y + shown.max(1) as f32 * APP_ROW;
+    let bottom = y + shown.max(1).min(rows_room) as f32 * APP_ROW;
 
     if let Some(c) = hover_col {
         let (ty, by) = ((top * k).round() as i32, (bottom * k).round() as i32);
@@ -720,6 +731,20 @@ mod tests {
         assert_eq!(window_size(&[(1707, 1067)]), DEFAULT_SIZE, "màn 3840×2400 tỉ lệ 2,25");
         assert_eq!(window_size(&[(1920, 1080), (1366, 768)]), (1100, 678), "màn 1366×768 cạnh màn lớn");
         assert_eq!(window_size(&[(640, 480)]), MIN_SIZE, "không nhỏ hơn mức tối thiểu");
+    }
+
+    #[test]
+    fn every_window_height_fits_its_parts() {
+        // Từ thấp nhất tới cao nhất: không phần nào lấn dòng chi tiết.
+        for h in MIN_SIZE.1..=DEFAULT_SIZE.1 {
+            let (interval, rows) = split_height(h as f32);
+            assert!(rows >= 1, "cao {h}: không còn dòng app nào");
+            assert!(FIXED_H + interval + rows as f32 * APP_ROW <= h as f32, "cao {h}: tràn");
+        }
+        assert_eq!(split_height(DEFAULT_SIZE.1 as f32), (INTERVAL_MAX, 7));
+        // 1080p ở tỉ lệ 150%: cửa sổ cộng thanh tiêu đề (24) vừa phần dưới thanh bar (34).
+        let (_, low) = window_size(&[(1280, 720)]);
+        assert!(low + 24 <= 720 - 34, "cao {low}");
     }
 
     #[test]

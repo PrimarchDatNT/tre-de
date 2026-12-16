@@ -1,6 +1,6 @@
 [package]
 name = "perf"
-description = "Theo dõi hiệu năng khung hình của TRE (tre-perf): biểu đồ khoảng cách giữa các khung, lỡ nhịp, CPU dựng cảnh, app nào vẽ lúc nào."
+description = "Theo dõi hiệu năng của TRE (tre-perf): biểu đồ khoảng cách giữa các khung, lỡ nhịp, CPU dựng cảnh, app nào vẽ lúc nào, và CPU / RAM / ổ đĩa / GPU của cả máy trên cùng trục thời gian."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,7 +15,11 @@ platform.workspace = true
 ui-kit = { workspace = true, features = ["wayland"] }
 # Tên tệp lưu theo giờ.
 chrono.workspace = true
+# Số liệu máy lưu kèm khung hình trong tệp JSON (cùng bản với crate ipc).
+serde = { version = "1.0.228", features = ["derive"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # "xkbcommon": phím tắt (Space, Ctrl+S).
 smithay-client-toolkit.workspace = true
+# Cỡ trang bộ nhớ (đổi số trang swap ra MB).
+libc.workspace = true

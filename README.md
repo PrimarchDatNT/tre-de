@@ -55,9 +55,10 @@ crates/
                tự vẽ bằng ui-kit. Không dùng `ipc`: chạy được trên mọi compositor có ext-session-lock.
   greeter/     Màn hình đăng nhập (`tre-greeter`) cho greetd: client layer-shell trong `tre --greeter`,
                đăng nhập qua giao thức IPC của greetd, tự vẽ bằng ui-kit giống màn khoá.
-  perf/        Theo dõi hiệu năng khung hình (`tre-perf`): cửa sổ xdg-shell tự vẽ bằng ui-kit, hỏi
-               compositor qua IPC (lệnh `trace`). `model` (dữ liệu, gộp theo cột, có test), `draw`
-               (vẽ, mọi hệ điều hành, `--preview` ra PNG), `poll` (luồng hỏi), `app/` (phần sctk).
+  perf/        Theo dõi hiệu năng (`tre-perf`): cửa sổ xdg-shell cỡ cố định tự vẽ bằng ui-kit, hỏi
+               compositor qua IPC (lệnh `trace`). `model` (dữ liệu, gộp theo cột, có test), `system`
+               (số liệu cả máy: phân tích /proc, /sys, tính tốc độ, có test), `draw` (vẽ, mọi hệ điều
+               hành, `--preview` ra PNG), `poll` (luồng hỏi), `sample` (đọc /proc, /sys), `app/` (sctk).
   portal/      Hộp chọn tệp của phiên (`tre-portal`, cổng FileChooser của xdg-desktop-portal): mở / lưu
                tệp bằng `tre-filemanager --file-dialog` nếu máy có, không thì chuyển sang cổng KDE.
                `spec` (lời gọi portal ↔ yêu cầu JSON), `mime` (kiểu MIME ra mẫu tên tệp), `picker`.
@@ -268,6 +269,8 @@ mới nhận (như anvil, niri): app vẽ chậm chỉ làm khung của chính n
 khác vẫn đúng nhịp.
 
 **TRE Performance** (`tre-perf`, trong menu ứng dụng): xem số liệu đó dạng biểu đồ, theo thời gian thật.
+Cửa sổ cỡ cố định như tre-taskman (hộp công cụ kiểu JetBrains Toolbox): nổi trên mọi desktop, không
+theo luật xếp ô, mở trên màn hình có con trỏ, cỡ 1100×880 thu lại cho vừa màn hình nhỏ nhất.
 
 - *Frame interval*: mỗi khung là một cột phủ đúng khoảng thời gian từ khung trước tới nó, cao bằng
   khoảng cách đó; xanh là đúng nhịp, đỏ là lỡ nhịp (khối đỏ rộng, cao gấp đôi), vạch xám thấp là khung
@@ -276,21 +279,32 @@ khác vẫn đúng nhịp.
 - *Render and present*: CPU dựng cảnh (cột xanh dương; phần chép ảnh của app lên GPU màu cam ở chân
   cột), GPU vẽ xong sau đó bao lâu (nối trên cột, xanh sẫm) và từ lúc đưa khung lên tới lúc màn hình
   hiện (chấm vàng). *Frames per second*: số khung mỗi giây.
+- *System*: cả máy, bốn dòng 0–100% cùng trục thời gian, bên trái là số mới nhất. **CPU**: bận (xanh
+  dương) và chờ đĩa (iowait, cam) của cả máy, chấm trắng là lõi bận nhất (một luồng chạy hết một lõi
+  thì cả máy vẫn có thể chỉ vài phần trăm). **Memory**: RAM đang dùng (tổng trừ `MemAvailable`), vạch
+  đỏ ở đáy là phần trăm thời gian có tác vụ phải chờ RAM (PSI của kernel). **Disk**: phần trăm thời gian
+  ổ bận nhất có việc, bên trái là tốc độ đọc / ghi của mọi ổ thật (không tính zram, loop). **GPU**:
+  i915 là phần trăm thời gian GPU thức (không ngủ sâu RC6) kèm tần số, amdgpu là `gpu_busy_percent`;
+  driver khác (NVIDIA…) chưa có dòng GPU. Rê chuột lên các dòng này: dòng dưới cùng hiện đủ số lúc đó
+  (cả swap đọc / ghi). Các số này đọc từ /proc, /sys ngay sau mỗi lần hỏi compositor (~0,05 ms mỗi
+  lần), nên chỉ có từ lúc mở `tre-perf` (khung hình thì compositor giữ sẵn ~30 giây).
 - *Apps drawing*: mỗi app (cửa sổ) một dòng, mỗi lần app vẽ (commit) một vạch, thẳng hàng với biểu đồ
   phía trên: nhìn là biết lần giật nào trùng với lúc app nào vẽ. Bên phải là số lần vẽ mỗi giây.
 - Rê chuột lên biểu đồ: dòng dưới cùng hiện chi tiết khung gần nhất (lúc nào, cách khung trước, lỡ mấy
   nhịp, CPU, chép bao nhiêu ảnh trong bao lâu, GPU, lúc hiện, số phần tử, con trỏ phần cứng / direct scanout, app nào vẽ ngay trước nó).
 - Chọn màn hình (nút tên màn hình), khoảng 10 / 30 giây (hoặc phím `1` / `3`), `Space` tạm dừng để soi
-  một lần giật, `Ctrl+S` / Save lưu 60 giây gần nhất ra `~/.local/state/tre/perf/trace-<giờ>.json`.
+  một lần giật, `Ctrl+S` / Save lưu 60 giây gần nhất ra `~/.local/state/tre/perf/trace-<giờ>.json` (định dạng trả lời
+  của lệnh `trace`, thêm mảng `system` cho số liệu máy).
 - `tre-perf --record giat.png` (hoặc `.json`): không mở cửa sổ, lấy ~30 giây gần nhất của phiên đang
   chạy rồi vẽ ra ảnh / lưu tệp, tiện gửi kèm khi báo lỗi.
 - Tải giả của một app vẽ bằng CPU, để đo mà không cần màn hình lớn:
   `cargo run --release -p perf --example shm_load -- --scale 2 --rate 90 --damage full|row|emoji`
   (`--scale 2` trên màn 1080p cho ảnh cỡ 4K).
 
-Cửa sổ chỉ vẽ lại khi có dữ liệu mới (4 lần mỗi giây) hay khi rê chuột, và chờ compositor hiện xong ảnh
-trước mới vẽ tiếp (bị che, ở desktop khác hay đang tạm dừng thì không vẽ), nên gần như không làm lệch
-số liệu đang đo; chính nó cũng hiện trong danh sách app vẽ (`tre-perf`). Compositor trả lệnh `trace`
+Cửa sổ chỉ vẽ lại khi có dữ liệu mới (4 lần mỗi giây; số liệu máy đi chung tin với khung hình nên không
+thêm lần vẽ) hay khi rê chuột, và chờ compositor hiện xong ảnh trước mới vẽ tiếp (bị che, ở desktop
+khác hay đang tạm dừng thì không vẽ). Mỗi lần vẽ cả cửa sổ tốn ~4,6 ms ở tỉ lệ 1, ~21 ms ở tỉ lệ 2,25
+(i5-12400, p50), nên gần như không làm lệch số liệu đang đo; chính nó cũng hiện trong danh sách app vẽ (`tre-perf`). Compositor trả lệnh `trace`
 mỗi lần tối đa 256 khung và 512 lần commit (app hỏi tiếp nếu còn), để lúc mở app vòng lặp của
 compositor không phải ghi một khối dữ liệu lớn.
 

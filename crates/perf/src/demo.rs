@@ -1,10 +1,12 @@
 //! Dữ liệu giả cho `tre-perf --preview` (xem cách vẽ mà không cần phiên TRE đang chạy): 40 giây ở
 //! 60 Hz. Đầu tiên một video 60 khung/giây (thỉnh thoảng lỡ nhịp), rồi máy rảnh (chỉ di chuột), rồi
-//! Slack vẽ ~27 lần/giây và trình duyệt cuộn trang một lúc. Số ngẫu nhiên cố định, ảnh lần nào cũng giống.
+//! Slack vẽ ~27 lần/giây và trình duyệt cuộn trang một lúc; giữa lúc chạy video ổ đĩa đọc dồn một đợt
+//! (33–35 s). Số ngẫu nhiên cố định, ảnh lần nào cũng giống.
 
 use ipc::{Trace, TraceCommit, TraceFrame, TraceWindow};
 
 use crate::model::Timeline;
+use crate::system::{Cpu, Disk, Gpu, Memory, Point};
 
 const REFRESH: f64 = 1.0 / 60.0;
 pub const END: f64 = 40.0;
@@ -109,7 +111,48 @@ pub fn timeline() -> Timeline {
         windows: vec![window(1, "mpv", 2101), window(2, "slack", 3812), window(3, "brave-browser", 4410), window(4, "org.kde.konsole", 1650)],
         more: false,
     });
+    for p in system(&mut rng) {
+        tl.system.push_point(p);
+    }
     tl
+}
+
+/// Số liệu máy mỗi 0,25 giây theo cùng câu chuyện: video, đợt đọc ổ đĩa, rảnh, Slack, cuộn trang.
+fn system(rng: &mut Rng) -> Vec<Point> {
+    const DT: f64 = 0.25;
+    (1..=(END / DT) as usize)
+        .map(|i| {
+            let t = i as f64 * DT;
+            let mut jitter = |v: f32, by: f32| (v + (rng.next() as f32 - 0.5) * by).max(0.0);
+            let reading = (33.0..35.0).contains(&t);
+            let (cpu, core, gpu) = match t {
+                t if t < 15.0 => (14.0, 42.0, 38.0),
+                t if t < 22.0 => (3.0, 12.0, 3.0),
+                t if (26.0..30.5).contains(&t) => (28.0, 81.0, 46.0),
+                _ => (9.0, 30.0, 12.0),
+            };
+            Point {
+                t,
+                dt: DT,
+                cpu: Some(Cpu { busy: jitter(cpu, 4.0), iowait: if reading { jitter(6.0, 3.0) } else { jitter(0.3, 0.4) }, core_max: jitter(core, 12.0) }),
+                mem: Some(Memory {
+                    used_mb: 13_300.0 + (t as f32 * 9.0) + if reading { 380.0 } else { 0.0 },
+                    total_mb: 31_855.0,
+                    swap_used_mb: 96.0,
+                    swap_in_mbs: Some(if reading { jitter(2.0, 2.0) } else { 0.0 }),
+                    swap_out_mbs: Some(0.0),
+                    stall: Some(if reading { jitter(4.0, 3.0) } else { 0.0 }),
+                }),
+                disk: Some(Disk {
+                    busy: if reading { jitter(86.0, 10.0) } else { jitter(1.0, 2.0) },
+                    busiest: "sdc".into(),
+                    read_mbs: if reading { jitter(140.0, 30.0) } else { jitter(0.1, 0.2) },
+                    write_mbs: jitter(0.4, 0.6),
+                }),
+                gpu: Some(Gpu { busy: jitter(gpu, 8.0), mhz: Some(if gpu > 20.0 { 1100 } else { 350 }) }),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

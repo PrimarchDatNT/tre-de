@@ -3,11 +3,14 @@
 //! mỗi giây, tóm tắt, khung gần con trỏ) đều thuần, chạy mọi OS, có test.
 //!
 //! Thời gian tính bằng giây theo đồng hồ của compositor (gốc: lúc compositor chạy), như trong
-//! [`ipc::Trace`].
+//! [`ipc::Trace`]. Số liệu cả máy (CPU, RAM, ổ đĩa, GPU) nằm trong [`Timeline::system`], cùng trục.
 
 use std::collections::{HashMap, VecDeque};
 
 use ipc::{Trace, TraceCommit, TraceFrame, TraceWindow};
+use serde::Serialize;
+
+use crate::system::{Point, Sample, Series};
 
 /// Giữ chừng này giây gần nhất (khung nhìn dài nhất là 30 giây; phần còn lại để lưu ra tệp).
 pub const KEEP_SECONDS: f64 = 60.0;
@@ -22,6 +25,16 @@ pub struct Timeline {
     pub windows: HashMap<u64, TraceWindow>,
     /// Giờ của compositor ở lần trả lời gần nhất.
     pub now: f64,
+    /// CPU / RAM / ổ đĩa / GPU, từ lúc `tre-perf` mở (compositor không ghi những số này).
+    pub system: Series,
+}
+
+/// Tệp lưu ra: đúng định dạng trả lời của lệnh `trace` (đọc lại được như [`Trace`]), thêm `system`.
+#[derive(Serialize)]
+pub struct Saved {
+    #[serde(flatten)]
+    pub trace: Trace,
+    pub system: Vec<Point>,
 }
 
 /// Một cột điểm ảnh của biểu đồ: giá trị lớn nhất của các khung bắt đầu trong khoảng thời gian của
@@ -86,6 +99,12 @@ impl Timeline {
         }
         self.now = self.now.max(t.now);
         self.trim();
+    }
+
+    /// Thêm một lần đọc số liệu máy (cùng tin với lần trả lời vừa `apply`).
+    pub fn apply_system(&mut self, s: Sample) {
+        self.system.push(s);
+        self.system.trim(self.now - KEEP_SECONDS);
     }
 
     /// Bỏ hết (kết nối lại với compositor: số thứ tự đếm lại từ đầu).
@@ -220,7 +239,12 @@ impl Timeline {
         self.apps(from, to, 0).into_iter().map(|r| (r.name, r.commits)).collect()
     }
 
-    /// Mọi thứ đang giữ, dạng lưu ra tệp (cùng định dạng với trả lời của lệnh `trace`).
+    /// Mọi thứ đang giữ, dạng lưu ra tệp.
+    pub fn to_saved(&self) -> Saved {
+        Saved { trace: self.to_trace(), system: self.system.points.iter().cloned().collect() }
+    }
+
+    /// Khung hình và lần vẽ đang giữ, cùng định dạng với trả lời của lệnh `trace`.
     pub fn to_trace(&self) -> Trace {
         let mut ids: Vec<u64> = self.commits.iter().map(|c| c.window).collect();
         ids.sort_unstable();
@@ -364,6 +388,12 @@ mod tests {
         assert_eq!(back.frames.len(), saved.frames.len());
         assert!(back.frames.iter().zip(&saved.frames).all(|(a, b)| a.seq == b.seq && (a.t - b.t).abs() < 1e-9 && a.interval_ms == b.interval_ms));
         assert_eq!((back.commits.len(), &back.windows), (40, &saved.windows));
+        // Tệp lưu (có thêm `system`) vẫn đọc lại được như một `Trace`.
+        let mut tl = tl;
+        tl.system.push_point(Point { t: 1.5, dt: 0.25, ..Default::default() });
+        let json = ipc::encode(&tl.to_saved());
+        assert!(json.contains("\"system\":[{\"t\":1.5"), "{json}");
+        assert_eq!(ipc::decode::<Trace>(&json).map(|t| t.frames.len()), Some(120));
         assert_eq!(column_of(5.0, 0.0, 10.0, 10), 5);
         assert_eq!(column_of(10.0, 0.0, 10.0, 10), 9, "mép phải vào cột cuối");
         assert_eq!(column_of(-1.0, 0.0, 10.0, 10), 0);

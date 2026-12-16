@@ -2,13 +2,17 @@
 //! phần mới rồi chuyển cho vòng lặp sự kiện. Compositor trả mỗi lần một ít (không làm nghẽn vòng lặp
 //! của nó); còn thì hỏi tiếp ngay. Tạm dừng thì thôi hỏi, nhưng vẫn đọc tin trạng thái để không bị
 //! ngắt. Mất kết nối (compositor khởi động lại…) thì thử lại mỗi giây; kết nối lại thì bắt đầu từ
-//! đầu (số thứ tự của compositor mới đếm lại).
+//! đầu (số thứ tự của compositor mới đếm lại). Sau mỗi lần trả lời (không phải lần hỏi tiếp ngay) đọc
+//! luôn bộ đếm của máy (`sample`) và gửi chung một tin: cửa sổ chỉ vẽ lại một lần cho cả hai.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::sample::Sampler;
+use crate::system::Sample;
 
 /// Hỏi 4 lần mỗi giây: cửa sổ vẽ lại tối đa chừng đó (ít ảnh hưởng tới chính số liệu đang đo).
 const EVERY: Duration = Duration::from_millis(250);
@@ -16,15 +20,17 @@ const EVERY: Duration = Duration::from_millis(250);
 pub enum Msg {
     /// Vừa kết nối (lại): bỏ dữ liệu cũ.
     Connected,
-    Trace(ipc::Trace),
+    /// Phần mới của compositor, kèm số liệu máy đọc ngay sau đó (không có khi còn phải hỏi tiếp).
+    Trace(ipc::Trace, Option<Box<Sample>>),
     /// Mất kết nối, kèm lý do.
     Lost(String),
 }
 
 pub fn spawn(send: impl Fn(Msg) -> bool + Send + 'static, paused: Arc<AtomicBool>) {
     let spawned = std::thread::Builder::new().name("trace-poll".into()).spawn(move || {
+        let mut sampler = Sampler::new();
         loop {
-            let why = match session(&send, &paused) {
+            let why = match session(&send, &paused, &mut sampler) {
                 Ok(()) => return,
                 Err(e) => e,
             };
@@ -40,7 +46,7 @@ pub fn spawn(send: impl Fn(Msg) -> bool + Send + 'static, paused: Arc<AtomicBool
 }
 
 /// Một lần kết nối. `Ok`: cửa sổ đã đóng (không gửi được nữa); `Err`: lý do mất kết nối.
-fn session(send: &impl Fn(Msg) -> bool, paused: &AtomicBool) -> Result<(), String> {
+fn session(send: &impl Fn(Msg) -> bool, paused: &AtomicBool, sampler: &mut Sampler) -> Result<(), String> {
     let path = ipc::discover_running().ok_or("Not connected: no TRE session found")?;
     let mut stream = UnixStream::connect(&path).map_err(|e| format!("Not connected: {e}"))?;
     stream.set_read_timeout(Some(Duration::from_secs(3))).map_err(|e| e.to_string())?;
@@ -65,11 +71,17 @@ fn session(send: &impl Fn(Msg) -> bool, paused: &AtomicBool) -> Result<(), Strin
                 format!("Lost the connection to TRE: {e}")
             }
         })?;
+        let answered_at = Instant::now();
         answered = true;
         frame = trace.frames.last().map_or(frame, |f| f.seq);
         commit = trace.commits.last().map_or(commit, |c| c.seq);
         let more = trace.more;
-        if !send(Msg::Trace(trace)) {
+        // Mốc trên trục thời gian: giờ compositor lúc trả lời cộng thời gian từ đó tới lúc đọc.
+        let system = (!more).then(|| {
+            let counters = sampler.read();
+            Box::new(Sample { t: trace.now + answered_at.elapsed().as_secs_f64(), counters })
+        });
+        if !send(Msg::Trace(trace, system)) {
             return Ok(());
         }
         if !more {

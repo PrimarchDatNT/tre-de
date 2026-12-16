@@ -1,13 +1,15 @@
-//! Theo dõi hiệu năng khung hình của TRE (`tre-perf`): biểu đồ khoảng cách giữa các khung (lỡ nhịp tô
-//! đỏ), thời gian CPU dựng cảnh và lúc màn hình hiện, số khung mỗi giây, và app nào vẽ lúc nào,
-//! thẳng hàng theo thời gian. Rê chuột lên biểu đồ để xem từng khung; tạm dừng để soi một lần giật;
-//! lưu ra tệp JSON. Số liệu lấy từ compositor qua socket IPC (lệnh `trace`, xem `domain::stats`
-//! của compositor), hỏi 4 lần mỗi giây.
+//! Theo dõi hiệu năng của TRE (`tre-perf`): biểu đồ khoảng cách giữa các khung (lỡ nhịp tô đỏ), thời
+//! gian CPU dựng cảnh và lúc màn hình hiện, số khung mỗi giây, CPU / RAM / ổ đĩa / GPU của cả máy, và
+//! app nào vẽ lúc nào, thẳng hàng theo thời gian. Rê chuột lên biểu đồ để xem từng khung; tạm dừng để
+//! soi một lần giật; lưu ra tệp JSON. Khung hình lấy từ compositor qua socket IPC (lệnh `trace`, xem
+//! `domain::stats` của compositor), hỏi 4 lần mỗi giây; số liệu máy đọc ngay sau mỗi lần đó.
+//! Cửa sổ cỡ cố định: compositor cho nổi trên mọi desktop như tre-taskman.
 //!
 //! ```sh
 //! tre-perf                      # mở cửa sổ (trong phiên TRE)
 //! tre-perf --record out.png|out.json [--seconds 2] [--span 10|30] [--screen N]
 //!                               # không mở cửa sổ: lấy số liệu của phiên đang chạy rồi vẽ ra PNG / lưu JSON
+//!                               # (khung hình có sẵn ~30 giây; số liệu máy chỉ từ lúc chạy lệnh)
 //! tre-perf --preview anh.png [--width 1100] [--height 720] [--scale 1.5] [--span 10|30]
 //!          [--hover X,Y] [--paused] [--screen N]      # vẽ bằng dữ liệu giả ra PNG, chạy cả trên macOS
 //! ```
@@ -15,11 +17,14 @@
 mod demo;
 mod draw;
 mod model;
+mod system;
 
 #[cfg(target_os = "linux")]
 mod app;
 #[cfg(target_os = "linux")]
 mod poll;
+#[cfg(target_os = "linux")]
+mod sample;
 
 struct Preview {
     path: String,
@@ -133,7 +138,12 @@ fn record(o: &Preview, seconds: f64) {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
             Ok(poll::Msg::Connected) => timeline.clear(),
-            Ok(poll::Msg::Trace(t)) => timeline.apply(t),
+            Ok(poll::Msg::Trace(t, system)) => {
+                timeline.apply(t);
+                if let Some(s) = system {
+                    timeline.apply_system(*s);
+                }
+            }
             Ok(poll::Msg::Lost(why)) => {
                 eprintln!("{why}");
                 std::process::exit(1);
@@ -150,7 +160,7 @@ fn record(o: &Preview, seconds: f64) {
         let view = draw::View { timeline: &timeline, output, span: o.span, end: timeline.now, paused: false, connected: true, pointer: None, notice: None };
         let drawn = draw::draw(&mut fonts, &view, o.width, o.height, o.scale);
         ui_kit::png::save(&o.path, &drawn.canvas);
-    } else if let Err(e) = std::fs::write(&o.path, ipc::encode(&timeline.to_trace())) {
+    } else if let Err(e) = std::fs::write(&o.path, ipc::encode(&timeline.to_saved())) {
         eprintln!("Không ghi được {}: {e}", o.path);
         std::process::exit(1);
     }

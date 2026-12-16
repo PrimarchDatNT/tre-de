@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 //! Cửa sổ của `tre-perf` (xdg-shell, thanh tiêu đề do compositor vẽ), vẽ bằng CPU như thanh bar.
+//! Cỡ cố định (min = max) như tre-taskman: compositor cho nó nổi trên mọi desktop (không theo rule
+//! xếp ô), mở trên màn hình có con trỏ; cỡ chọn cho vừa màn hình nhỏ nhất (`draw::window_size`).
 //!
 //! Để ít ảnh hưởng tới chính số liệu đang đo: chỉ vẽ lại khi có dữ liệu mới (4 lần mỗi giây), khi rê
 //! chuột hay bấm; mỗi lần vẽ chờ compositor báo đã hiện (frame callback) mới vẽ tiếp, nên cửa sổ
@@ -60,7 +62,7 @@ pub struct Perf {
     qh: QueueHandle<Perf>,
     conn: Connection,
 
-    /// Cỡ logic của cửa sổ và tỉ lệ màn hình.
+    /// Cỡ logic của cửa sổ (cố định, chọn lúc mở) và tỉ lệ màn hình.
     size: (u32, u32),
     scale: f32,
     configured: bool,
@@ -94,10 +96,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Màu nhấn người dùng chọn (`accent = …` trong ~/.config/tre/config).
     ui_kit::palette::load_accent();
     let conn = Connection::connect_to_env()?;
-    let (globals, event_queue) = registry_queue_init(&conn)?;
+    let (globals, mut event_queue) = registry_queue_init(&conn)?;
     let qh = event_queue.handle();
     let mut event_loop: EventLoop<'static, Perf> = EventLoop::try_new()?;
-    WaylandSource::new(conn.clone(), event_queue).insert(event_loop.handle())?;
 
     let compositor = CompositorState::bind(&globals, &qh)?;
     let xdg = XdgShell::bind(&globals, &qh)?;
@@ -116,8 +117,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let window = xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
     window.set_title("TRE Performance");
     window.set_app_id("tre-perf");
-    window.set_min_size(Some(draw::MIN_SIZE));
-    window.commit();
+    // Chưa commit: compositor xét cỡ cố định ngay ở commit đầu, nên phải biết cỡ màn hình trước.
 
     let paused = Arc::new(AtomicBool::new(false));
     let (tx, rx) = channel::channel();
@@ -136,7 +136,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         seat_state: SeatState::new(&globals, &qh),
         output_state: OutputState::new(&globals, &qh),
         compositor,
-        pool: SlotPool::new(1100 * 720 * 4, &shm)?,
+        pool: SlotPool::new((draw::DEFAULT_SIZE.0 * draw::DEFAULT_SIZE.1 * 4) as usize, &shm)?,
         shm,
         window,
         viewport,
@@ -145,7 +145,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         _fractional_manager: fractional_manager,
         loop_handle: event_loop.handle(),
         qh: qh.clone(),
-        conn,
+        conn: conn.clone(),
         size: draw::DEFAULT_SIZE,
         scale: 1.0,
         configured: false,
@@ -168,6 +168,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         notice_id: 0,
         exit: false,
     };
+    // Cỡ logic các màn hình (wl_output + xdg-output; OutputState xin cả hai lúc tạo).
+    event_queue.roundtrip(&mut perf)?;
+    let screens: Vec<(i32, i32)> = perf.output_state.outputs().filter_map(|o| perf.output_state.info(&o)?.logical_size).collect();
+    perf.size = draw::window_size(&screens);
+    perf.window.set_min_size(Some(perf.size));
+    perf.window.set_max_size(Some(perf.size));
+    perf.window.commit();
+    WaylandSource::new(conn, event_queue).insert(event_loop.handle())?;
     while !perf.exit {
         event_loop.dispatch(None, &mut perf)?;
     }
@@ -184,7 +192,12 @@ impl Perf {
                 self.paused.store(false, Ordering::Relaxed);
                 self.notice = None;
             }
-            Msg::Trace(trace) => self.timeline.apply(trace),
+            Msg::Trace(trace, system) => {
+                self.timeline.apply(trace);
+                if let Some(s) = system {
+                    self.timeline.apply_system(*s);
+                }
+            }
             Msg::Lost(why) => {
                 self.connected = false;
                 self.set_notice(why);
@@ -272,7 +285,7 @@ impl Perf {
         let result = dir.ok_or_else(|| "no state folder".to_string()).and_then(|dir| {
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let path = dir.join(name);
-            std::fs::write(&path, ipc::encode(&self.timeline.to_trace())).map_err(|e| e.to_string())?;
+            std::fs::write(&path, ipc::encode(&self.timeline.to_saved())).map_err(|e| e.to_string())?;
             Ok(path)
         });
         let notice = match result {

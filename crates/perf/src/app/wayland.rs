@@ -46,12 +46,8 @@ impl WindowHandler for Perf {
         self.exit = true;
     }
 
-    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window, configure: WindowConfigure, _: u32) {
-        let (dw, dh) = draw::DEFAULT_SIZE;
-        let (min_w, min_h) = draw::MIN_SIZE;
-        let w = configure.new_size.0.map_or(dw, |v| v.get().max(min_w));
-        let h = configure.new_size.1.map_or(dh, |v| v.get().max(min_h));
-        self.size = (w, h);
+    /// Cỡ do mình chọn (cửa sổ cỡ cố định) nên không theo `configure.new_size`.
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window, _: WindowConfigure, _: u32) {
         self.configured = true;
         // Configure phải được trả lời bằng một ảnh đúng cỡ mới, không chờ frame callback.
         self.frame_pending = false;

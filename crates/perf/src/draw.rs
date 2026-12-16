@@ -3,15 +3,16 @@
 //! nhất của các khung trong khoảng thời gian của nó) nên sắc nét ở mọi tỉ lệ, lỡ nhịp không bị lấp.
 //!
 //! Từ trên xuống: thanh tiêu đề (màn hình, khoảng 10 / 30 giây, tạm dừng, lưu), dòng tóm tắt, ba
-//! biểu đồ (khoảng cách giữa hai khung; CPU dựng cảnh và lúc màn hình hiện; số khung mỗi giây), các
-//! app vẽ trong khoảng đó (mỗi lần vẽ một vạch, thẳng hàng với biểu đồ), trục thời gian, dòng chi
-//! tiết của khung dưới con trỏ.
+//! biểu đồ (khoảng cách giữa hai khung; CPU dựng cảnh và lúc màn hình hiện; số khung mỗi giây), bốn
+//! dòng của cả máy (CPU, RAM, ổ đĩa, GPU), trục thời gian, các app vẽ trong khoảng đó (mỗi lần vẽ một
+//! vạch), dòng chi tiết dưới con trỏ. Mọi thứ thẳng hàng theo cùng trục thời gian.
 
 use textrender::{Canvas, Renderer, Rgb};
 use ui_kit::palette::{accent, DIM, FG, HOVER, LINE, MUTED, on_accent, PAGE, RAISE, RED, SELECTED, SURFACE, YELLOW};
 use ui_kit::{Painter, Region, fonts, lucide};
 
 use crate::model::{Column, Timeline};
+use crate::system::Point;
 
 /// Màu cột thời gian dựng cảnh.
 const RENDER: Rgb = [0x6c, 0x8e, 0xbf];
@@ -24,24 +25,56 @@ const FPS_FILL: Rgb = [0x2b, 0x4f, 0x3c];
 /// Khung đúng nhịp: xanh lá cố định (màu trạng thái, không theo màu nhấn người dùng chọn: màu nhấn
 /// đỏ thì "on time" lẫn với "missed vblank"), khớp với nền `FPS_FILL`.
 const ON_TIME: Rgb = ui_kit::palette::ACCENT_DEFAULT;
+/// Các dòng của cả máy. CPU cùng màu với CPU dựng cảnh ở trên.
+const CPU_C: Rgb = RENDER;
+const MEM_C: Rgb = [0x8e, 0x76, 0xc0];
+const DISK_C: Rgb = [0x4e, 0x9a, 0x8a];
+const GPU_C: Rgb = [0xb8, 0x74, 0x9a];
 
 const PAD: f32 = 16.0;
 const HEADER_H: f32 = 52.0;
 const SUMMARY_H: f32 = 26.0;
 const TITLE_H: f32 = 26.0;
-const INTERVAL_H: f32 = 150.0;
+/// Biểu đồ khoảng cách giữa hai khung cao chừng này, thấp lại khi cửa sổ thấp (màn hình nhỏ).
+const INTERVAL_MAX: f32 = 150.0;
+const INTERVAL_MIN: f32 = 80.0;
 const TIMING_H: f32 = 90.0;
 const FPS_H: f32 = 56.0;
 const APP_ROW: f32 = 20.0;
+/// Một dòng của cả máy (CPU, Memory, Disk, GPU).
+const SYS_ROW: f32 = 40.0;
+const SYS_ROWS: [Sys; 4] = [Sys::Cpu, Sys::Memory, Sys::Disk, Sys::Gpu];
+/// Ít nhất chừng này dòng app trước khi thu biểu đồ khoảng cách.
+const MIN_APP_ROWS: f32 = 4.0;
 const AXIS_H: f32 = 22.0;
 const READOUT_H: f32 = 34.0;
 /// Cột bên trái (tên app) và bên phải (nhãn trục, số lần vẽ mỗi giây) của vùng biểu đồ.
 const GUTTER_L: f32 = 150.0;
 const GUTTER_R: f32 = 64.0;
 
-/// Cỡ cửa sổ mặc định và nhỏ nhất (pixel logic).
-pub const DEFAULT_SIZE: (u32, u32) = (1100, 720);
+/// Cỡ cửa sổ (pixel logic) khi màn hình đủ chỗ, và nhỏ nhất.
+pub const DEFAULT_SIZE: (u32, u32) = (1100, 880);
 pub const MIN_SIZE: (u32, u32) = (760, 600);
+/// Chỗ chừa quanh cửa sổ trên màn hình: thanh bar (34), thanh tiêu đề do compositor vẽ (24), lề.
+const SCREEN_RESERVE: (i32, i32) = (32, 34 + 24 + 32);
+
+/// Cỡ cố định của cửa sổ (min = max: compositor cho nổi trên mọi desktop như tre-taskman): cỡ mặc
+/// định, thu lại cho vừa màn hình nhỏ nhất (cỡ logic) vì compositor mở nó trên màn hình có con trỏ.
+pub fn window_size(screens: &[(i32, i32)]) -> (u32, u32) {
+    let fit = |default: u32, min: u32, room: Option<i32>| room.map_or(default, |r| (r.max(0) as u32).clamp(min, default));
+    let w = screens.iter().map(|s| s.0 - SCREEN_RESERVE.0).min();
+    let h = screens.iter().map(|s| s.1 - SCREEN_RESERVE.1).min();
+    (fit(DEFAULT_SIZE.0, MIN_SIZE.0, w), fit(DEFAULT_SIZE.1, MIN_SIZE.1, h))
+}
+
+/// Một dòng của cả máy.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sys {
+    Cpu,
+    Memory,
+    Disk,
+    Gpu,
+}
 
 pub struct Fonts {
     regular: Renderer,
@@ -134,6 +167,9 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
     };
     let cols = v.timeline.columns(v.output, plot.from, plot.to, n);
     let hover_col = v.pointer.and_then(|(x, y)| (y >= HEADER_H + SUMMARY_H && y < h - READOUT_H).then(|| plot.column_at(x)).flatten());
+    // Phần cao cố định; còn lại chia cho biểu đồ khoảng cách (tới INTERVAL_MAX) và các dòng app.
+    let fixed = HEADER_H + SUMMARY_H + 5.0 * TITLE_H + TIMING_H + FPS_H + SYS_ROWS.len() as f32 * SYS_ROW + AXIS_H - 4.0 + READOUT_H + 6.0;
+    let interval_h = (h - fixed - MIN_APP_ROWS * APP_ROW).clamp(INTERVAL_MIN, INTERVAL_MAX);
 
     let mut y = HEADER_H;
     summary(&mut p, fonts, v, plot, y, w);
@@ -143,12 +179,12 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
     title(&mut p, fonts, "Frame interval", &[("on time", ON_TIME), ("missed vblank", RED), ("idle or late", DIM)], y);
     y += TITLE_H;
     let top = y;
-    interval_chart(&mut p, fonts, &cols, plot, refresh, y, INTERVAL_H, x1);
+    interval_chart(&mut p, fonts, &cols, plot, refresh, y, interval_h, x1);
     if cols.iter().all(|c| c.presented == 0) {
         let msg = if v.connected { "No frames on this screen in this time" } else { "Not connected to TRE" };
-        p.centered(&mut fonts.regular, msg, 13.0, (x0 + x1) / 2.0, y + INTERVAL_H / 2.0, DIM);
+        p.centered(&mut fonts.regular, msg, 13.0, (x0 + x1) / 2.0, y + interval_h / 2.0, DIM);
     }
-    y += INTERVAL_H;
+    y += interval_h;
 
     // CPU dựng cảnh và lúc màn hình hiện.
     title(
@@ -167,6 +203,17 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
     y += TITLE_H;
     fps_chart(&mut p, fonts, v, plot, refresh, y, FPS_H, x1);
     y += FPS_H;
+
+    // Cả máy: CPU, RAM, ổ đĩa, GPU.
+    title(&mut p, fonts, "System", &[("iowait", YELLOW), ("busiest core", FG), ("memory stall", RED)], y);
+    y += TITLE_H;
+    let sys_top = y;
+    let sys_cols = v.timeline.system.columns(plot.from, plot.to, n);
+    for row in SYS_ROWS {
+        system_row(&mut p, fonts, v, row, &sys_cols, plot, y, x1);
+        y += SYS_ROW;
+    }
+    let on_system = v.pointer.is_some_and(|(_, py)| py >= sys_top && py < y);
     axis(&mut p, fonts, plot, v.span, y - 4.0, x1);
     y += AXIS_H - 4.0;
 
@@ -179,7 +226,7 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
     for (i, app) in apps.iter().take(shown).enumerate() {
         app_row(&mut p, fonts, app, plot, v.span, y + i as f32 * APP_ROW, x1);
     }
-    if apps.is_empty() {
+    if apps.is_empty() && rows_room > 0 {
         p.text_mid(&mut fonts.regular, "No window drew in this time", 12.0, x0, y + APP_ROW / 2.0, DIM);
     } else if apps.len() > shown && shown > 0 {
         let more = format!("+{} more", apps.len() - shown);
@@ -191,7 +238,7 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
         let (ty, by) = ((top * k).round() as i32, (bottom * k).round() as i32);
         p.canvas.fill_rect(plot.px0 + c as i32, ty, 1, (by - ty).max(0) as u32, FG);
     }
-    readout(&mut p, fonts, v, plot, hover_col, refresh, h, w);
+    readout(&mut p, fonts, v, plot, hover_col, on_system, refresh, h, w);
     drop(p);
     Drawn { canvas, regions }
 }
@@ -410,6 +457,147 @@ fn fps_chart(p: &mut Painter, f: &mut Fonts, v: &View, plot: Plot, refresh: f32,
     }
 }
 
+/// Một dòng của cả máy: tên và số mới nhất ở cột trái, biểu đồ 0–100% thẳng hàng với khung hình.
+#[allow(clippy::too_many_arguments)]
+fn system_row(p: &mut Painter, f: &mut Fonts, v: &View, row: Sys, cols: &[Option<&Point>], plot: Plot, y: f32, x1: f32) {
+    let series = &v.timeline.system;
+    let latest = series.latest();
+    let name = match row {
+        Sys::Cpu => "CPU",
+        Sys::Memory => "Memory",
+        Sys::Disk => "Disk",
+        Sys::Gpu => "GPU",
+    };
+    // Số mới nhất (to) và dòng phụ.
+    let (value, sub) = match (row, latest) {
+        (_, None) => ("–".to_string(), if v.connected { "starting…".to_string() } else { String::new() }),
+        (Sys::Cpu, Some(pt)) => match pt.cpu {
+            // Không cộng iowait: đó là lúc CPU rảnh chờ đĩa (máy tràn swap không phải máy thiếu CPU).
+            Some(c) => (pct(c.busy), format!("busiest core {}", pct(c.core_max))),
+            None => ("–".into(), "can't read /proc/stat".into()),
+        },
+        (Sys::Memory, Some(pt)) => match pt.mem {
+            Some(m) => (pct(m.used_mb / m.total_mb.max(1.0) * 100.0), format!("{} of {}", gb(m.used_mb), gb(m.total_mb))),
+            None => ("–".into(), "can't read /proc/meminfo".into()),
+        },
+        (Sys::Disk, Some(pt)) => match &pt.disk {
+            Some(d) => (pct(d.busy), format!("R {} · W {}", mbs(d.read_mbs), mbs(d.write_mbs))),
+            None => ("–".into(), "no disk found".into()),
+        },
+        (Sys::Gpu, Some(pt)) => match pt.gpu {
+            Some(g) => {
+                let sub = match g.mhz {
+                    Some(0) => "asleep now".to_string(),
+                    Some(m) => format!("{m} MHz"),
+                    None => String::new(),
+                };
+                (pct(g.busy), sub)
+            }
+            None => ("–".into(), "no counters for this GPU".into()),
+        },
+    };
+    let x0 = plot.px0 as f32 / plot.k;
+    p.text_mid(&mut f.bold, name, 12.5, PAD, y + 13.0, FG);
+    p.right(&mut f.bold, &value, 12.5, x0 - 14.0, y + 13.0, FG);
+    let sub = p.fit(&mut f.regular, &sub, 11.0, x0 - 14.0 - PAD);
+    p.text_mid(&mut f.regular, &sub, 11.0, PAD, y + 28.0, DIM);
+
+    // Nền, vạch giây, rồi từng cột (0–100%).
+    let (top, bottom) = (y + 4.0, y + SYS_ROW - 4.0);
+    p.round_rect(x0 - 4.0, top, x1 - x0 + 8.0, bottom - top, 5.0, SURFACE);
+    let k = plot.k;
+    let (ty, by) = ((top * k).round() as i32, (bottom * k).round() as i32);
+    let ph = (by - ty) as f32;
+    for t in second_marks(plot) {
+        let x = (plot.x_of(t) * k).round() as i32;
+        p.canvas.fill_rect(x, ty, 1, (by - ty) as u32, PAGE);
+    }
+    // Cột `c` từ `from` tới `to` phần trăm (đếm từ đáy).
+    let span = |canvas: &mut Canvas, c: usize, from: f32, to: f32, color: Rgb| {
+        let a = by - (from.clamp(0.0, 100.0) / 100.0 * ph).round() as i32;
+        let b = by - (to.clamp(0.0, 100.0) / 100.0 * ph).round() as i32;
+        if a > b {
+            canvas.fill_rect(plot.px0 + c as i32, b, 1, (a - b) as u32, color);
+        }
+    };
+    let dot = k.round().max(1.0) as i32;
+    for (c, pt) in cols.iter().enumerate() {
+        let Some(pt) = pt else { continue };
+        match row {
+            Sys::Cpu => {
+                if let Some(cpu) = pt.cpu {
+                    span(p.canvas, c, 0.0, cpu.busy, CPU_C);
+                    span(p.canvas, c, cpu.busy, cpu.busy + cpu.iowait, YELLOW);
+                    let ly = by - (cpu.core_max.clamp(0.0, 100.0) / 100.0 * ph).round() as i32;
+                    p.canvas.fill_rect(plot.px0 + c as i32, (ly - dot / 2).clamp(ty, by - dot), 1, dot as u32, FG);
+                }
+            }
+            Sys::Memory => {
+                if let Some(m) = pt.mem {
+                    span(p.canvas, c, 0.0, m.used_mb / m.total_mb.max(1.0) * 100.0, MEM_C);
+                    // Chờ RAM: đỏ từ đáy, ít nhất một điểm ảnh để không bị bỏ sót.
+                    if let Some(st) = m.stall.filter(|&s| s >= 0.5) {
+                        span(p.canvas, c, 0.0, st.max(100.0 / ph), RED);
+                    }
+                }
+            }
+            Sys::Disk => {
+                if let Some(d) = &pt.disk {
+                    span(p.canvas, c, 0.0, d.busy, DISK_C);
+                }
+            }
+            Sys::Gpu => {
+                if let Some(g) = pt.gpu {
+                    span(p.canvas, c, 0.0, g.busy, GPU_C);
+                }
+            }
+        }
+    }
+}
+
+/// Phần trăm gọn: "7%", "23%".
+fn pct(v: f32) -> String {
+    format!("{:.0}%", v.clamp(0.0, 100.0))
+}
+
+fn gb(mb: f32) -> String {
+    format!("{:.1} GB", mb / 1024.0)
+}
+
+fn mbs(v: f32) -> String {
+    if v >= 10.0 { format!("{v:.0} MB/s") } else { format!("{v:.1} MB/s") }
+}
+
+/// Dòng chi tiết của số liệu máy tại một lúc.
+pub fn system_details(pt: &Point, end: f64) -> String {
+    let mut parts = vec![format!("−{:.2} s", end - pt.t)];
+    if let Some(c) = pt.cpu {
+        parts.push(format!("CPU {} + iowait {} (busiest core {})", pct(c.busy), pct(c.iowait), pct(c.core_max)));
+    }
+    if let Some(m) = pt.mem {
+        let mut s = format!("RAM {} of {}, swap {}", gb(m.used_mb), gb(m.total_mb), gb(m.swap_used_mb));
+        if let (Some(i), Some(o)) = (m.swap_in_mbs, m.swap_out_mbs)
+            && (i > 0.0 || o > 0.0)
+        {
+            s += &format!(" (in {} · out {})", mbs(i), mbs(o));
+        }
+        if let Some(st) = m.stall {
+            s += &format!(", stall {}", pct(st));
+        }
+        parts.push(s);
+    }
+    if let Some(d) = &pt.disk {
+        parts.push(format!("disk {} {} busy, read {} · write {}", d.busiest, pct(d.busy), mbs(d.read_mbs), mbs(d.write_mbs)));
+    }
+    if let Some(g) = pt.gpu {
+        parts.push(match g.mhz {
+            Some(m) if m > 0 => format!("GPU {} at {m} MHz", pct(g.busy)),
+            _ => format!("GPU {}", pct(g.busy)),
+        });
+    }
+    parts.join(" · ")
+}
+
 fn app_row(p: &mut Painter, f: &mut Fonts, app: &crate::model::AppRow, plot: Plot, span: f64, y: f32, x1: f32) {
     let cy = y + APP_ROW / 2.0;
     let label = match app.pid {
@@ -444,7 +632,8 @@ fn axis(p: &mut Painter, f: &mut Fonts, plot: Plot, span: f64, y: f32, x1: f32) 
 
 // ----- dòng chi tiết -----
 
-fn readout(p: &mut Painter, f: &mut Fonts, v: &View, plot: Plot, hover: Option<usize>, refresh: f32, h: f32, w: f32) {
+#[allow(clippy::too_many_arguments)]
+fn readout(p: &mut Painter, f: &mut Fonts, v: &View, plot: Plot, hover: Option<usize>, on_system: bool, refresh: f32, h: f32, w: f32) {
     let y = h - READOUT_H;
     let k = p.scale;
     p.canvas.fill_rect(0, (y * k).round() as i32, (w * k).round() as u32, 1, LINE);
@@ -457,9 +646,16 @@ fn readout(p: &mut Painter, f: &mut Fonts, v: &View, plot: Plot, hover: Option<u
     }
     let text = match hover {
         None => {
-            let hint = if v.paused { "Paused · hover the charts for frame details · Space resumes" } else { "Hover the charts for frame details · Space pauses · Ctrl+S saves" };
+            let hint = if v.paused { "Paused · hover the charts for details · Space resumes" } else { "Hover the charts for details · Space pauses · Ctrl+S saves" };
             p.text_mid(&mut f.regular, hint, 12.0, PAD, cy, DIM);
             return;
+        }
+        Some(c) if on_system => {
+            let t = plot.t_of_column(c);
+            match v.timeline.system.at(t) {
+                Some(pt) => system_details(pt, plot.to),
+                None => format!("−{:.2} s · no machine numbers (they start when tre-perf opens)", plot.to - t),
+            }
         }
         Some(c) => {
             let t = plot.t_of_column(c);
@@ -511,4 +707,41 @@ pub fn frame_details(tl: &Timeline, fr: &ipc::TraceFrame, end: f64) -> String {
         s += &format!(" · drew: {}", list.join(", "));
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::{Cpu, Memory};
+
+    #[test]
+    fn window_fits_the_smallest_screen() {
+        assert_eq!(window_size(&[]), DEFAULT_SIZE, "chưa biết màn hình");
+        assert_eq!(window_size(&[(1707, 1067)]), DEFAULT_SIZE, "màn 3840×2400 tỉ lệ 2,25");
+        assert_eq!(window_size(&[(1920, 1080), (1366, 768)]), (1100, 678), "màn 1366×768 cạnh màn lớn");
+        assert_eq!(window_size(&[(640, 480)]), MIN_SIZE, "không nhỏ hơn mức tối thiểu");
+    }
+
+    #[test]
+    fn system_rows_draw_with_missing_numbers() {
+        let Some(mut fonts) = Fonts::load() else { return };
+        let mut tl = Timeline { now: 10.0, ..Default::default() };
+        // Chỉ có CPU và RAM (máy không có GPU đọc được, không có ổ thật), có lúc chờ RAM.
+        for i in 1..=20 {
+            let mem = Memory { used_mb: 1000.0, total_mb: 4000.0, stall: Some(if i == 10 { 30.0 } else { 0.0 }), ..Default::default() };
+            tl.system.push_point(Point { t: i as f64 * 0.5, dt: 0.5, cpu: Some(Cpu { busy: 50.0, iowait: 10.0, core_max: 100.0 }), mem: Some(mem), disk: None, gpu: None });
+        }
+        let (w, h) = DEFAULT_SIZE;
+        for pointer in [None, Some((600.0, 560.0)), Some((600.0, 200.0))] {
+            let v = View { timeline: &tl, output: 0, span: 10.0, end: 10.0, paused: false, connected: true, pointer, notice: None };
+            let drawn = draw(&mut fonts, &v, w, h, 1.0);
+            assert_eq!((drawn.canvas.width, drawn.canvas.height), (w, h));
+            assert!(drawn.canvas.pixels.chunks(3).any(|c| c == RED), "chờ RAM tô đỏ");
+        }
+        let empty = Timeline::default();
+        let v = View { timeline: &empty, output: 0, span: 10.0, end: 0.0, paused: false, connected: false, pointer: Some((600.0, 560.0)), notice: None };
+        draw(&mut fonts, &v, w, 600, 1.5);
+        let pt = tl.system.latest().unwrap();
+        assert_eq!(system_details(pt, 10.0), "−0.00 s · CPU 50% + iowait 10% (busiest core 100%) · RAM 1.0 GB of 3.9 GB, swap 0.0 GB, stall 0%");
+    }
 }

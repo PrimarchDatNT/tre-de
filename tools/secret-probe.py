@@ -9,15 +9,18 @@ chỉ ghi độ dài. Không bao giờ gọi Prompt (không hiện hộp thoại
 Giữa các lần đo, tiến trình này ping chính bus (org.freedesktop.DBus) mỗi giây để code D-Bus của nó
 luôn nóng: thời gian đo là của ksecretd (và bus), không phải của tiến trình đo.
 
-Dùng: secret-probe.py OUT.tsv PHÚT [KSECRETD_PID]
-Mỗi vòng: lạnh 180 s (không gọi kho khoá) → đo; giữ nóng 60 s (mỗi 2 s một lần như tre secret-warm)
-→ đo.
+Dùng: secret-probe.py OUT.tsv PHÚT [KSECRETD_PID] [--full-warm]
+Mỗi vòng: lạnh 180 s (không gọi kho khoá) → đo; giữ nóng 60 s (mỗi 2 s một lần) → đo. Giữ nóng mặc
+định là OpenSession, SearchItems, Close (secret-warm 5c217c3); `--full-warm` là đủ chuỗi như đo
+(secret-warm từ 5fa6ee6), và mỗi lần giữ nóng được ghi thành dòng "giữ".
 """
 import sys, time
 import dbus
 
 out_path, minutes = sys.argv[1], float(sys.argv[2])
-kpid = sys.argv[3] if len(sys.argv) > 3 else None
+args = [a for a in sys.argv[3:] if not a.startswith("--")]
+kpid = args[0] if args else None
+FULL_WARM = "--full-warm" in sys.argv
 APP = "brave"
 COLD, WARM, PERIOD = 180, 60, 2
 TIMEOUT = 20
@@ -98,7 +101,8 @@ def measure(kind, out):
                       f"minflt+{after[0]-before[0]}", f"majflt+{after[1]-before[1]}", f"cpu+{after[2]-before[2]}",
                       " ".join(f"{n}={ms:.0f}" for n, ms in steps), note])
     out.write(line + "\n"); out.flush()
-    print(line, flush=True)
+    if kind != "giữ":
+        print(line, flush=True)
 
 
 with open(out_path, "a") as out:
@@ -111,9 +115,12 @@ with open(out_path, "a") as out:
         w_end = time.monotonic() + WARM
         while time.monotonic() < w_end:
             t = time.monotonic()
-            try:
-                warm_ping()
-            except dbus.DBusException:
-                pass
+            if FULL_WARM:
+                measure("giữ", out)
+            else:
+                try:
+                    warm_ping()
+                except dbus.DBusException:
+                    pass
             time.sleep(max(0, PERIOD - (time.monotonic() - t)))
         measure("nóng", out)

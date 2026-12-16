@@ -120,8 +120,7 @@ impl Schedule {
 fn run(kicks: Receiver<()>) {
     let mut conn = None;
     let mut schedule = Schedule::default();
-    // Đã ghi "không có kho khoá" (ghi một lần cho tới khi nó có lại).
-    let mut said_missing = false;
+    let mut said = Said::default();
     // Lần đọc áp lực RAM trước.
     let mut checked: Option<Instant> = None;
     loop {
@@ -151,7 +150,7 @@ fn run(kicks: Receiver<()>) {
         let started = Instant::now();
         match ask(&mut conn) {
             Ok(slowest) => {
-                said_missing = false;
+                said = Said::default();
                 let took = started.elapsed();
                 if took >= SLOW {
                     eprintln!(
@@ -166,17 +165,38 @@ fn run(kicks: Receiver<()>) {
                 // Chưa có: ksecretd do PAM chạy cùng lúc với compositor nên lúc vào phiên thường chưa kịp
                 // nhận tên trên D-Bus (lapHP 16-12-2026: lần hỏi đầu luôn gặp cảnh này). Cứ hỏi tiếp theo
                 // nhịp cũ; máy không có kho khoá thì mỗi lần hỏi chỉ là một câu trả lời lỗi của bus.
-                if !said_missing {
+                if said.first(true) {
                     eprintln!("Chưa có kho khoá (Secret Service) trên D-Bus: hỏi lại sau {} s.", PERIOD.as_secs());
-                    said_missing = true;
                 }
             }
             Err(Failed(e)) => {
-                eprintln!("Hỏi kho khoá (Secret Service) không được sau {} ms: {e}", started.elapsed().as_millis());
+                if said.first(false) {
+                    eprintln!(
+                        "Hỏi kho khoá (Secret Service) không được sau {} ms: {e} (lỗi sau đó chỉ ghi lại khi đã hỏi được).",
+                        started.elapsed().as_millis()
+                    );
+                }
                 conn = None;
             }
         }
         schedule.asked(Instant::now());
+    }
+}
+
+/// Kiểu lỗi đã ghi log từ lần hỏi được gần nhất. Mỗi kiểu ghi một lần: kho khoá lỗi mãi thì log phiên
+/// không thêm một dòng mỗi `PERIOD`, mà máy rảnh có thể nằm trên ngưỡng `PRESSURE` hàng giờ (desktop
+/// 16-12-2026: áp lực RAM lúc rảnh 0–7%).
+#[derive(Debug, Default)]
+struct Said {
+    missing: bool,
+    failed: bool,
+}
+
+impl Said {
+    /// Có ghi lỗi này không (`missing`: không có kho khoá, còn lại là hỏi lỗi): chỉ lần đầu của mỗi kiểu.
+    fn first(&mut self, missing: bool) -> bool {
+        let said = if missing { &mut self.missing } else { &mut self.failed };
+        !std::mem::replace(said, true)
     }
 }
 
@@ -320,6 +340,17 @@ mod tests {
         let later = now + Duration::from_secs(30);
         assert!(s.pressure(later));
         assert_eq!(s.wait(later), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn each_kind_of_error_is_logged_once_until_the_keyring_answers() {
+        let mut said = Said::default();
+        assert!(said.first(false), "lỗi đầu tiên: ghi");
+        assert!(!said.first(false), "cùng lỗi ở lần hỏi sau: không ghi");
+        assert!(said.first(true), "kiểu lỗi khác: ghi");
+        assert!(!said.first(true));
+        said = Said::default(); // hỏi được
+        assert!(said.first(false), "lỗi sau khi đã hỏi được: ghi lại");
     }
 
     /// Hỏi kho khoá thật của phiên đang chạy (cần D-Bus phiên): `cargo test -p compositor --bin

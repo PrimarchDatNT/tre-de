@@ -85,7 +85,8 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   (chờ CPU); giá là ~75 MB RAM luôn bị giữ (`VmLck` báo lớn hơn nhiều vì tính cả vùng mới đặt chỗ).
 
 - **Thiếu RAM thì cửa sổ bị che vẽ thưa (0.58.0).** Áp lực RAM từ 10% (`stall::memory_low`, thôi dưới
-  5%): `send_frames` bỏ qua cửa sổ không được chọn mà có cửa sổ đè lên, timer 200 ms
+  5%): `send_frames` bỏ qua cửa sổ không được chọn mà bị đè lên quá nửa (0.58.1; đè một góc hay hộp
+  thoại giữa cửa sổ cha thì không tính), timer 200 ms
   (`send_covered_frames`, chỉ có lúc thiếu RAM) báo vẽ cho chúng. Báo theo timer chứ không theo lần vẽ:
   giữ lại báo vẽ của lần vẽ thì app bị che có thể chờ mãi khi không còn gì khác làm màn hình vẽ lại (như
   lỗi đứng video của 0.26.5). Đo ở TRE lồng, áp lực thật 27%: foot bị che từ 60 xuống 5 commit/giây. App

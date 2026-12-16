@@ -172,8 +172,8 @@ trước 0.57.1 nó luôn bị vẽ chung vào khung, nên mỗi lần rê chu�
 
 **Thiếu RAM thì cửa sổ bị che vẽ thưa** (`crates/compositor/src/state/frame.rs`): mỗi giây compositor
 đọc áp lực RAM (`/proc/pressure/memory`, avg10). Từ 10% (thôi khi xuống dưới 5%), cửa sổ đang hiện, không
-được chọn mà có cửa sổ khác đè lên (thường ở Desktop 3; các ô ở Desktop 1, 2 không đè nhau) chỉ được báo
-vẽ 5 lần/giây. App vẽ theo báo vẽ (GTK, Qt, Chromium, foot) vẽ thưa theo: foot bị che từ 60 xuống 5
+được chọn mà bị cửa sổ khác đè lên quá nửa (thường ở Desktop 3; các ô ở Desktop 1, 2 không đè nhau) chỉ
+được báo vẽ 5 lần/giây. App vẽ theo báo vẽ (GTK, Qt, Chromium, foot) vẽ thưa theo: foot bị che từ 60 xuống 5
 khung/giây; mpv tự vẽ theo đồng hồ riêng nên không đổi. session.log ghi "Thiếu RAM (áp lực …%)" và
 "Hết thiếu RAM".
 

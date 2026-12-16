@@ -23,15 +23,23 @@ use crate::state::desks::Rectangle32;
 /// báo vẽ, nhưng thưa: mỗi chừng này một lần (như anvil, niri), để app không đứng chờ mãi.
 const FRAME_THROTTLE: Duration = Duration::from_millis(995);
 
-/// Lúc thiếu RAM, cửa sổ không được chọn mà bị cửa sổ khác che (một phần) chỉ được báo vẽ mỗi chừng
+/// Lúc thiếu RAM, cửa sổ không được chọn mà bị cửa sổ khác che quá nửa chỉ được báo vẽ mỗi chừng
 /// này một lần (5 khung/giây, `send_covered_frames`): app bớt vẽ nên bớt đụng tới buffer GPU đã bị
 /// đẩy ra swap. Nạp lại chúng là lúc app giữ khoá buffer, compositor vẽ cửa sổ đó phải đứng chờ
 /// (tools/stress-desktop-2026-12-15.md).
 const COVERED_EVERY: Duration = Duration::from_millis(200);
 
-/// Theo thứ tự chồng (dưới trước): khung nào có một khung nằm trên đè lên (chỉ chạm cạnh thì không).
+/// Theo thứ tự chồng (dưới trước): khung nào bị các khung nằm trên đè lên quá nửa diện tích. Đè ít hơn
+/// (cửa sổ nhỏ ở một góc, hộp thoại giữa cửa sổ cha) thì chưa tính: phần lớn khung vẫn đang được xem.
 fn covered(geos: &[Rectangle32]) -> Vec<bool> {
-    geos.iter().enumerate().map(|(i, g)| geos[i + 1..].iter().any(|above| above.overlaps(*g))).collect()
+    let area = |r: &Rectangle32| i64::from(r.size.w) * i64::from(r.size.h);
+    geos.iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let visible: i64 = g.subtract_rects(geos[i + 1..].iter().copied()).iter().map(area).sum();
+            visible * 2 < area(g)
+        })
+        .collect()
 }
 
 impl Comp {
@@ -76,7 +84,7 @@ impl Comp {
         }
     }
 
-    /// Cửa sổ đang hiện, không được chọn, mà có cửa sổ nằm trên che một phần hay cả nó. Cửa sổ ẩn (tab
+    /// Cửa sổ đang hiện, không được chọn, mà các cửa sổ nằm trên che quá nửa (`covered`). Cửa sổ ẩn (tab
     /// khác, desktop khác, thu nhỏ) không nằm trong space, đã chỉ được báo vẽ mỗi giây.
     fn covered_windows(&self) -> Vec<Window> {
         let focused = self.desks.focused().and_then(|id| self.desks.window(id));
@@ -226,9 +234,22 @@ mod tests {
     }
 
     #[test]
-    fn only_windows_under_another_window_are_covered() {
-        // Hai ô cạnh nhau (chạm cạnh), một cửa sổ nổi đè lên ô trái, trên cùng là cửa sổ nổi đó.
-        let geos = [rect(0, 0, 500, 800), rect(500, 0, 500, 800), rect(400, 100, 50, 50)];
-        assert_eq!(covered(&geos), [true, false, false]);
+    fn windows_more_than_half_under_others_are_covered() {
+        // Hai ô cạnh nhau (chạm cạnh); hai cửa sổ nổi, mỗi cái che 30% ô trái, cùng nhau 60%.
+        let geos = [rect(0, 0, 500, 800), rect(500, 0, 500, 800), rect(0, 0, 500, 240), rect(0, 240, 500, 240)];
+        assert_eq!(covered(&geos), [true, false, false, false]);
+    }
+
+    #[test]
+    fn a_small_window_over_a_corner_does_not_cover() {
+        let geos = [rect(0, 0, 1000, 800), rect(900, 700, 200, 200)];
+        assert_eq!(covered(&geos), [false, false]);
+    }
+
+    #[test]
+    fn a_dialog_in_the_middle_of_its_parent_does_not_cover_it() {
+        // Hộp thoại Lưu (600×400) giữa cửa sổ cha 1200×800: che 25%.
+        let geos = [rect(0, 0, 1200, 800), rect(300, 200, 600, 400)];
+        assert_eq!(covered(&geos), [false, false]);
     }
 }

@@ -10,6 +10,7 @@ mod capture;
 mod connectors;
 mod frames;
 mod input_thread;
+mod realtime;
 mod upload;
 mod watchdog;
 
@@ -24,6 +25,7 @@ use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
 use smithay::backend::drm::output::DrmOutputManager;
 use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode};
+use smithay::backend::egl::context::ContextPriority;
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use smithay::backend::renderer::gles::GlesRenderer;
@@ -288,7 +290,12 @@ pub fn init_udev(event_loop: &mut EventLoop<'static, LoopData>, data: &mut LoopD
         .ok()
         .and_then(|d| d.try_get_render_node().ok().flatten())
         .unwrap_or(card);
-    let context = EGLContext::new(&display)?;
+    // Lệnh vẽ của compositor chen trước lệnh vẽ của app (`realtime`).
+    let context = if realtime::disabled() {
+        EGLContext::new(&display)?
+    } else {
+        EGLContext::new_with_priority(&display, ContextPriority::High)?
+    };
     let renderer = unsafe { GlesRenderer::new(context)? };
     let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
 
@@ -440,6 +447,8 @@ pub fn init_udev(event_loop: &mut EventLoop<'static, LoopData>, data: &mut LoopD
     if data.state.space.outputs().next().is_none() {
         return Err("không tìm thấy màn hình nào đang cắm".into());
     }
+    // Sau khi mở luồng input và luồng canh: luồng mở từ đây về sau (D-Bus…) và app không thừa kế.
+    realtime::realtime("chính", realtime::MAIN);
     Ok(())
 }
 

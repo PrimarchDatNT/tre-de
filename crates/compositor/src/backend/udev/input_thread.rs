@@ -572,6 +572,7 @@ fn run(
     drm: DrmDeviceFd,
     inbox: channel::Channel<Command>,
 ) {
+    super::realtime::realtime("tre:input", super::realtime::INPUT);
     let mut libinput = Libinput::new_with_udev(Opener(requests));
     if libinput.udev_assign_seat(&seat).is_err() {
         eprintln!("libinput không gán được seat {seat}: không có bàn phím, chuột");

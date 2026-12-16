@@ -160,6 +160,13 @@ thiếu RAM thì kernel không đẩy code, thư viện đồ hoạ hay dữ li�
 0,4 GB). Gói đặt quyền `cap_ipc_lock` cho `/usr/bin/tre` (`getcap /usr/bin/tre` để xem); thiếu quyền
 thì log phiên ghi một dòng và compositor chạy như cũ. `TRE_NO_MLOCK=1` để tắt.
 
+**Compositor đi trước app khi máy bận** (`crates/compositor/src/backend/udev/realtime.rs`, như KWin):
+luồng chính chạy SCHED_RR mức 1, luồng input mức 2, và context GPU xin mức ưu tiên cao, nên app chạy
+hết mọi nhân CPU hay vẽ nặng trên GPU không làm compositor lỡ nhịp. nice của ananicy không đủ: nice chỉ
+so trong cùng một cgroup, mà app mở qua `systemd-run` hay dịch vụ của user nằm ở cgroup khác, chia đều
+CPU với cả phiên. App mở từ compositor không thừa kế (SCHED_RESET_ON_FORK). Gói đặt thêm quyền
+`cap_sys_nice` cho `/usr/bin/tre`; thiếu quyền thì log phiên ghi một dòng. `TRE_NO_RT=1` để tắt.
+
 **Chuột vẫn chạy khi compositor kẹt** (`crates/compositor/src/backend/udev/input_thread.rs`): bàn
 phím, chuột, touchpad (libinput) đọc trên luồng riêng `tre:input` rồi gửi sang luồng chính. Luồng chính
 kẹt hơn 30 ms (thường là kẹt trong kernel lúc gửi lệnh GPU, xem "Giật cả màn hình do kernel" trong

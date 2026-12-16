@@ -1,14 +1,16 @@
 #!/bin/bash
 # gpu-pin-trace.sh THƯ_MỤC [GIÂY]: ghi trace luồng chính của phiên TRE đang chạy (mặc định 300 s), để biết khung nào
 # chờ nạp lại buffer GPU từ swap, lần lật khung nào ghim framebuffer lâu và app nào giữ khoá buffer lúc đó.
-# Cần root: pkexec tools/gpu-pin-trace.sh ~/.cache/tre-stress/trace-$(date +%H%M) (THƯ_MỤC trên ổ đĩa, đừng để
+# Cần root: pkexec "$PWD/tools/gpu-pin-trace.sh" ~/.cache/tre-stress/trace-$(date +%H%M) (THƯ_MỤC trên ổ đĩa, đừng để
 # trong /tmp: tmpfs nằm trong RAM). Đọc: tools/gpu-pin-trace.py THƯ_MỤC.
 set -eu
 D=${1:?THƯ_MỤC}; S=${2:-300}
 case $D in /*) ;; *) echo "THƯ_MỤC phải là đường dẫn tuyệt đối (pkexec đổi thư mục hiện tại)" >&2; exit 2;; esac
+# chỉ tạo THƯ_MỤC (rồi trả nó cho user lúc xong): thư mục cha tạo dưới quyền root sẽ thuộc root
+[ -d "$(dirname "$D")" ] || { echo "chưa có $(dirname "$D"): tạo nó trước, không cần root" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "cần root: pkexec $0 $*" >&2; exit 2; }
 T=$(pgrep -x tre | head -1); [ -n "$T" ] || { echo "không có tiến trình tre" >&2; exit 1; }
-mkdir -p "$D"; echo "$T" > "$D/tre-tid.txt"
+mkdir "$D" 2>/dev/null || [ -d "$D" ] || exit 1; echo "$T" > "$D/tre-tid.txt"
 E=/sys/kernel/tracing/dynamic_events
 probes() {
   echo 'f:tregp/gp_in __i915_gem_object_get_pages obj=obj:x64 size=obj->base.size:u64 dmabuf=obj->base.dma_buf:x64' >> $E

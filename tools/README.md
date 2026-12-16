@@ -26,7 +26,7 @@ frame-bench.sh     Phiên TRE thật: nhịp khung khi máy bận (vkcube vẽ l
                    hay cả hai, ở cgroup riêng), ghi tre --stats. tools/frame-bench.sh THƯ_MỤC [idle cpu gpu both];
                    bảng so: tools/frame-bench-summary.py THƯ_MỤC... Kết quả: frame-pacing-2026-12-16.md
 gpu-pin-trace.sh   Phiên TRE thật, cần root: trace luồng chính (nạp lại buffer GPU từ swap, lật khung ghim
-                   framebuffer, ai đánh thức nó). pkexec tools/gpu-pin-trace.sh THƯ_MỤC [GIÂY]; đọc bằng
+                   framebuffer, ai đánh thức nó). pkexec "$PWD/tools/gpu-pin-trace.sh" THƯ_MỤC [GIÂY]; đọc bằng
                    tools/gpu-pin-trace.py THƯ_MỤC [NGƯỠNG_MS]
 ```
 

@@ -7,7 +7,10 @@
 # cả bốn. ITERS=N đổi độ nặng của gpuhog. Tóm tắt: tools/frame-bench-summary.py THƯ_MỤC...
 set -u
 H=$(cd "$(dirname "$0")" && pwd)
-D=${1:?THƯ_MỤC}; shift; mkdir -p "$D"
+D=${1:?THƯ_MỤC}; shift
+# tre --stats hỏi $TRE_SOCKET, không có thì socket mới nhất: có thể là một compositor lồng chạy thử còn sót
+[ -S "${TRE_SOCKET:-}" ] || { echo "TRE_SOCKET chưa đặt hay không phải socket: chạy trong terminal của phiên TRE thật" >&2; exit 2; }
+mkdir -p "$D" || exit 1
 SC=("$@"); [ ${#SC[@]} -eq 0 ] && SC=(idle cpu gpu both)
 ITERS=${ITERS:-150}
 B=${XDG_CACHE_HOME:-$HOME/.cache}/tre-bench; mkdir -p "$B"

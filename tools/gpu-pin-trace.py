@@ -15,14 +15,15 @@ import sys
 d = pathlib.Path(sys.argv[1])
 limit = float(sys.argv[2]) if len(sys.argv) > 2 else 20.0
 tid = (d / 'tre-tid.txt').read_text().split()[0]
-report = subprocess.run(['trace-cmd', 'report', '-i', str(d / 'trace.dat')], capture_output=True, text=True, check=True).stdout
+# read line by line: a 5-minute trace reports ~220 MB of text, and this runs when RAM is short
+report = subprocess.Popen(['trace-cmd', 'report', '-i', str(d / 'trace.dat')], stdout=subprocess.PIPE, text=True)
 
 probe = re.compile(r'^\s*(.+)-(\d+)\s+\[\d+\]\s+\S+\s+([\d.]+): (gp_in|gp_out|pin_in|pin_out):\s+\(\S+(?: <- \S+)?\)\s*(.*)$')
 waking = re.compile(r'^\s*(.+)-(\d+)\s+\[\d+\]\s+\S+\s+([\d.]+): sched_waking:\s+comm=\S+ pid=(\d+)')
 open_calls = collections.defaultdict(list)
 calls = []  # (kind, comm, tid, start, ms, args)
 wakers = []  # (ts, comm, tid) of whoever woke tre's main thread
-for line in report.splitlines():
+for line in report.stdout:
     if m := waking.match(line):
         if m.group(4) == tid:
             wakers.append((float(m.group(3)), m.group(1).strip(), m.group(2)))
@@ -37,6 +38,8 @@ for line in report.splitlines():
     elif open_calls[key]:
         start, args = open_calls[key].pop()
         calls.append((key[1], comm, t, start, (ts - start) * 1000, args))
+if report.wait():
+    sys.exit(f"trace-cmd report lỗi {report.returncode}")
 
 pinned = {c[5]['obj'] for c in calls if c[0] == 'pin'}
 mine = [c for c in calls if c[2] == tid]

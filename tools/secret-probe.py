@@ -9,10 +9,12 @@ chỉ ghi độ dài. Không bao giờ gọi Prompt (không hiện hộp thoại
 Giữa các lần đo, tiến trình này ping chính bus (org.freedesktop.DBus) mỗi giây để code D-Bus của nó
 luôn nóng: thời gian đo là của ksecretd (và bus), không phải của tiến trình đo.
 
-Dùng: secret-probe.py OUT.tsv PHÚT [KSECRETD_PID] [--full-warm]
+Dùng: secret-probe.py OUT.tsv PHÚT [KSECRETD_PID] [--full-warm | --no-warm]
 Mỗi vòng: lạnh 180 s (không gọi kho khoá) → đo; giữ nóng 60 s (mỗi 2 s một lần) → đo. Giữ nóng mặc
 định là OpenSession, SearchItems, Close (secret-warm 5c217c3); `--full-warm` là đủ chuỗi như đo
-(secret-warm từ 5fa6ee6), và mỗi lần giữ nóng được ghi thành dòng "giữ".
+(secret-warm từ 5fa6ee6), và mỗi lần giữ nóng được ghi thành dòng "giữ". `--no-warm`: 60 s đó cũng
+không gọi kho khoá, lần đo sau đó ghi là "nghỉ" (để đo phần giữ nóng của compositor, secret-warm từ
+919ef36).
 """
 import sys, time
 import dbus
@@ -21,6 +23,7 @@ out_path, minutes = sys.argv[1], float(sys.argv[2])
 args = [a for a in sys.argv[3:] if not a.startswith("--")]
 kpid = args[0] if args else None
 FULL_WARM = "--full-warm" in sys.argv
+NO_WARM = "--no-warm" in sys.argv
 APP = "brave"
 COLD, WARM, PERIOD = 180, 60, 2
 TIMEOUT = 20
@@ -112,6 +115,10 @@ with open(out_path, "a") as out:
     while time.monotonic() < end:
         idle(COLD)
         measure("lạnh", out)
+        if NO_WARM:
+            idle(WARM)
+            measure("nghỉ", out)
+            continue
         w_end = time.monotonic() + WARM
         while time.monotonic() < w_end:
             t = time.monotonic()

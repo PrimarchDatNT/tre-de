@@ -17,6 +17,9 @@ stress.sh          Chạy trên máy thật, trong phiên TRE: ép CPU và RAM b
                    compositor đứng hình kèm lý do. tools/stress.sh -h
                    Kết quả trên HP: stress-hp-2026-12-15.md; trên desktop (buffer GPU của app
                    bị đẩy ra zram): stress-desktop-2026-12-15.md
+stress-keyring.sh  Một đợt stress.sh đo kho khoá (Secret Service) như đợt 9–11 của báo cáo HP: sao
+                   cookie Brave trước, giữ 4 GB (stress-hog.py), đo bằng secret-probe.py (đúng chuỗi
+                   lời gọi của Brave) và ks-sampler.py. tools/stress-keyring.sh SỐ_ĐỢT [--no-warm]
 ```
 
 ## Dựng máy ảo (một lần)

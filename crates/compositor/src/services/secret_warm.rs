@@ -14,6 +14,12 @@
 //! Phải đủ cả chuỗi: mỗi lời gọi chạy phần code và dữ liệu riêng của ksecretd. Đợt ép tải 9 trên lapHP
 //! (16-12-2026): chỉ giữ nóng OpenSession, SearchItems, Close mỗi 2 s thì ReadAlias của lần hỏi kiểu
 //! Chromium ngay sau đó vẫn mất 8 s; bỏ lạnh 3 phút thì 2,4–5,6 s.
+//!
+//! Lúc thiếu RAM thì giữ nóng liên tục, không chờ ai báo: luồng đọc áp lực RAM mỗi `PERIOD`, từ
+//! `PRESSURE` trở lên thì giữ nóng tới `PRESSURE_HOLD` sau lần cuối áp lực còn cao. Mở Brave bằng đường
+//! khác (lối tắt, terminal, app khác mở link) giữa lúc đó cũng gặp kho khoá đang nóng. Đợt ép tải 10
+//! (16-12-2026, lapHP): giữ nóng đủ chuỗi mỗi 2 s thì cả chuỗi 10–74 ms dưới tải, bỏ lạnh 3 phút thì
+//! lời gọi lâu nhất 1,5–10,7 s.
 
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -21,10 +27,19 @@ use std::time::{Duration, Instant};
 
 use zbus::blocking::Connection;
 
+use crate::domain::stall;
+
 /// Hỏi lại sau chừng này.
 const PERIOD: Duration = Duration::from_secs(2);
 /// Giữ nóng chừng này sau lần báo cuối: app chậm nhất trên lapHP hỏi khoá ~51 giây sau khi mở.
 const WINDOW: Duration = Duration::from_secs(90);
+/// Áp lực RAM ("some avg10" của /proc/pressure/memory, %) từ chừng này trở lên thì giữ nóng liên tục.
+/// Đợt ép tải 9, 10 trên lapHP: áp lực lên xuống liên tục; với ngưỡng 1% khoảng lặng dài nhất giữa hai
+/// lần vượt ngưỡng là 49 s và 87 s, ngưỡng 2–10% thì có khoảng lặng 113–143 s.
+const PRESSURE: f32 = 1.0;
+/// Giữ nóng chừng này sau lần cuối áp lực RAM còn cao. Áp lực gần 0 chưa chắc là hết bị dọn: đợt 10,
+/// RAM trống tụt từ 5,9 xuống 1,4 GB trong lúc áp lực dưới 1%.
+const PRESSURE_HOLD: Duration = Duration::from_secs(300);
 /// Trả lời lâu hơn chừng này thì ghi log.
 const SLOW: Duration = Duration::from_millis(500);
 /// Mỗi lời gọi chờ nhiều nhất chừng này (lâu hơn Chromium nhiều, để đo được kho khoá chậm cỡ nào).
@@ -63,19 +78,31 @@ pub fn kick() {
     }
 }
 
-/// Lúc nào hỏi kho khoá: mỗi `PERIOD` cho tới `WINDOW` sau lần báo cuối.
+/// Lúc nào hỏi kho khoá: mỗi `PERIOD` cho tới `WINDOW` sau lần báo cuối, hay `PRESSURE_HOLD` sau lần
+/// cuối thấy thiếu RAM.
 #[derive(Debug, Default)]
 struct Schedule {
     until: Option<Instant>,
     next: Option<Instant>,
+    /// Giữ nóng vì thiếu RAM tới lúc này.
+    pressured: Option<Instant>,
 }
 
 impl Schedule {
-    /// Đang nghỉ thì hỏi ngay (lần hỏi sau đã qua); đang giữ nóng thì giữ nhịp cũ, không hỏi dồn khi
-    /// mở vài app liền nhau.
-    fn kick(&mut self, now: Instant) {
-        self.until = Some(now + WINDOW);
+    /// Giữ nóng ít nhất `hold` kể từ `now`, không rút ngắn khoảng đang có. Đang nghỉ thì hỏi ngay (lần
+    /// hỏi sau đã qua); đang giữ nóng thì giữ nhịp cũ, không hỏi dồn khi mở vài app liền nhau.
+    fn kick(&mut self, now: Instant, hold: Duration) {
+        let until = now + hold;
+        self.until = Some(self.until.map_or(until, |u| u.max(until)));
         self.next.get_or_insert(now);
+    }
+
+    /// Lúc `now` đang thiếu RAM: giữ nóng tới `PRESSURE_HOLD` sau đó. `true` = đợt thiếu RAM mới.
+    fn pressure(&mut self, now: Instant) -> bool {
+        let new = self.pressured.is_none_or(|u| u < now);
+        self.pressured = Some(now + PRESSURE_HOLD);
+        self.kick(now, PRESSURE_HOLD);
+        new
     }
 
     /// Còn bao lâu tới lần hỏi sau; `None` = hết việc, ngủ tới lần báo sau.
@@ -95,18 +122,31 @@ fn run(kicks: Receiver<()>) {
     let mut schedule = Schedule::default();
     // Đã ghi "không có kho khoá" (ghi một lần cho tới khi nó có lại).
     let mut said_missing = false;
+    // Lần đọc áp lực RAM trước.
+    let mut checked: Option<Instant> = None;
     loop {
-        let got = match schedule.wait(Instant::now()) {
-            None => kicks.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(wait) => kicks.recv_timeout(wait),
-        };
-        match got {
-            Ok(()) => {
-                schedule.kick(Instant::now());
-                continue;
+        let now = Instant::now();
+        if checked.is_none_or(|t| now.duration_since(t) >= PERIOD) {
+            checked = Some(now);
+            let pressure = std::fs::read_to_string("/proc/pressure/memory").ok().and_then(|t| stall::memory_pressure(&t));
+            if let Some(p) = pressure.filter(|p| *p >= PRESSURE)
+                && schedule.pressure(now)
+            {
+                eprintln!(
+                    "Áp lực RAM {p:.0}%: giữ nóng kho khoá (Secret Service) tới {} phút sau khi áp lực xuống dưới {PRESSURE:.0}%.",
+                    PRESSURE_HOLD.as_secs() / 60
+                );
             }
-            Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => {}
+        }
+        // Nghỉ thì vẫn thức mỗi `PERIOD` để đọc áp lực RAM.
+        let wait = schedule.wait(now).map_or(PERIOD, |w| w.min(PERIOD));
+        if !wait.is_zero() {
+            match kicks.recv_timeout(wait) {
+                Ok(()) => schedule.kick(Instant::now(), WINDOW),
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            continue;
         }
         let started = Instant::now();
         match ask(&mut conn) {
@@ -234,12 +274,12 @@ mod tests {
         let t0 = Instant::now();
         let mut s = Schedule::default();
         assert_eq!(s.wait(t0), None, "chưa báo thì không hỏi");
-        s.kick(t0);
+        s.kick(t0, WINDOW);
         assert_eq!(s.wait(t0), Some(Duration::ZERO), "báo thì hỏi ngay");
         s.asked(t0);
         assert_eq!(s.wait(t0), Some(PERIOD));
         // báo lại ngay sau khi vừa hỏi (mở vài app liền nhau): không hỏi dồn
-        s.kick(t0 + Duration::from_millis(100));
+        s.kick(t0 + Duration::from_millis(100), WINDOW);
         assert_eq!(s.wait(t0 + Duration::from_millis(100)), Some(PERIOD - Duration::from_millis(100)));
         // hỏi đều tới hết `WINDOW` kể từ lần báo cuối, rồi thôi
         let last_kick = t0 + Duration::from_millis(100);
@@ -254,7 +294,31 @@ mod tests {
         assert_eq!(asks, (WINDOW.as_millis() / PERIOD.as_millis()) as usize + 1);
         // báo sau khi đã thôi: hỏi ngay
         let later = now + Duration::from_secs(600);
-        s.kick(later);
+        s.kick(later, WINDOW);
+        assert_eq!(s.wait(later), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn keeps_asking_while_memory_is_short_and_a_launch_does_not_cut_it_short() {
+        let t0 = Instant::now();
+        let mut s = Schedule::default();
+        assert!(s.pressure(t0), "đợt thiếu RAM đầu tiên");
+        assert_eq!(s.wait(t0), Some(Duration::ZERO), "thiếu RAM thì hỏi ngay");
+        s.asked(t0);
+        // còn thiếu RAM: vẫn đợt cũ, giữ nhịp cũ
+        let t1 = t0 + Duration::from_secs(60);
+        assert!(!s.pressure(t1));
+        // mở app giữa lúc đó: chỉ cần `WINDOW` nhưng không được rút ngắn `PRESSURE_HOLD`
+        s.kick(t1 + Duration::from_secs(1), WINDOW);
+        let mut now = t0;
+        while let Some(wait) = s.wait(now) {
+            now += wait;
+            s.asked(now);
+        }
+        assert!(now <= t1 + PRESSURE_HOLD && now + PERIOD > t1 + PRESSURE_HOLD, "{:?}", now - t0);
+        // thiếu RAM lại sau khi đã thôi: đợt mới, hỏi ngay
+        let later = now + Duration::from_secs(30);
+        assert!(s.pressure(later));
         assert_eq!(s.wait(later), Some(Duration::ZERO));
     }
 

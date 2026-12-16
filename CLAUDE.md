@@ -93,6 +93,14 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   bớt vẽ thì bớt lần compositor chờ khoá buffer GPU: đây là giả thuyết, chưa đo trên phiên thật. Không giúp
   khi áp lực thấp mà buffer của app đã nằm sẵn trong zram (Telegram giật lúc máy rảnh, áp lực 0–7%, sau
   một đợt ép): mở lại app đó.
+- **Giữ nóng kho khoá để Brave không mất cookie (0.59.0, nhánh `secret-warm`).** Brave lấy khoá giải mã
+  cookie một lần lúc khởi động; ksecretd trả lời quá 3 s là mất mọi cookie cũ (HP 15/12, đợt 9 trong
+  `tools/stress-hp-2026-12-15.md`). Vụ 11/12 trên máy này là lỗi khác mà giữ nóng không chặn được: sau khi
+  compositor sập, Brave tìm khoá ở Secret Service thay vì KWallet và tạo khoá mới. `services/secret_warm.rs`
+  chạy trên luồng `secret-warm` (zbus blocking, không đụng luồng chính); ngưỡng áp lực 1% riêng, không dùng
+  `stall::memory_low` (10%): đợt 9, 10 trên HP, ngưỡng 2–10% có khoảng lặng 113–143 s giữa hai lần vượt,
+  ngưỡng 1% chỉ 49–87 s. Desktop này lúc rảnh đã 0–7% nên luồng có thể giữ nóng gần như suốt (9 lời gọi
+  D-Bus mỗi 2 s). Ngoài khoảng giữ nóng ksecretd vẫn lạnh được: trước khi ép RAM trên máy thật, sao lưu cookie như `tools/stress-keyring.sh`.
 
 ## Nhiều màn hình (0.49.1, 0.50.0)
 

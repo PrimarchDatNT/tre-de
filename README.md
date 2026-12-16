@@ -177,6 +177,15 @@ trước 0.57.1 nó luôn bị vẽ chung vào khung, nên mỗi lần rê chu�
 khung/giây; mpv tự vẽ theo đồng hồ riêng nên không đổi. session.log ghi "Thiếu RAM (áp lực …%)" và
 "Hết thiếu RAM".
 
+**Brave không mất đăng nhập khi máy thiếu RAM** (`crates/compositor/src/services/secret_warm.rs`): Brave,
+Chrome và app Electron hỏi kho khoá (Secret Service, trên KDE là ksecretd) lấy khoá giải mã cookie lúc khởi
+động, mỗi lời gọi chỉ chờ 3 giây; quá hạn thì chúng bỏ hết cookie cũ và người dùng bị đăng xuất khỏi mọi
+trang. Một luồng riêng hỏi kho khoá đúng chuỗi lời gọi của Chromium mỗi 2 giây: trong 90 giây sau khi vào
+phiên, mở khoá màn hình hay mở app từ menu, và suốt lúc áp lực RAM từ 1% (tới 5 phút sau khi xuống dưới).
+Đo trên HP dưới tải (`tools/stress-hp-2026-12-15.md`, đợt 10): giữ nóng thì cả chuỗi dưới 0,1 s, bỏ lạnh thì
+lời gọi lâu nhất 1,5–10,7 s. Kho đang khoá thì thôi, không bao giờ mở hộp thoại mở khoá. session.log ghi
+"Kho khoá (Secret Service) trả lời chậm" khi cả chuỗi quá 0,5 s.
+
 **Card NVIDIA (driver độc quyền):** cần bật kernel mode setting, `nvidia-drm.modeset=1` (CachyOS
 thường bật sẵn; kiểm tra bằng `cat /sys/module/nvidia_drm/parameters/modeset`, phải ra `Y`).
 

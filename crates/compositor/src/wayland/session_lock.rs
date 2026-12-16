@@ -44,6 +44,8 @@ impl SessionLockHandler for Comp {
     fn unlock(&mut self) {
         eprintln!("Mở khoá màn hình.");
         self.lock.unlocked();
+        // Người dùng sắp mở lại app (trình duyệt hỏi kho khoá lúc khởi động).
+        crate::services::secret_warm::kick();
         self.arrange();
         self.refresh_pointer_focus();
         self.queue_redraw();

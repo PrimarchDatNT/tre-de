@@ -108,7 +108,10 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   mỗi lần vẽ của *từng* màn hình. Cửa sổ chỉ nhận báo vẽ từ màn hình chính của nó
   (`surface_primary_scanout_output`, Smithay ghi lại sau mỗi lần vẽ ở `presentation_feedback`), cửa sổ
   không hiện ở đâu thì mỗi giây một lần (`send_idle_frames` trong `every_second`: màn hình đứng yên thì
-  không có lần vẽ nào để báo theo, app bị che kín chờ báo vẽ mãi). Trước 0.49.1 mọi cửa sổ được báo sau lần vẽ của mọi màn hình:
+  không có lần vẽ nào để báo theo, app bị che kín chờ báo vẽ mãi). Cửa sổ ẩn (tab khác, desktop khác, thu nhỏ) bị `arrange` gỡ khỏi
+  space nên chỉ được báo ở đây; trước 0.61.2 `send_idle_frames` chỉ duyệt space, cửa sổ ẩn không được báo
+  lần nào: Telegram ép Vulkan fifo (Mesa chờ frame callback không hạn, vẽ mọi cửa sổ trên một luồng) treo
+  cả app khi media viewer toàn màn hình che cửa sổ chính. Kiểm: `tools/hidden-frames.sh`. Trước 0.49.1 mọi cửa sổ được báo sau lần vẽ của mọi màn hình:
   laptop 60 Hz + màn ngoài 75 Hz thì video trên màn ngoài nhận ~135 lần báo/giây lệch nhịp, Brave vẽ theo
   nhịp đó và video giật (trace 13-12: commit của Brave cách nhau 0–10 ms khi cả hai màn bật, đều 13,4 ms
   khi tắt màn laptop). Tắt một màn hình thì phải `forget_primary_output`, không thì cửa sổ đang "thuộc"

@@ -183,7 +183,8 @@ trước 0.57.1 nó luôn bị vẽ chung vào khung, nên mỗi lần rê chu�
 được chọn mà bị cửa sổ khác đè lên quá nửa (thường ở Desktop 3; các ô ở Desktop 1, 2 không đè nhau) chỉ
 được báo vẽ 5 lần/giây. App vẽ theo báo vẽ (GTK, Qt, Chromium, foot) vẽ thưa theo: foot bị che từ 60 xuống 5
 khung/giây; mpv tự vẽ theo đồng hồ riêng nên không đổi. session.log ghi "Thiếu RAM (áp lực …%)" và
-"Hết thiếu RAM".
+"Hết thiếu RAM". Cửa sổ ẩn (tab khác, desktop khác, thu nhỏ) luôn được báo vẽ mỗi giây một lần, để app
+chờ báo vẽ không đứng hẳn (từ 0.61.2; `tools/hidden-frames.sh`).
 
 **Brave không mất đăng nhập khi máy thiếu RAM** (`crates/compositor/src/services/secret_warm.rs`): Brave,
 Chrome và app Electron hỏi kho khoá (Secret Service, trên KDE là ksecretd) lấy khoá giải mã cookie lúc khởi

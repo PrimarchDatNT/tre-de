@@ -85,7 +85,7 @@ impl Comp {
     }
 
     /// Cửa sổ đang hiện, không được chọn, mà các cửa sổ nằm trên che quá nửa (`covered`). Cửa sổ ẩn (tab
-    /// khác, desktop khác, thu nhỏ) không nằm trong space, đã chỉ được báo vẽ mỗi giây.
+    /// khác, desktop khác, thu nhỏ) không nằm trong space, đã chỉ được báo vẽ mỗi giây (`send_idle_frames`).
     fn covered_windows(&self) -> Vec<Window> {
         let focused = self.desks.focused().and_then(|id| self.desks.window(id));
         let shown: Vec<(&Window, Rectangle32)> =
@@ -146,19 +146,26 @@ impl Comp {
         window.wl_surface().is_some_and(|s| with_states(&s, |d| surface_primary_scanout_output(&s, d)).is_some_and(|o| shown(&o)))
     }
 
-    /// Mỗi giây (`every_second`): cửa sổ không hiện trên màn hình nào đang bật (bị che kín, màn hình của
-    /// nó vừa tắt) chỉ được báo vẽ ở `send_frames`, tức lúc có màn hình vẽ lại. Màn hình đứng yên thì
-    /// không có lần vẽ nào, app chờ báo vẽ mãi (app GL có vsync đứng hẳn vòng lặp tới khi rê chuột).
-    /// Ở đây báo cho chúng, vẫn thưa như `FRAME_THROTTLE` (cả bề mặt con). Cửa sổ đang hiện thì để
-    /// màn hình của nó báo, không chen lần báo lệch nhịp.
+    /// Mỗi giây (`every_second`): báo vẽ, thưa như `FRAME_THROTTLE` (cả bề mặt con), cho cửa sổ không
+    /// hiện trên màn hình nào đang bật:
+    /// - cửa sổ ẩn (tab khác ở Desktop 1, desktop khác, thu nhỏ): `arrange` gỡ chúng khỏi space nên
+    ///   `send_frames` không bao giờ báo. App vẽ mọi cửa sổ trên một luồng mà chờ báo vẽ thì treo cả
+    ///   app: Telegram ép Vulkan fifo (Mesa chờ frame callback không hạn) mở media viewer toàn màn hình,
+    ///   cửa sổ chính thành tab ẩn, lần vẽ sau của nó chặn luồng giao diện, media viewer không đóng được;
+    /// - cửa sổ trong space mà bị che kín hay màn hình của nó vừa tắt: chỉ được báo ở `send_frames`,
+    ///   tức lúc có màn hình vẽ lại. Màn hình đứng yên thì app chờ báo vẽ mãi (app GL có vsync đứng
+    ///   hẳn vòng lặp tới khi rê chuột).
+    ///
+    /// Cửa sổ đang hiện thì để màn hình của nó báo, không chen lần báo lệch nhịp.
     pub fn send_idle_frames(&self) {
         if self.lock.active() {
             return;
         }
         let Some(main) = self.main_output() else { return };
         let now = self.start_time.elapsed();
-        for window in self.space.elements() {
-            if !self.on_shown_screen(window) {
+        for (_, window) in self.desks.windows() {
+            let mapped = self.space.element_location(window).is_some();
+            if !mapped || !self.on_shown_screen(window) {
                 window.send_frame(&main, now, Some(FRAME_THROTTLE), |_, _| None);
             }
         }

@@ -20,6 +20,8 @@ stress.sh          Chạy trên máy thật, trong phiên TRE: ép CPU và RAM b
 stress-keyring.sh  Một đợt stress.sh đo kho khoá (Secret Service) như đợt 9–11 của báo cáo HP: sao
                    cookie Brave trước, giữ 4 GB (stress-hog.py), đo bằng secret-probe.py (đúng chuỗi
                    lời gọi của Brave) và ks-sampler.py. tools/stress-keyring.sh SỐ_ĐỢT [--no-warm]
+hidden-frames.sh   Compositor lồng: cửa sổ ẩn (tab khác ở Desktop 1, desktop khác) vẫn được báo vẽ
+                   mỗi giây một lần; thoát 1 nếu không. tools/hidden-frames.sh [COMPOSITOR]
 ```
 
 ## Dựng máy ảo (một lần)

@@ -290,11 +290,16 @@ pub fn init_udev(event_loop: &mut EventLoop<'static, LoopData>, data: &mut LoopD
         .ok()
         .and_then(|d| d.try_get_render_node().ok().flatten())
         .unwrap_or(card);
-    // Lệnh vẽ của compositor chen trước lệnh vẽ của app (`realtime`).
-    let context = if realtime::disabled() {
-        EGLContext::new(&display)?
-    } else {
-        EGLContext::new_with_priority(&display, ContextPriority::High)?
+    // Lệnh vẽ của compositor chen trước lệnh vẽ của app (`realtime`). Driver nào từ chối hẳn context
+    // ưu tiên cao (thay vì hạ mức) khi thiếu quyền thì chạy mức thường như trước.
+    let high = (!realtime::disabled()).then(|| EGLContext::new_with_priority(&display, ContextPriority::High));
+    let context = match high {
+        Some(Ok(context)) => context,
+        Some(Err(e)) => {
+            eprintln!("Không tạo được context GPU ưu tiên cao ({e}), dùng mức thường.");
+            EGLContext::new(&display)?
+        }
+        None => EGLContext::new(&display)?,
     };
     let renderer = unsafe { GlesRenderer::new(context)? };
     let render_formats = renderer.egl_context().dmabuf_render_formats().clone();

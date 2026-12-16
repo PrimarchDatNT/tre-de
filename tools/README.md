@@ -22,6 +22,12 @@ stress-keyring.sh  Một đợt stress.sh đo kho khoá (Secret Service) như đ
                    lời gọi của Brave) và ks-sampler.py. tools/stress-keyring.sh SỐ_ĐỢT [--no-warm]
 hidden-frames.sh   Compositor lồng: cửa sổ ẩn (tab khác ở Desktop 1, desktop khác) vẫn được báo vẽ
                    mỗi giây một lần; thoát 1 nếu không. tools/hidden-frames.sh [COMPOSITOR]
+frame-bench.sh     Phiên TRE thật: nhịp khung khi máy bận (vkcube vẽ liên tục; ép CPU, GPU bằng gpuhog.c,
+                   hay cả hai, ở cgroup riêng), ghi tre --stats. tools/frame-bench.sh THƯ_MỤC [idle cpu gpu both];
+                   bảng so: tools/frame-bench-summary.py THƯ_MỤC... Kết quả: frame-pacing-2026-12-16.md
+gpu-pin-trace.sh   Phiên TRE thật, cần root: trace luồng chính (nạp lại buffer GPU từ swap, lật khung ghim
+                   framebuffer, ai đánh thức nó). pkexec tools/gpu-pin-trace.sh THƯ_MỤC [GIÂY]; đọc bằng
+                   tools/gpu-pin-trace.py THƯ_MỤC [NGƯỠNG_MS]
 ```
 
 ## Dựng máy ảo (một lần)

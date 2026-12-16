@@ -102,6 +102,15 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   ngưỡng 1% chỉ 49–87 s. Desktop này lúc rảnh đã 0–7% nên luồng có thể giữ nóng gần như suốt (9 lời gọi
   D-Bus mỗi 2 s). Ngoài khoảng giữ nóng ksecretd vẫn lạnh được: trước khi ép RAM trên máy thật, sao lưu cookie như `tools/stress-keyring.sh`.
 
+- **Compositor đi trước app khi máy bận (0.61.0, 0.61.1).** Luồng chính và luồng input SCHED_RR
+  (`backend/udev/realtime.rs`, cần `cap_sys_nice`), context GPU ưu tiên cao. nice của ananicy không đủ: nó chỉ so
+  trong cùng cgroup, mà dịch vụ nặng của user (llama-server) nằm ở `app.slice` còn tre ở `session-N.scope`. Không
+  chữa được dạng chờ khoá buffer: driver Vulkan của Mesa (anv) khoá **mọi** buffer của app trong mỗi lần gửi lệnh GPU,
+  nạp lại cả những buffer bị đẩy ra zram, compositor cần buffer cửa sổ của app nên chờ theo (trace 16-12: 239 ms
+  tre-filemanager, 269 ms claude-sessions); GL (iris) chỉ khoá buffer lệnh đó dùng, nên hai app này chuyển sang
+  OpenGL. Luồng KMS riêng cũng không chữa được (khung mới cần đúng buffer bị khoá). Số đo, việc còn mở, cách kiểm:
+  `tools/frame-pacing-2026-12-16.md`; đo bằng `tools/frame-bench.sh`, tìm app giữ khoá bằng `tools/gpu-pin-trace.sh`.
+
 ## Nhiều màn hình (0.49.1, 0.50.0)
 
 - **Báo vẽ (frame callback) chỉ từ màn hình chính của bề mặt.** `Comp::send_frames(output)` chạy sau

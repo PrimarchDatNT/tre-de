@@ -744,6 +744,12 @@ impl Canvas {
                     continue;
                 }
                 let i = (py as usize * self.width as usize + px as usize) * 3;
+                if a >= 1.0 {
+                    // Phủ kín: trộn tuyến tính với độ phủ 1 cho đúng `color` (test
+                    // `opaque_round_rect_pixels_are_the_color`), khỏi tính powf cho từng điểm ảnh.
+                    self.pixels[i..i + 3].copy_from_slice(&color);
+                    continue;
+                }
                 for c in 0..3 {
                     let b = to_linear(self.pixels[i + c]);
                     self.pixels[i + c] = from_linear(b + (fg[c] - b) * a);
@@ -1282,6 +1288,24 @@ mod tests {
         let w = cov.width as usize;
         assert!(cov.data[..w].iter().all(|&a| a == 0));
         assert!(cov.data[cov.data.len() - w..].iter().all(|&a| a == 0));
+    }
+
+    #[test]
+    fn opaque_round_rect_pixels_are_the_color() {
+        // Lối tắt cho điểm ảnh phủ kín phải ra đúng như trộn tuyến tính với độ phủ 1, mọi cặp màu.
+        for fg in 0..=255u8 {
+            for bg in 0..=255u8 {
+                let b = to_linear(bg);
+                assert_eq!(from_linear(b + (to_linear(fg) - b) * 1.0), fg, "chữ {fg} trên nền {bg}");
+            }
+        }
+        let mut c = Canvas::new(20, 20, [10, 20, 30]);
+        c.fill_round_rect(2.0, 2.0, 16.0, 16.0, 4.0, [200, 100, 50]);
+        let px = |x: usize, y: usize| c.pixels[(y * 20 + x) * 3..(y * 20 + x) * 3 + 3].to_vec();
+        assert_eq!(px(10, 10), [200, 100, 50], "giữa");
+        assert_eq!(px(0, 0), [10, 20, 30], "ngoài");
+        let corner = px(3, 3);
+        assert!(corner != [200, 100, 50] && corner != [10, 20, 30], "góc bo trộn hai màu: {corner:?}");
     }
 
     #[test]

@@ -1,10 +1,10 @@
 //! Luồng canh lần vẽ: lần vẽ nào kéo dài quá `STALL_AFTER` thì cứ `EVERY` đọc một lần luồng chính
 //! đang làm gì (`/proc/self/task/<tid>/stat`, `wchan`, `schedstat`, `syscall`) và áp lực RAM
 //! (`/proc/pressure/memory`), để dòng "Giật hình" ghi được lý do (`domain::stall`). Mẫu nằm trong lỗi
-//! trang thì tra thư viện chứa lệnh gây lỗi trong `/proc/self/maps` (đọc lại khi không thấy), cũng trên
-//! luồng này. Lần vẽ đã bị lấy mẫu thì lúc xong luồng chính đọc số lỗi trang của nó (`getrusage`), để
-//! đếm lỗi trang từ mẫu đầu tới lúc xong: lần "chạy trong kernel" không đọc được `syscall` nhưng vẫn
-//! biết có phải đang xử lý lỗi trang không.
+//! trang thì tra thư viện chứa lệnh gây lỗi trong bảng đọc từ `/proc/self/maps`, cũng trên luồng này;
+//! bảng chỉ đọc lại lúc không có lần vẽ nào chạy (xem `Code`). Lần vẽ đã bị lấy mẫu thì lúc xong luồng
+//! chính đọc số lỗi trang của nó (`getrusage`), để đếm lỗi trang từ mẫu đầu tới lúc xong: lần "chạy
+//! trong kernel" không đọc được `syscall` nhưng vẫn biết có phải đang xử lý lỗi trang không.
 //!
 //! Trong một giây sau lần vẽ gần nhất, luồng này thức mỗi `TICK` để xem lần vẽ đang chạy đã quá hạn
 //! chưa (bất kể tần số màn hình); rảnh hơn thế thì ngủ hẳn, lần vẽ sau đánh thức. Mỗi lần vẽ luồng
@@ -134,6 +134,7 @@ fn run(s: &Shared) {
         let id = s.current.load(Ordering::Acquire);
         let now = s.epoch.elapsed();
         if id == 0 {
+            code.refresh();
             if now.saturating_sub(Duration::from_nanos(s.last.load(Ordering::Relaxed).saturating_sub(1))) < IDLE_AFTER {
                 thread::park_timeout(TICK);
                 continue;
@@ -205,17 +206,35 @@ fn read(tid: libc::pid_t) -> Option<Sample> {
 }
 
 /// Các vùng code đã nạp của tiến trình (`/proc/self/maps`, chỉ vùng chạy được): địa chỉ đầu, cuối và tên
-/// file.
+/// file. Lúc lần vẽ kẹt trong lỗi trang chỉ tra bảng đã có: đọc `maps` khi đó có thể phải chờ khoá bộ
+/// nhớ của tiến trình (`mmap_lock`, sau một luồng khác đang chờ munmap) tới khi lỗi trang xong, và lần
+/// kẹt mất hết mẫu. Bảng đọc lại ở `refresh`, lúc không có lần vẽ nào chạy.
 #[derive(Default)]
-struct Code(Vec<(u64, u64, String)>);
+struct Code {
+    ranges: Vec<(u64, u64, String)>,
+    /// Bảng đã đọc và mọi địa chỉ tra từ đó tới giờ đều thấy.
+    current: bool,
+}
 
 impl Code {
-    /// Tên file chứa địa chỉ `pc`; không thấy thì đọc lại bảng (thư viện mới nạp) rồi tìm lại.
+    /// Tên file chứa địa chỉ `pc` trong bảng đã có; không thấy (thư viện nạp sau lần đọc trước) thì rỗng,
+    /// và lần rảnh sau đọc lại bảng.
     fn lib_of(&mut self, pc: u64) -> &str {
-        if pc != 0 && !self.0.iter().any(|(a, b, _)| (*a..*b).contains(&pc)) {
-            self.0 = std::fs::read_to_string("/proc/self/maps").map_or_else(|_| Vec::new(), |t| code_ranges(&t));
+        if let Some((_, _, name)) = self.ranges.iter().find(|(a, b, _)| (*a..*b).contains(&pc)) {
+            return name;
         }
-        self.0.iter().find(|(a, b, _)| (*a..*b).contains(&pc)).map_or("", |(_, _, name)| name.as_str())
+        if pc != 0 {
+            self.current = false;
+        }
+        ""
+    }
+
+    /// Đọc lại bảng nếu chưa đọc hay có địa chỉ không tra được. Chỉ gọi khi không có lần vẽ nào chạy.
+    fn refresh(&mut self) {
+        if !self.current {
+            self.ranges = std::fs::read_to_string("/proc/self/maps").map_or_else(|_| Vec::new(), |t| code_ranges(&t));
+            self.current = true;
+        }
     }
 }
 
@@ -293,6 +312,7 @@ mod tests {
     #[test]
     fn code_addresses_resolve_to_their_library() {
         let mut code = Code::default();
+        code.refresh();
         // Một hàm của libc (glibc trên máy dựng) và một hàm của chính file chạy test.
         let in_libc = libc::getpid as *const () as usize as u64;
         assert!(code.lib_of(in_libc).starts_with("libc"), "{}", code.lib_of(in_libc));
@@ -305,6 +325,24 @@ mod tests {
         let ranges = code_ranges(maps);
         assert_eq!(ranges.len(), 2);
         assert_eq!(ranges[1], (0x7f12_a4c0_0000, 0x7f12_a4d8_0000, "libgallium-25.3.2.so".to_string()));
+    }
+
+    #[test]
+    fn a_stalled_lookup_never_reads_maps_the_next_idle_moment_does() {
+        // Bảng chỉ có code của tre: địa chỉ trong libc là thư viện "mới nạp".
+        let mut code = Code { ranges: vec![(0x1000, 0x2000, "tre".to_string())], current: true };
+        let in_libc = libc::getpid as *const () as usize as u64;
+        assert_eq!(code.lib_of(0x1800), "tre");
+        // Lúc kẹt: không đọc `maps` (bảng giữ nguyên), chỉ ghi lại là phải đọc.
+        assert_eq!(code.lib_of(in_libc), "");
+        assert_eq!(code.ranges.len(), 1);
+        // Lúc rảnh: đọc lại một lần rồi tra được.
+        code.refresh();
+        assert!(code.lib_of(in_libc).starts_with("libc"), "{}", code.lib_of(in_libc));
+        // Bảng đủ thì lần rảnh sau không đọc nữa.
+        code.ranges.push((0x1000, 0x2000, "giả".to_string()));
+        code.refresh();
+        assert_eq!(code.ranges.last().map(|r| r.2.as_str()), Some("giả"));
     }
 
     #[test]

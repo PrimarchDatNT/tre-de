@@ -41,6 +41,11 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
 
 ## Kiểm và đo
 
+- **Đổi gì dính kéo đổi cỡ cửa sổ** (grab, `arrange`, configure, app tự vẽ như tre-perf): chạy
+  `tools/resize-check.py` (mặc định tre-perf, `--app foot` cho app ngoài). Kéo chậm bằng tay ở tỉ lệ 1 không
+  lộ lỗi: tre-perf 0.62.2 vẽ cho từng configure, ở máy thật (chuột nhiều trăm lần/giây, tỉ lệ 2,25) tụt lại
+  sau chuột tới khi bị ngắt. Từ 0.62.4 lúc kéo mép compositor chỉ gửi cỡ mới khi app đã commit cỡ trước
+  (`state::surface::awaiting_configure`).
 - **Test đối chiếu từng điểm ảnh:** vẽ lại phần đổi lên ảnh cũ phải ra đúng như vẽ lại cả bảng (cả ảnh
   BGRA đã bo góc và vùng bấm), ở tỉ lệ 1; 1,25; 1,5; 2, với mọi chỗ rê chuột của mọi trang.
 - **Refactor phần vẽ:** so từng byte ảnh `--preview-panel` của mọi trang (`panel::sample::PAGES`),

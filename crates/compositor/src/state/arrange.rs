@@ -100,7 +100,10 @@ impl Comp {
                     }
                 });
                 // Lần configure đầu được gửi khi app commit lần đầu (xem `wayland::xdg_shell`).
-                if tl.is_initial_configure_sent() {
+                // Đang kéo mép: app chưa vẽ xong cỡ trước thì giữ cỡ mới, gửi khi nó commit
+                // (`handle_xdg_commit`). Gửi theo từng lần chuột di thì app vẽ chậm tụt lại sau chuột,
+                // hàng đợi gửi cho nó đầy 4 MB và nó bị ngắt (tre-perf 0.62.2).
+                if tl.is_initial_configure_sent() && !(resizing && crate::state::surface::awaiting_configure(tl)) {
                     tl.send_pending_configure();
                 }
             }

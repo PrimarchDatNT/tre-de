@@ -7,6 +7,16 @@ use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::wayland::compositor::{get_parent, with_states};
 use smithay::wayland::shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData};
 
+/// App chưa vẽ xong configure đã gửi: chưa ack, hoặc đã ack mà chưa commit.
+pub fn awaiting_configure(toplevel: &ToplevelSurface) -> bool {
+    with_states(toplevel.wl_surface(), |states| {
+        states.data_map.get::<XdgToplevelSurfaceData>().is_some_and(|d| {
+            let d = d.lock().expect("khoá dữ liệu toplevel");
+            !d.pending_configures().is_empty() || d.configure_serial != d.current_serial
+        })
+    })
+}
+
 /// app_id của cửa sổ (rỗng nếu app chưa đặt).
 pub fn toplevel_app_id(toplevel: &ToplevelSurface) -> String {
     with_states(toplevel.wl_surface(), |states| {

@@ -339,6 +339,9 @@ impl Comp {
             if initial_sent == Some(false) {
                 // Kích thước đã được đặt sẵn trong pending state bởi Comp::arrange.
                 toplevel.send_configure();
+            } else if self.resizing == Some(id) && !crate::state::surface::awaiting_configure(&toplevel) {
+                // Đang kéo mép và app vừa vẽ xong cỡ trước: gửi cỡ mới nhất `arrange` giữ lại.
+                toplevel.send_pending_configure();
             }
         }
 

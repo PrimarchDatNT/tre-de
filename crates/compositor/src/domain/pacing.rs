@@ -8,11 +8,16 @@
 //! nửa đi sau mỗi `HALF_LIFE`): 60 Hz vẫn đợi 10 ms như cũ, 100 Hz đợi 4 ms, 144 Hz gần như vẽ ngay.
 //!
 //! Thời gian dựng cảnh gồm cả chép ảnh của app vẽ bằng CPU lên GPU (đầu lần vẽ). Phần GPU vẽ sau khi CPU
-//! xong đo bằng fence của khung (`record_gpu`), cũng giữ đỉnh giảm dần: chừa đỉnh đó cộng `FLIP_MARGIN`.
+//! xong đo bằng fence của khung (`record_gpu`), cũng giữ đỉnh: chừa đỉnh đó cộng `FLIP_MARGIN`. Ngoài
+//! đỉnh giảm dần, còn chừa cho lần GPU lâu nhất trong `GPU_HOLD` vừa qua (tới `GPU_HOLD_MAX`): khung GPU
+//! chậm là lúc compositor phải chờ lệnh vẽ đang chạy của app (GPU không ngắt được lệnh vẽ dở, context ưu
+//! tiên cao chỉ chen được hàng chờ), và các lần đó đến thành cụm cách nhau vài giây, lâu hơn một
+//! `HALF_LIFE`.
 //! Chưa đo khung nào thì chừa `GPU_MARGIN` như cũ. Driver không xuất được fence thì Smithay chờ GPU xong
 //! ngay trong lần dựng cảnh (glFinish): phần GPU nằm trong thời gian dựng, GPU đo ra bằng 0.
 //! Màn 4K, app gửi cả cửa sổ: chép ảnh 4–6 ms, GPU 1–2 ms, nên một khoản cố định là không đủ.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// Thời gian chừa tối thiểu từ lúc bắt đầu vẽ tới vblank.
@@ -27,6 +32,14 @@ pub const FLIP_MARGIN: Duration = Duration::from_millis(1);
 const MAX_DELAY: f64 = 0.6;
 /// Đỉnh thời gian dựng cảnh giảm một nửa sau mỗi chừng này.
 const HALF_LIFE: Duration = Duration::from_secs(1);
+/// Chừa cho lần GPU lâu nhất trong chừng này vừa qua. 17-12-2026, màn 4K 60 Hz: 20 lần lỡ nhịp (dựng cảnh dưới
+/// 2 ms, GPU xong sau 5,6–9 ms) đến thành cụm, cách lần trước 0,5–17 s: giữ 10 s thì 12 lần đã được chừa
+/// chỗ. Giá: sau một khung GPU chậm, 60 Hz vẽ sớm hơn 3–5 ms (trễ hơn chừng đó) trong lúc giữ.
+const GPU_HOLD: Duration = Duration::from_secs(10);
+/// Chỉ giữ phần GPU tới chừng này; phần vượt giảm dần như phần CPU. Khung GPU lâu hơn (chờ khoá buffer
+/// GPU, nạp lại từ swap: 84–172 ms) thì vẽ sớm hơn cũng không kịp, giữ nó 10 s chỉ làm mọi khung vẽ ngay
+/// sau vblank.
+const GPU_HOLD_MAX: Duration = Duration::from_millis(10);
 
 /// Thời gian dựng cảnh gần đây của một màn hình.
 #[derive(Debug, Default, Clone)]
@@ -35,6 +48,8 @@ pub struct Pacing {
     cpu: Peak,
     /// GPU vẽ xong lâu nhất sau khi CPU xong, gần đây; chưa ghi lần nào thì chưa đo được.
     gpu: Peak,
+    /// Phần tới `GPU_HOLD_MAX` của lần GPU lâu nhất trong `GPU_HOLD` vừa qua.
+    gpu_held: WindowMax,
 }
 
 /// Giá trị lớn nhất gần đây, giảm một nửa sau mỗi [`HALF_LIFE`].
@@ -57,6 +72,27 @@ impl Peak {
     }
 }
 
+/// Giá trị lớn nhất trong `GPU_HOLD` vừa qua: hàng (lúc ghi, giá trị) giá trị giảm dần, nên phần tử đầu
+/// còn trong hạn là lớn nhất. Giá trị mới bỏ mọi phần tử không lớn hơn nó ở cuối hàng.
+#[derive(Debug, Default, Clone)]
+struct WindowMax(VecDeque<(Instant, Duration)>);
+
+impl WindowMax {
+    fn record(&mut self, v: Duration, now: Instant) {
+        while self.0.front().is_some_and(|(t, _)| now.saturating_duration_since(*t) >= GPU_HOLD) {
+            self.0.pop_front();
+        }
+        while self.0.back().is_some_and(|(_, old)| *old <= v) {
+            self.0.pop_back();
+        }
+        self.0.push_back((now, v));
+    }
+
+    fn at(&self, now: Instant) -> Duration {
+        self.0.iter().find(|(t, _)| now.saturating_duration_since(*t) < GPU_HOLD).map_or(Duration::ZERO, |(_, v)| *v)
+    }
+}
+
 impl Pacing {
     /// Ghi một lần dựng cảnh mất `busy` (CPU, gồm chép ảnh), xong lúc `now`.
     pub fn record(&mut self, busy: Duration, now: Instant) {
@@ -66,6 +102,7 @@ impl Pacing {
     /// Ghi một khung GPU vẽ xong `tail` sau khi CPU dựng cảnh xong (biết lúc `now`).
     pub fn record_gpu(&mut self, tail: Duration, now: Instant) {
         self.gpu.record(tail, now);
+        self.gpu_held.record(tail.min(GPU_HOLD_MAX), now);
     }
 
     /// Đỉnh thời gian dựng cảnh tính tới lúc `now` (đã giảm theo thời gian).
@@ -75,7 +112,7 @@ impl Pacing {
 
     /// Thời gian chừa cho GPU và lật khung sau khi CPU xong.
     fn gpu_margin(&self, now: Instant) -> Duration {
-        if self.gpu.at.is_some() { self.gpu.at(now) + FLIP_MARGIN } else { GPU_MARGIN }
+        if self.gpu.at.is_some() { self.gpu.at(now).max(self.gpu_held.at(now)) + FLIP_MARGIN } else { GPU_MARGIN }
     }
 
     /// Đợi bao lâu sau vblank rồi mới vẽ khung kế tiếp, ở chu kỳ làm mới `frame`.
@@ -142,10 +179,63 @@ mod tests {
         q.record(Duration::from_millis(6), t0);
         q.record_gpu(Duration::from_millis(2), t0);
         assert!((ms(q.delay(HZ60, t0)) - 7.67).abs() < 0.01, "{}", ms(q.delay(HZ60, t0)));
-        // Một khung GPU chậm (5 ms) kéo lùi lần vẽ, rồi đỉnh giảm dần như phần CPU.
+        // Một khung GPU chậm (5 ms) kéo lùi lần vẽ, giữ `GPU_HOLD` rồi giảm dần như phần CPU.
         q.record_gpu(Duration::from_millis(5), t0);
         assert!((ms(q.delay(HZ60, t0)) - 4.67).abs() < 0.01);
-        let t2 = t0 + Duration::from_secs(2);
-        assert!(ms(q.delay(HZ60, t2)) > 8.0, "hai giây sau gần như về mức thường");
+        let t2 = t0 + GPU_HOLD + Duration::from_secs(3);
+        assert!(ms(q.delay(HZ60, t2)) > 8.0, "hết lúc giữ vài giây thì gần như về mức thường");
+    }
+
+    #[test]
+    fn a_slow_gpu_frame_is_remembered_through_the_next_cluster() {
+        // 17-12-2026: GPU xong sau 7 ms (chờ lệnh vẽ của app), lần lỡ kế tiếp 1–17 s sau.
+        let t0 = Instant::now();
+        let mut p = Pacing::default();
+        p.record(Duration::from_millis(1), t0);
+        p.record_gpu(Duration::from_millis(7), t0);
+        let early = ms(p.delay(HZ60, t0));
+        assert!((early - 7.67).abs() < 0.01, "{early}");
+        // Mỗi khung sau đó GPU xong ngay: không xoá đỉnh, cũng không kéo dài lúc giữ.
+        for i in 1..=500 {
+            p.record_gpu(Duration::ZERO, t0 + Duration::from_millis(16 * i));
+        }
+        let t5 = t0 + Duration::from_secs(5);
+        assert!((ms(p.gpu_margin(t5)) - 8.0).abs() < 0.01, "5 giây sau vẫn chừa chỗ cho GPU 7 ms + 1 ms");
+        assert!(ms(p.delay(HZ60, t5)) < 8.7, "60 Hz vẫn vẽ sớm hơn mức thường 10 ms");
+        assert!(p.gpu_held.0.len() < 3, "khung nhanh không chất thêm vào hàng");
+        let after = t0 + GPU_HOLD + Duration::from_secs(1);
+        assert!(ms(p.gpu_margin(after)) < 1.1, "hết lúc giữ thì thôi chừa");
+        // Phần CPU không giữ: đỉnh dựng cảnh vẫn giảm ngay.
+        assert!((ms(p.peak_at(t0 + Duration::from_secs(1))) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_gpu_outlier_beyond_a_frame_is_not_held() {
+        // Một lần chờ 150 ms (khoá buffer GPU): giảm dần như trước, chỉ 10 ms đầu được giữ.
+        let t0 = Instant::now();
+        let mut p = Pacing::default();
+        p.record_gpu(Duration::from_millis(150), t0);
+        assert_eq!(p.delay(HZ60, t0), Duration::ZERO);
+        // 5 giây sau phần vượt đã giảm còn 4,7 ms: chừa 10 + 1 ms, không phải 150 ms.
+        let t5 = t0 + Duration::from_secs(5);
+        assert!((ms(p.delay(HZ60, t5)) - 5.67).abs() < 0.01, "{}", ms(p.delay(HZ60, t5)));
+        assert!(ms(p.gpu_margin(t0 + GPU_HOLD + Duration::from_secs(1))) < 1.1);
+    }
+
+    #[test]
+    fn each_slow_gpu_frame_restarts_the_hold() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        // Khung chậm kém đỉnh một chút vẫn được giữ đủ 10 s kể từ nó.
+        let mut p = Pacing::default();
+        p.record_gpu(Duration::from_millis(7), t0);
+        p.record_gpu(Duration::from_micros(6900), t0 + s(9));
+        assert!(ms(p.gpu_margin(t0 + s(15))) > 7.8, "{}", ms(p.gpu_margin(t0 + s(15))));
+        // Lần chờ 150 ms không che khung 7 ms đến sau nó.
+        let mut q = Pacing::default();
+        q.record_gpu(Duration::from_millis(150), t0);
+        let later = t0 + Duration::from_millis(10_500);
+        q.record_gpu(Duration::from_millis(7), later);
+        assert!(ms(q.gpu_margin(later + s(2))) > 7.9, "{}", ms(q.gpu_margin(later + s(2))));
     }
 }

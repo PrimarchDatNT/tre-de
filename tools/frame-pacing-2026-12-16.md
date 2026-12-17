@@ -116,8 +116,51 @@ So A/B (`~/.cache/tre-stress/glow/`: `ab.sh` chạy xen kẽ mỗi renderer 3 l�
 thức không. Còn Brave (tiến trình GPU) và Slack (Electron) dùng Vulkan, chưa đụng tới: xem cờ của chúng trước,
 `~/.config/brave-flags.conf` hiện không bật Vulkan.
 
+## Lỡ nhịp vì chờ GPU khi máy rảnh (17/12)
+
+Phiên 0.61.2 (đăng nhập 08:07), màn "mini" 3840×2400 60 Hz qua HDMI, không thiếu RAM. Đã kiểm: luồng
+chính `RR 1`, `tre:input` `RR 2`, context GPU `priority=Some(High)` (dòng "EGL context created" của Smithay).
+Từ 08:07 không có dòng "Dựng cảnh lâu" nào.
+
+- **Hiện tượng:** 09:40–09:44 có 20 lần lỡ 1 nhịp lúc đang vẽ liên tục. Mỗi lần dựng cảnh chỉ 0,2–1,8 ms nhưng
+  GPU xong sau 5,6–9 ms; bình thường GPU xong ngay (p50 0, p99 0,2 ms). Ở 60 Hz compositor đợi 10 ms sau vblank
+  (`MAX_DELAY` 0,6 trong `domain/pacing.rs`), nên chỉ còn 6,7 ms cho dựng cảnh và GPU. Các lần lỡ đi thành cụm,
+  cách nhau 0,5–17 s; đỉnh GPU giảm một nửa mỗi giây (`HALF_LIFE`), nên lần sau đã quên lần trước.
+- **Đo bằng tải GPU có kiểm soát** (`gpuhog`, mỗi lệnh vẽ một tam giác lớn): lệnh vẽ của compositor **không chen
+  được vào giữa một lệnh vẽ của app**. Context ưu tiên cao chỉ cho nó đi trước các lệnh còn xếp hàng. Gen12 chỉ
+  dừng lệnh 3D ở ranh giới lệnh vẽ (object-level preemption).
+
+  | Tải (khung của tre có 9 phần tử, ~10 khung/giây) | GPU của tre p50 / max | Khung lỡ vblank |
+  |---|---|---|
+  | không | 1,6 / 3,4 ms | 0–6% (phần lớn ngay sau một pha có tải) |
+  | lệnh vẽ 2,6 ms liên tục (lúc đó khung chỉ 3 phần tử) | 0 / 0 ms | 0% |
+  | lệnh vẽ 8,2 ms liên tục | 5,9 / 10,9 ms | 22% |
+  | lệnh vẽ 21,8 ms liên tục | 20,3 / 23,9 ms | 72% |
+
+  Khung 3 phần tử (cửa sổ đặt lên mặt phẳng phủ) gần như không cần GPU ghép nên không phải chờ.
+- **Chưa tái hiện được cảnh thật:** hai lần đo sau đó, tổng 340 s, kể cả lúc phiên này đang chạy lệnh làm
+  claude-sessions vẽ lại, không có lần lỡ nào do GPU (GPU max 4,5 ms). Lệnh vẽ ngắt quãng 5–10 ms mỗi 0,3–2,5 s cùng
+  khung 60 hình/giây (`tick`) cũng không gây lỡ: 0/5397 khung. claude-sessions là app dùng GPU nhiều nhất lúc rảnh
+  (~7 ms GPU trong mỗi 17 ms ở 4K), nhưng chưa có số đo nào cho thấy chính nó gây các lần lỡ.
+- **Đã sửa (0.62.2, `domain/pacing.rs`):** ngoài đỉnh GPU giảm dần như cũ, chừa thêm cho lần GPU lâu nhất trong 10 s vừa qua (`GPU_HOLD`), tính tới 10 ms (`GPU_HOLD_MAX`). Sau một khung GPU
+  chậm, 60 Hz vẽ sớm hơn 3–5 ms trong 10 s đó (trễ thêm chừng đó); lúc thường không đổi gì, vì GPU lâu nhất đo được
+  khi rảnh là 4,5 ms, chưa đủ để kéo thời điểm vẽ khỏi mức 10 ms. Với 20 lần lỡ ở trên, giữ 10 s thì 12 lần đã có
+  chỗ chừa (giữ 20 s: 17 lần), đếm theo khoảng cách tới lần lỡ trước. Chưa đo trước/sau được vì chưa tái hiện được
+  cảnh thật: sau khi đăng nhập lại, xem `tre --stats` mục "Giật gần đây" còn dòng "GPU 5–9 ms" đi thành cụm không.
+- **Công cụ, dữ liệu:** `~/.cache/tre-stress/gpu-wait-2026-12-17/`.
+  - `sample.py OUT SECS`: lấy mẫu tần số GPU và `drm-engine-render` của từng app ~280 lần/giây; mỗi 2 s lấy 256
+    khung gần nhất của tre qua IPC (`{"cmd":"stats","frames":256}`: thời điểm, GPU, số phần tử, độ trễ từng khung).
+    Đọc kết quả bằng `analyze.py`, `late.py`, `late2.py`.
+  - `tick.c`: một bề mặt layer-shell 4×4 gần như trong suốt, commit mỗi frame callback, để compositor ghép một
+    khung mỗi vblank mà không mở cửa sổ nào.
+  - `burst.c`: `gpuhog` có thêm thời gian nghỉ ngẫu nhiên giữa hai lệnh vẽ. `exp.sh`, `exp2.sh` là hai kịch bản.
+  - Dựng trong thư mục đó: `wayland-scanner` cho `layer.c`/`xdg.c` đã có sẵn; tiếp theo
+    `cc -O2 -o tick tick.c layer.c xdg.c $(pkg-config --cflags --libs wayland-client)`,
+    `cc -O2 -o burst burst.c -lEGL -lGLESv2` và `cc -O2 -o gpuhog …/tools/gpuhog.c -lEGL -lGLESv2`.
+
 ## Còn mở
 
+0. Lỡ nhịp vì chờ GPU (mục trên): kiểm 0.62.2 trên phiên thật; còn lỡ thì bắt lúc nó xảy ra kèm app nào đang dùng GPU (`sample.py`).
 1. Kiểm 0.61.x trên phiên thật (lệnh ở đầu file), so với baseline.
 2. Trace lại sau khi hai app chạy bản OpenGL.
 3. Compositor không giữ buffer của app khi vẽ (chép trên luồng phụ), nếu 1–2 cho thấy còn chờ khoá nhiều.

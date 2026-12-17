@@ -113,7 +113,9 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   D-Bus mỗi 2 s). Ngoài khoảng giữ nóng ksecretd vẫn lạnh được: trước khi ép RAM trên máy thật, sao lưu cookie như `tools/stress-keyring.sh`.
 
 - **Compositor đi trước app khi máy bận (0.61.0, 0.61.1).** Luồng chính và luồng input SCHED_RR
-  (`backend/udev/realtime.rs`, cần `cap_sys_nice`), context GPU ưu tiên cao. nice của ananicy không đủ: nó chỉ so
+  (`backend/udev/realtime.rs`, cần `cap_sys_nice`), context GPU ưu tiên cao. Context đó chỉ chen được hàng chờ của
+  GPU, không ngắt được lệnh vẽ app đang chạy dở (đo 17-12: app vẽ mỗi lệnh 8 ms thì 22% khung lỡ vblank), nên
+  `domain::pacing` chừa cho lần GPU lâu nhất trong 10 s vừa qua (0.62.2). nice của ananicy không đủ: nó chỉ so
   trong cùng cgroup, mà dịch vụ nặng của user (llama-server) nằm ở `app.slice` còn tre ở `session-N.scope`. Không
   chữa được dạng chờ khoá buffer: driver Vulkan của Mesa (anv) khoá **mọi** buffer của app trong mỗi lần gửi lệnh GPU,
   nạp lại cả những buffer bị đẩy ra zram, compositor cần buffer cửa sổ của app nên chờ theo (trace 16-12: 239 ms

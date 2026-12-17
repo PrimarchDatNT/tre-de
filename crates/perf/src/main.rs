@@ -3,7 +3,7 @@
 //! app nào vẽ lúc nào, thẳng hàng theo thời gian. Rê chuột lên biểu đồ để xem từng khung; tạm dừng để
 //! soi một lần giật; lưu ra tệp JSON. Khung hình lấy từ compositor qua socket IPC (lệnh `trace`, xem
 //! `domain::stats` của compositor), hỏi 4 lần mỗi giây; số liệu máy đọc ngay sau mỗi lần đó.
-//! Cửa sổ cỡ cố định: compositor cho nổi trên mọi desktop như tre-taskman.
+//! Compositor cho cửa sổ nổi trên mọi desktop như tre-taskman (theo app_id), kéo mép để đổi cỡ.
 //!
 //! ```sh
 //! tre-perf                      # mở cửa sổ (trong phiên TRE)

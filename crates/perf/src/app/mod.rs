@@ -1,7 +1,8 @@
 #![cfg(target_os = "linux")]
 //! Cửa sổ của `tre-perf` (xdg-shell, thanh tiêu đề do compositor vẽ), vẽ bằng CPU như thanh bar.
-//! Cỡ cố định (min = max) như tre-taskman: compositor cho nó nổi trên mọi desktop (không theo rule
-//! xếp ô), mở trên màn hình có con trỏ; cỡ chọn cho vừa màn hình nhỏ nhất (`draw::window_size`).
+//! Compositor cho nó nổi trên mọi desktop như tre-taskman (theo app_id `tre-perf`, không theo rule xếp
+//! ô), mở trên màn hình có con trỏ; cỡ lúc mở vừa màn hình nhỏ nhất (`draw::window_size`), sau đó theo
+//! cỡ compositor báo khi người dùng kéo mép, không nhỏ hơn `draw::MIN_SIZE`.
 //!
 //! Để ít ảnh hưởng tới chính số liệu đang đo: chỉ vẽ lại khi có dữ liệu mới (4 lần mỗi giây), khi rê
 //! chuột hay bấm; mỗi lần vẽ chờ compositor báo đã hiện (frame callback) mới vẽ tiếp, nên cửa sổ
@@ -62,10 +63,12 @@ pub struct Perf {
     qh: QueueHandle<Perf>,
     conn: Connection,
 
-    /// Cỡ logic của cửa sổ (cố định, chọn lúc mở) và tỉ lệ màn hình.
+    /// Cỡ logic của cửa sổ (chọn lúc mở, sau đó theo configure) và tỉ lệ màn hình.
     size: (u32, u32),
     scale: f32,
     configured: bool,
+    /// Có configure chưa trả lời bằng ảnh (`answer_configure`).
+    reconfigured: bool,
     /// Đã gắn ảnh, chờ compositor báo đã hiện mới vẽ tiếp; `dirty`: có thay đổi trong lúc chờ.
     frame_pending: bool,
     dirty: bool,
@@ -117,7 +120,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let window = xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
     window.set_title("TRE Performance");
     window.set_app_id("tre-perf");
-    // Chưa commit: compositor xét cỡ cố định ngay ở commit đầu, nên phải biết cỡ màn hình trước.
+    // Chưa commit: cỡ lúc mở phải vừa màn hình nhỏ nhất, nên hỏi cỡ màn hình trước.
 
     let paused = Arc::new(AtomicBool::new(false));
     let (tx, rx) = channel::channel();
@@ -149,6 +152,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         size: draw::DEFAULT_SIZE,
         scale: 1.0,
         configured: false,
+        reconfigured: false,
         frame_pending: false,
         dirty: false,
         pointer: None,
@@ -172,12 +176,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     event_queue.roundtrip(&mut perf)?;
     let screens: Vec<(i32, i32)> = perf.output_state.outputs().filter_map(|o| perf.output_state.info(&o)?.logical_size).collect();
     perf.size = draw::window_size(&screens);
-    perf.window.set_min_size(Some(perf.size));
-    perf.window.set_max_size(Some(perf.size));
+    perf.window.set_min_size(Some(draw::MIN_SIZE));
     perf.window.commit();
     WaylandSource::new(conn, event_queue).insert(event_loop.handle())?;
     while !perf.exit {
         event_loop.dispatch(None, &mut perf)?;
+        perf.answer_configure();
     }
     Ok(())
 }
@@ -219,6 +223,16 @@ impl Perf {
     fn scale_changed(&mut self, _: &WpFractionalScaleV1, scale: f32) {
         self.scale = scale;
         self.redraw();
+    }
+
+    /// Trả lời configure bằng một ảnh đúng cỡ mới, không chờ frame callback. Gọi sau mỗi loạt sự
+    /// kiện: kéo mép cửa sổ thì compositor gửi một configure mỗi lần chuột di, vẽ cho từng cái thì
+    /// tre-perf tụt lại sau chuột, hàng đợi phía compositor đầy và nó ngắt kết nối.
+    fn answer_configure(&mut self) {
+        if std::mem::take(&mut self.reconfigured) {
+            self.frame_pending = false;
+            self.redraw();
+        }
     }
 
     /// Vẽ lại ngay, hoặc ngay khi compositor báo đã hiện ảnh trước.

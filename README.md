@@ -55,7 +55,7 @@ crates/
                tự vẽ bằng ui-kit. Không dùng `ipc`: chạy được trên mọi compositor có ext-session-lock.
   greeter/     Màn hình đăng nhập (`tre-greeter`) cho greetd: client layer-shell trong `tre --greeter`,
                đăng nhập qua giao thức IPC của greetd, tự vẽ bằng ui-kit giống màn khoá.
-  perf/        Theo dõi hiệu năng (`tre-perf`): cửa sổ xdg-shell cỡ cố định tự vẽ bằng ui-kit, hỏi
+  perf/        Theo dõi hiệu năng (`tre-perf`): cửa sổ xdg-shell nổi tự vẽ bằng ui-kit, hỏi
                compositor qua IPC (lệnh `trace`). `model` (dữ liệu, gộp theo cột, có test), `system`
                (số liệu cả máy: phân tích /proc, /sys, tính tốc độ, có test), `draw` (vẽ, mọi hệ điều
                hành, `--preview` ra PNG), `poll` (luồng hỏi), `sample` (đọc /proc, /sys), `app/` (sctk).
@@ -277,8 +277,9 @@ mới nhận (như anvil, niri): app vẽ chậm chỉ làm khung của chính n
 khác vẫn đúng nhịp.
 
 **TRE Performance** (`tre-perf`, trong menu ứng dụng): xem số liệu đó dạng biểu đồ, theo thời gian thật.
-Cửa sổ cỡ cố định như tre-taskman (hộp công cụ kiểu JetBrains Toolbox): nổi trên mọi desktop, không
-theo luật xếp ô, mở trên màn hình có con trỏ, cỡ 1100×880 thu lại cho vừa màn hình nhỏ nhất.
+Cửa sổ nổi như tre-taskman (hộp công cụ kiểu JetBrains Toolbox): nổi trên mọi desktop, không theo luật
+xếp ô, mở trên màn hình có con trỏ, cỡ 1100×880 thu lại cho vừa màn hình nhỏ nhất; kéo mép để đổi cỡ
+(cao hơn thì thêm dòng app).
 
 - *Frame interval*: mỗi khung là một cột phủ đúng khoảng thời gian từ khung trước tới nó, cao bằng
   khoảng cách đó; xanh là đúng nhịp, đỏ là lỡ nhịp (khối đỏ rộng, cao gấp đôi), vạch xám thấp là khung
@@ -445,7 +446,7 @@ thanh tiêu đề giữ thanh của chính chúng, không thêm thanh thứ hai:
 Chuyển cửa sổ sang desktop khác rồi quay lại thì nó về đúng chỗ cũ.
 
 **Cửa sổ nổi (hộp thoại, cửa sổ cỡ cố định).** Hộp thoại (cửa sổ có cửa sổ cha) và cửa sổ không đổi
-cỡ được (như JetBrains Toolbox, màn hình chờ của app) không thành tab hay ô mà nổi lên trên, hiện
+cỡ được (như JetBrains Toolbox, màn hình chờ của app), cùng tre-perf, không thành tab hay ô mà nổi lên trên, hiện
 trên cả ba desktop, luôn ở trên cửa sổ của desktop. Hộp thoại mở ở giữa cửa sổ cha. Cửa sổ nổi có
 thanh tiêu đề, kéo, đổi cỡ, xếp nửa màn hình… như ở Desktop 3; trên thanh bar nó có tab ở desktop
 đang xem (thu nhỏ rồi thì bấm tab để hiện lại). Bấm vào cửa sổ của desktop thì bàn phím về cửa sổ

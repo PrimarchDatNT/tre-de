@@ -385,18 +385,27 @@ fn keeps_initial_fullscreen(from_x11: bool, server_frame: bool) -> bool {
     !(from_x11 && server_frame)
 }
 
-/// Cửa sổ nên nổi trên mọi desktop thay vì thành tab / ô: hộp thoại (có cửa sổ cha) hoặc cửa sổ
-/// không đổi cỡ được (cỡ tối thiểu bằng cỡ tối đa, như JetBrains Toolbox, màn hình chờ). Sway, i3,
-/// niri cũng cho các cửa sổ này nổi. Trả về lý do để ghi log.
+/// App của TRE nổi trên mọi desktop mà vẫn đổi cỡ được (cỡ cố định thì nổi sẵn, như tre-taskman).
+const FLOATING_APPS: [&str; 1] = ["tre-perf"];
+
+/// Cửa sổ nên nổi trên mọi desktop thay vì thành tab / ô: hộp thoại (có cửa sổ cha), cửa sổ
+/// không đổi cỡ được (cỡ tối thiểu bằng cỡ tối đa, như JetBrains Toolbox, màn hình chờ) hoặc một
+/// app trong `FLOATING_APPS`. Sway, i3, niri cũng cho các cửa sổ này nổi. Trả về lý do để ghi log.
 fn popup_reason(toplevel: &ToplevelSurface) -> Option<&'static str> {
     if toplevel.parent().is_some() {
         return Some("hộp thoại");
     }
-    let (min, max) = with_states(toplevel.wl_surface(), |states| {
+    let (min, max, listed) = with_states(toplevel.wl_surface(), |states| {
+        let listed = states.data_map.get::<XdgToplevelSurfaceData>().is_some_and(|d| {
+            d.lock().expect("khoá dữ liệu toplevel").app_id.as_deref().is_some_and(|a| FLOATING_APPS.contains(&a))
+        });
         let mut guard = states.cached_state.get::<SurfaceCachedState>();
         let data = guard.current();
-        (data.min_size, data.max_size)
+        (data.min_size, data.max_size, listed)
     });
+    if listed {
+        return Some("công cụ của TRE");
+    }
     (min.w > 0 && min.h > 0 && min == max).then_some("cỡ cố định")
 }
 

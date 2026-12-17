@@ -72,7 +72,7 @@ pub struct Desks<W = Window> {
     pub tabs: Tabs,
     pub tree: TileTree,
     pub floating: Floating,
-    /// Lớp nổi: hộp thoại, cửa sổ cỡ cố định. Hiện trên mọi desktop, trên cùng.
+    /// Lớp nổi: hộp thoại, cửa sổ cỡ cố định, tre-perf. Hiện trên mọi desktop, trên cùng.
     pub popups: Floating,
     /// Bàn phím đang ở lớp nổi (cửa sổ nổi trên cùng) chứ không ở cửa sổ của desktop.
     popup_focus: bool,

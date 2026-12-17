@@ -64,8 +64,8 @@ pub const MIN_SIZE: (u32, u32) = (760, (FIXED_H + INTERVAL_MIN + APP_ROW).ceil()
 /// Chỗ chừa quanh cửa sổ trên màn hình: thanh bar (34), thanh tiêu đề do compositor vẽ (24), lề.
 const SCREEN_RESERVE: (i32, i32) = (32, 34 + 24 + 32);
 
-/// Cỡ cố định của cửa sổ (min = max: compositor cho nổi trên mọi desktop như tre-taskman): cỡ mặc
-/// định, thu lại cho vừa màn hình nhỏ nhất (cỡ logic) vì compositor mở nó trên màn hình có con trỏ.
+/// Cỡ cửa sổ lúc mở: cỡ mặc định, thu lại cho vừa màn hình nhỏ nhất (cỡ logic) vì compositor mở nó
+/// trên màn hình có con trỏ.
 pub fn window_size(screens: &[(i32, i32)]) -> (u32, u32) {
     let fit = |default: u32, min: u32, room: Option<i32>| room.map_or(default, |r| (r.max(0) as u32).clamp(min, default));
     let w = screens.iter().map(|s| s.0 - SCREEN_RESERVE.0).min();

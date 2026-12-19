@@ -11,8 +11,9 @@
 //!
 //! Cỡ chữ vẫn theo thiết kế của từng giao diện, chỉ họ font và độ đậm theo KDE.
 //!
-//! Cách render chữ là [`Settings::from_env`]: như terminal của Zed (điểm con RGB), đổi được bằng
-//! biến `TRE_TEXT_AA` (`rgb`, `bgr`, `gray`, `classic`).
+//! Cách render chữ là [`Settings::from_env`]: như terminal của Zed (điểm con RGB) nhưng hinting dọc,
+//! đổi được bằng biến `TRE_TEXT_AA` (`rgb`, `bgr`, `gray`, `classic`) và `TRE_TEXT_HINT` (`slight`,
+//! `full`, `none`).
 
 use platform::qt_font;
 use textrender::{Font, IconFonts, Renderer, Settings};

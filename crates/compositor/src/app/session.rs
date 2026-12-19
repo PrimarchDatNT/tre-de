@@ -117,24 +117,28 @@ fn start_notifications(launcher: &mut dyn ProcessLauncher) {
 /// màn hình `screen`. Gọi một lần lúc vào phiên, khi chương trình còn một luồng và trước khi mở thanh
 /// bar, vì nó đặt biến môi trường cho mọi chương trình mở sau đó:
 ///
-/// - `TRE_TEXT_AA` cho chữ của TRE, nếu `tre_text` (cả màn hình đăng nhập);
+/// - `TRE_TEXT_AA` và `TRE_TEXT_HINT` cho chữ của TRE, nếu `tre_text` (cả màn hình đăng nhập);
 /// - còn lại chỉ trong phiên của người dùng (`session`): `FREETYPE_PROPERTIES` (làm dày nét chữ của
 ///   app) và tệp fontconfig của TRE. Biến người dùng đã tự đặt thì giữ nguyên.
 pub fn apply_text_settings(screen: Subpixels, tre_text: bool, session: bool) -> FontSettings {
     let kde = platform::xdg::kdeglobals().and_then(|p| std::fs::read_to_string(p).ok());
     let settings = FontSettings::effective(kde.as_deref(), screen);
     eprintln!(
-        "Chữ: khử răng cưa {} {} (theo {}).",
+        "Chữ: khử răng cưa {} {}, hinting {} (theo {}).",
         settings.antialiasing,
         settings.rgba_order,
+        settings.hinting,
         if kde.as_deref().and_then(FontSettings::from_kdeglobals).is_some() { "KDE" } else { "màn hình" }
     );
-    // An toàn: lúc này chương trình mới chạy một luồng (xem app/mod.rs).
-    if tre_text
-        && std::env::var_os(textrender::AA_ENV).is_none()
-        && let Some(value) = settings.text_aa_env()
-    {
-        unsafe { std::env::set_var(textrender::AA_ENV, value) };
+    if tre_text {
+        for (name, value) in [(textrender::AA_ENV, settings.text_aa_env()), (textrender::HINT_ENV, settings.text_hint_env())] {
+            if let Some(value) = value
+                && std::env::var_os(name).is_none()
+            {
+                // An toàn: lúc này chương trình mới chạy một luồng (xem app/mod.rs).
+                unsafe { std::env::set_var(name, value) };
+            }
+        }
     }
     if session {
         if std::env::var_os(font_settings::FREETYPE_ENV).is_none() {

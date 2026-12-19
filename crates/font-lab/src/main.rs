@@ -18,7 +18,7 @@ struct Preset {
     settings: Settings,
 }
 
-const PRESETS: [Preset; 8] = [
+const PRESETS: [Preset; 9] = [
     Preset {
         name: "1. Thô",
         desc: "không hinting · làm tròn vị trí · trộn sRGB",
@@ -85,15 +85,20 @@ const PRESETS: [Preset; 8] = [
         },
     },
     Preset {
-        name: "7. Như terminal Zed (mặc định)",
-        desc: "hinting của font cho LCD · điểm con RGB · vị trí lẻ 1/4 px · trộn DirectWrite gamma 1.8, tương phản 0.5",
-        // Kiểu mặc định của distro: thanh bar, màn khoá, thanh tiêu đề đều dùng thiết lập này.
-        settings: Settings::RECOMMENDED,
+        name: "7. Như terminal Zed",
+        desc: "hinting của font cho LCD (TRE_TEXT_HINT=full) · điểm con RGB · vị trí lẻ 1/4 px · trộn DirectWrite gamma 1.8, tương phản 0.5",
+        settings: Settings::ZED_LCD,
     },
     Preset {
         name: "8. Như Zed, khử răng cưa xám",
         desc: "như 7 nhưng khử răng cưa xám (TRE_TEXT_AA=gray) · tương phản 1.0",
         settings: Settings::ZED_GRAY,
+    },
+    Preset {
+        name: "9. Mặc định: như Zed, hinting dọc",
+        desc: "như 7 nhưng hinting dọc cho mọi font (bộ hinting tự động, chỉ chiều dọc)",
+        // Kiểu mặc định của distro: thanh bar, màn khoá, thanh tiêu đề đều dùng thiết lập này.
+        settings: Settings::RECOMMENDED,
     },
 ];
 
@@ -201,6 +206,11 @@ fn load_fonts(extra: &[PathBuf]) -> Vec<FontEntry> {
         ("SF Pro (font hệ thống macOS)", "sf-pro", vec![PathBuf::from("/System/Library/Fonts/SFNS.ttf")]),
     ];
     let mut fonts = Vec::new();
+    // Font chữ giao diện mặc định của distro, đúng độ đậm và opsz như `UiFonts::renderer` dùng cho chữ thường.
+    if let Some(font) = Font::find(textrender::UI_FONT_FILE) {
+        let font = font.with_variations(&[("wght", 400.0 + textrender::UI_WEIGHT_BOOST), ("opsz", 17.0)]);
+        fonts.push(FontEntry { name: "Google Sans (chữ giao diện)".into(), slug: "google-sans".into(), font });
+    }
     for (name, slug, paths) in defaults {
         if let Some(font) = paths.iter().find_map(|p| Font::from_file(p, 0).ok().flatten()) {
             fonts.push(FontEntry { name: name.into(), slug: slug.into(), font });

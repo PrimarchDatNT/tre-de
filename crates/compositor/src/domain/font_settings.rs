@@ -5,8 +5,8 @@
 //! báo qua DRM (không báo thì R, G, B ngang, như terminal của Zed). Lúc vào phiên compositor chép
 //! thiết lập này sang chỗ từng loại app đọc:
 //!
-//! - chữ của TRE (thanh bar, thanh tiêu đề, màn khoá, màn đăng nhập): biến `TRE_TEXT_AA` mà
-//!   `textrender` đọc ([`FontSettings::text_aa_env`]);
+//! - chữ của TRE (thanh bar, thanh tiêu đề, màn khoá, màn đăng nhập): biến `TRE_TEXT_AA` và
+//!   `TRE_TEXT_HINT` mà `textrender` đọc ([`FontSettings::text_aa_env`], [`FontSettings::text_hint_env`]);
 //! - app Qt (konsole, Dolphin…), Chromium, Electron và mọi app đọc fontconfig: một tệp fontconfig
 //!   riêng của TRE ([`FontSettings::fontconfig_conf`]);
 //! - app GTK, Chromium, Electron (Brave, Slack, VS Code): gsettings `org.gnome.desktop.interface`
@@ -122,6 +122,16 @@ impl FontSettings {
         }
     }
 
+    /// Giá trị `TRE_TEXT_HINT` cho chữ của TRE; `None` là giữ mặc định của `textrender` (hinting dọc,
+    /// tức `slight`). `medium` của FreeType dùng chỉ dẫn của font, như `full`.
+    pub fn text_hint_env(&self) -> Option<&'static str> {
+        match self.hinting {
+            "none" => Some("none"),
+            "medium" | "full" => Some("full"),
+            _ => None,
+        }
+    }
+
     /// Lệnh shell đặt gsettings (chỉ khi khác, để không đánh thức app vô ích).
     pub fn gsettings_command(&self) -> String {
         let set = |key: &str, value: &str| {
@@ -232,8 +242,22 @@ mod tests {
         assert_eq!(tre("[General]\nXftAntialias=false\n", Subpixels::HorizontalRgb), Some("gray"));
         // textrender hiểu các giá trị này.
         for v in ["bgr", "gray"] {
-            assert_ne!(textrender::Settings::parse(Some(v), None, None), textrender::Settings::RECOMMENDED);
+            assert_ne!(textrender::Settings::parse(Some(v), None, None, None), textrender::Settings::RECOMMENDED);
         }
+    }
+
+    #[test]
+    fn tre_text_hinting_follows_kde() {
+        let hint = |kde: &str| FontSettings::effective(Some(kde), Subpixels::HorizontalRgb).text_hint_env();
+        assert_eq!(hint(""), None, "KDE chưa đặt: hinting nhẹ, mặc định của textrender");
+        assert_eq!(hint("[General]\nXftHintStyle=hintslight\n"), None);
+        assert_eq!(hint("[General]\nXftHintStyle=hintnone\n"), Some("none"));
+        assert_eq!(hint("[General]\nXftHintStyle=hintmedium\n"), Some("full"));
+        assert_eq!(hint("[General]\nXftHintStyle=hintfull\n"), Some("full"));
+        // textrender hiểu các giá trị này; hintslight của KDE ra đúng kiểu mặc định.
+        assert_eq!(textrender::Settings::parse(None, None, None, Some("full")), textrender::Settings::ZED_LCD);
+        assert_eq!(textrender::Settings::parse(None, None, None, Some("none")).hinting, textrender::Hinting::None);
+        assert_eq!(FontSettings::for_screen(Subpixels::Unknown).hinting, "slight");
     }
 
     #[test]

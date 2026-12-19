@@ -8,10 +8,11 @@
 //! 4. **Trộn màu** vào nền: trộn thẳng trên giá trị sRGB, trộn tuyến tính (đúng vật lý), hoặc kiểu
 //!    DirectWrite (trộn trên sRGB với độ phủ đã chỉnh theo gamma và màu chữ).
 //!
-//! Kiểu mặc định ([`Settings::RECOMMENDED`]) làm giống terminal của Zed trên Linux, theo mã nguồn
-//! Zed 1.31 (`gpui_wgpu`: `cosmic_text_system.rs`, `shaders.wgsl`, `shaders_subpixel.wgsl`): Zed
-//! cũng ghép nét bằng Skrifa (qua swash) và tô bằng zeno, nên dùng đúng các tham số đó cho ra
-//! cùng điểm ảnh. Xem [`Settings::ZED_LCD`].
+//! Kiểu mặc định ([`Settings::RECOMMENDED`] = [`Settings::UI_LCD`]) là kiểu của terminal Zed trên
+//! Linux ([`Settings::ZED_LCD`], theo mã nguồn Zed 1.31, `gpui_wgpu`: `cosmic_text_system.rs`,
+//! `shaders.wgsl`, `shaders_subpixel.wgsl`; Zed cũng ghép nét bằng Skrifa qua swash và tô bằng zeno,
+//! nên cùng tham số cho ra cùng điểm ảnh), chỉ khác ở hinting: nắn chiều dọc bằng bộ hinting tự động
+//! ([`Hinting::Light`]), như Rougier (“Higher Quality 2D Text Rendering”, JCGT 2013) khuyên.
 //!
 //! Hai cách dùng:
 //!
@@ -102,9 +103,16 @@ impl Font {
 pub enum Hinting {
     /// Không nắn nét: giữ đúng hình dáng thiết kế, như macOS.
     None,
-    /// Hinting nhẹ: chỉ nắn theo chiều dọc bằng bộ hinting tự động, như "hintslight" trên Linux.
+    /// Hinting dọc: chỉ nắn theo chiều dọc (chân chữ, chiều cao chữ thường, nét ngang) bằng bộ
+    /// hinting tự động, với mọi font, như "hintslight" trên Linux. Chiều ngang và khoảng tiến giữ
+    /// đúng thiết kế, nên bề rộng dòng chữ không đổi.
     Light,
-    /// Hinting đầy đủ: dùng chỉ dẫn trong font nếu có, nắn cả hai chiều, như Windows.
+    /// Hinting của font: dùng chỉ dẫn trong font nếu có, như Windows; cho LCD thì như Zed (chỉ dẫn
+    /// chạy ở chế độ ClearType, gần như chỉ nắn chiều dọc). Font không có chỉ dẫn mà vẫn có bảng
+    /// `prep` (nhiều font của Google Fonts như Google Sans, RobotoMono Nerd Font: `gftools
+    /// fix-unhinted` thêm 7 byte bật chống mất nét) bị Skrifa, như FreeType, coi là có hinting: bộ chạy
+    /// chỉ dẫn không có gì để chạy, chữ ra như [`Hinting::None`]. Font không có cả `prep` thì dùng bộ
+    /// hinting tự động.
     Full,
 }
 
@@ -158,6 +166,8 @@ pub struct Settings {
 
 /// Biến môi trường chọn cách khử răng cưa cho chữ giao diện (xem [`Settings::from_env`]).
 pub const AA_ENV: &str = "TRE_TEXT_AA";
+/// Biến môi trường chọn hinting cho chữ giao diện (xem [`Settings::from_env`]).
+pub const HINT_ENV: &str = "TRE_TEXT_HINT";
 /// Biến môi trường đổi gamma của cách trộn DirectWrite (như `ZED_FONTS_GAMMA` của Zed).
 pub const GAMMA_ENV: &str = "TRE_TEXT_GAMMA";
 /// Biến môi trường đổi độ tăng tương phản của cách trộn DirectWrite (như
@@ -202,28 +212,50 @@ impl Settings {
         contrast: 1.15,
     };
 
-    /// Kiểu mặc định của distro: như terminal của Zed.
-    pub const RECOMMENDED: Settings = Self::ZED_LCD;
+    /// Như [`Settings::ZED_LCD`] nhưng hinting dọc ([`Hinting::Light`]): nét ngang, chân chữ, chiều
+    /// cao chữ thường khớp lưới điểm ảnh với mọi font, kể cả font không có chỉ dẫn hinting như Google
+    /// Sans, RobotoMono Nerd Font (với [`Hinting::Full`] chúng không được nắn gì). Chiều ngang không
+    /// nắn, khoảng tiến không đổi, nên bề rộng dòng chữ đúng như Zed. Đo trên Google Sans 11–20 px,
+    /// chữ sáng trên nền tối: điểm ảnh xám ở mép nét ngang giảm 18–43%; Noto Sans (có chỉ dẫn
+    /// ttfautohint) gần như không đổi.
+    pub const UI_LCD: Settings = Settings { hinting: Hinting::Light, ..Self::ZED_LCD };
+
+    /// Như [`Settings::ZED_GRAY`] nhưng hinting dọc, như [`Settings::UI_LCD`].
+    pub const UI_GRAY: Settings = Settings { hinting: Hinting::Light, ..Self::ZED_GRAY };
+
+    /// Kiểu mặc định của distro: như terminal của Zed, hinting dọc.
+    pub const RECOMMENDED: Settings = Self::UI_LCD;
 
     /// Thiết lập cho chữ giao diện: [`Settings::RECOMMENDED`], đổi được bằng biến môi trường:
     /// - `TRE_TEXT_AA`: `rgb` (mặc định), `bgr` (màn có điểm con xếp B, G, R), `gray` (khử răng
     ///   cưa xám như Zed), `classic` (kiểu cũ, [`Settings::CLASSIC`]). Compositor tự đặt `bgr`
-    ///   hoặc `gray` theo màn hình nếu biến chưa có (xem `domain::text_aa` của compositor);
+    ///   hoặc `gray` theo thiết lập chữ của KDE hay màn hình nếu biến chưa có (xem
+    ///   `domain::font_settings` của compositor);
+    /// - `TRE_TEXT_HINT`: `slight` (mặc định, hinting dọc), `full` (hinting của font, đúng như Zed),
+    ///   `none`. Compositor tự đặt theo `XftHintStyle` của KDE nếu biến chưa có;
     /// - `TRE_TEXT_GAMMA` (1.0…2.2, mặc định 1.8) và `TRE_TEXT_CONTRAST` (từ 0, mặc định 0.5 với
     ///   điểm con, 1.0 với xám) chỉnh cách trộn DirectWrite.
     pub fn from_env() -> Settings {
         let var = |name| std::env::var(name).ok();
-        Self::parse(var(AA_ENV).as_deref(), var(GAMMA_ENV).as_deref(), var(CONTRAST_ENV).as_deref())
+        Self::parse(var(AA_ENV).as_deref(), var(GAMMA_ENV).as_deref(), var(CONTRAST_ENV).as_deref(), var(HINT_ENV).as_deref())
     }
 
     /// Phần đọc giá trị của [`Settings::from_env`]. Giá trị không hiểu thì bỏ qua.
-    pub fn parse(aa: Option<&str>, gamma: Option<&str>, contrast: Option<&str>) -> Settings {
+    pub fn parse(aa: Option<&str>, gamma: Option<&str>, contrast: Option<&str>, hint: Option<&str>) -> Settings {
         let mut s = match aa.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-            Some("gray" | "grey" | "grayscale") => Self::ZED_GRAY,
-            Some("bgr") => Settings { antialias: Antialias::LcdBgr, ..Self::ZED_LCD },
+            Some("gray" | "grey" | "grayscale") => Self::UI_GRAY,
+            Some("bgr") => Settings { antialias: Antialias::LcdBgr, ..Self::UI_LCD },
             Some("classic") => Self::CLASSIC,
-            _ => Self::ZED_LCD,
+            _ => Self::UI_LCD,
         };
+        // Tên theo gsettings `font-hinting` và Xft `hintstyle` của KDE; `medium` của FreeType dùng
+        // chỉ dẫn của font nên tính là `full`.
+        match hint.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("none" | "hintnone") => s.hinting = Hinting::None,
+            Some("slight" | "light" | "hintslight") => s.hinting = Hinting::Light,
+            Some("medium" | "full" | "hintmedium" | "hintfull") => s.hinting = Hinting::Full,
+            _ => {}
+        }
         if let Blend::DirectWrite { gamma: g, enhanced_contrast: k } = &mut s.blend {
             if let Some(v) = gamma.and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()) {
                 *g = v.clamp(1.0, 2.2);
@@ -1254,15 +1286,67 @@ mod tests {
 
     #[test]
     fn settings_from_environment_values() {
-        assert_eq!(Settings::parse(None, None, None), Settings::RECOMMENDED);
-        assert_eq!(Settings::RECOMMENDED, Settings::ZED_LCD);
-        assert_eq!(Settings::parse(Some("gray"), None, None), Settings::ZED_GRAY);
-        assert_eq!(Settings::parse(Some(" BGR "), None, None).antialias, Antialias::LcdBgr);
-        assert_eq!(Settings::parse(Some("classic"), Some("2.0"), None), Settings::CLASSIC, "gamma chỉ cho DirectWrite");
-        assert_eq!(Settings::parse(Some("lạ"), None, None), Settings::ZED_LCD);
-        let tuned = Settings::parse(None, Some("3"), Some("0.8"));
+        assert_eq!(Settings::parse(None, None, None, None), Settings::RECOMMENDED);
+        assert_eq!(Settings::RECOMMENDED, Settings::UI_LCD);
+        assert_eq!(Settings::UI_LCD, Settings { hinting: Hinting::Light, ..Settings::ZED_LCD }, "chỉ khác Zed ở hinting");
+        assert_eq!(Settings::parse(Some("gray"), None, None, None), Settings::UI_GRAY);
+        assert_eq!(Settings::parse(Some(" BGR "), None, None, None), Settings { antialias: Antialias::LcdBgr, ..Settings::UI_LCD });
+        assert_eq!(Settings::parse(Some("classic"), Some("2.0"), None, None), Settings::CLASSIC, "gamma chỉ cho DirectWrite");
+        assert_eq!(Settings::parse(Some("lạ"), None, None, None), Settings::UI_LCD);
+        let tuned = Settings::parse(None, Some("3"), Some("0.8"), None);
         assert_eq!(tuned.blend, Blend::DirectWrite { gamma: 2.2, enhanced_contrast: 0.8 });
-        assert_eq!(Settings::parse(None, Some("x"), Some("-1")).blend, Blend::DirectWrite { gamma: 1.8, enhanced_contrast: 0.0 });
+        assert_eq!(Settings::parse(None, Some("x"), Some("-1"), None).blend, Blend::DirectWrite { gamma: 1.8, enhanced_contrast: 0.0 });
+        // Hinting: tên của gsettings và của Xft (KDE), `medium` là hinting của font.
+        let hint = |v| Settings::parse(None, None, None, Some(v)).hinting;
+        assert_eq!(Settings::parse(None, None, None, Some("full")), Settings::ZED_LCD, "full là đúng như Zed");
+        assert_eq!(Settings::parse(Some("gray"), None, None, Some("hintfull")), Settings::ZED_GRAY);
+        assert_eq!([hint("none"), hint("HintNone"), hint("slight"), hint("hintslight"), hint("medium")], [Hinting::None, Hinting::None, Hinting::Light, Hinting::Light, Hinting::Full]);
+        assert_eq!(hint("lạ"), Settings::RECOMMENDED.hinting);
+        assert_eq!(Settings::parse(Some("classic"), None, None, Some("none")).hinting, Hinting::None);
+    }
+
+    /// Độ xám trung bình của điểm ảnh ở mép nét ngang (chữ #eeeeee trên nền #1d1d1d): 0 là mọi điểm
+    /// ảnh ở đó tắt hẳn hoặc sáng hẳn, 1 là đều xám 50%.
+    fn horizontal_edge_grey(c: &Canvas) -> f32 {
+        let cov = |x: u32, y: u32| ((c.pixels[((y * c.width + x) * 3 + 1) as usize] as f32 - 29.0) / (238.0 - 29.0)).clamp(0.0, 1.0);
+        let (mut grey, mut n) = (0.0, 0.0);
+        for y in 1..c.height - 1 {
+            for x in 1..c.width - 1 {
+                let dy = (cov(x, y + 1) - cov(x, y - 1)).abs();
+                let dx = (cov(x + 1, y) - cov(x - 1, y)).abs();
+                if dy > 0.2 && dy > 2.0 * dx {
+                    let v = cov(x, y);
+                    grey += 4.0 * v * (1.0 - v);
+                    n += 1.0;
+                }
+            }
+        }
+        grey / n
+    }
+
+    #[test]
+    fn default_hints_fonts_without_instructions_vertically() {
+        // Google Sans và RobotoMono Nerd Font Propo không có chỉ dẫn hinting, chỉ có bảng `prep` 7 byte
+        // của `gftools fix-unhinted`. Không ký tự ghép (có dấu) vì độ dời phần dấu vẫn được làm tròn.
+        let fonts: Vec<Font> = [UI_FONT_FILE, ICON_FONT_FILE].iter().filter_map(|f| Font::find(f)).collect();
+        let text = "Hamburgefonstiv xeHT 0123";
+        for font in fonts {
+            for size in [12.0, 13.0, 14.0] {
+                let draw = |s: Settings| {
+                    let mut c = Canvas::new(300, 24, [0x1d; 3]);
+                    let w = c.draw_text_with(&mut Renderer::new(font.clone(), s), text, size, 4.0, 17.0, [0xee; 3]);
+                    (c, w)
+                };
+                let (zed, zed_w) = draw(Settings::ZED_LCD);
+                let (unhinted, _) = draw(Settings { hinting: Hinting::None, ..Settings::ZED_LCD });
+                let (ui, ui_w) = draw(Settings::RECOMMENDED);
+                // Lý do có UI_LCD: hinting của font không nắn gì. Font nay có chỉ dẫn thì xem lại.
+                assert!(zed.pixels == unhinted.pixels, "{size} px: hinting của font đã nắn chữ, xem lại Settings::UI_LCD");
+                assert_eq!(ui_w, zed_w, "{size} px: hinting dọc không đổi bề rộng dòng");
+                let (g_ui, g_none) = (horizontal_edge_grey(&ui), horizontal_edge_grey(&unhinted));
+                assert!(g_ui < g_none * 0.9, "{size} px: nét ngang phải sắc hơn: {g_ui:.3} / không nắn {g_none:.3}");
+            }
+        }
     }
 
     #[test]

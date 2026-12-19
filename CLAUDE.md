@@ -176,3 +176,14 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
 - **Soi gương:** màn hình phụ đổi tỉ lệ cho cỡ logic vừa chứa màn hình chính
   (`domain::display_modes::mirror_scale`, tỉ lệ cũ nhớ ở `mirror_scales`) và vẽ thêm layer-shell của
   màn hình chính (`Scene::mirror_of`). Màn hình đang tắt xếp sau các màn hình đang bật, không chồng lên.
+
+## Chữ: hinting dọc (0.63.0)
+
+- **Font không có chỉ dẫn hinting vẫn có thể bị coi là "có hinting".** Google Sans, RobotoMono Nerd Font
+  có bảng `prep` 7 byte của `gftools fix-unhinted` mà không có chỉ dẫn nào; Skrifa (như FreeType) thấy
+  `prep` thì chạy bộ chỉ dẫn thay cho bộ hinting tự động, nên `Hinting::Full` ra y như không hinting.
+  Vì vậy kiểu mặc định là `Settings::UI_LCD` (`Hinting::Light`: hinting dọc tự động cho mọi font), đừng
+  đổi về `Full` vì nghe "đầy đủ hơn". Xem font có chỉ dẫn thật không: `maxp.maxSizeOfInstructions`,
+  bảng `fpgm` (fontTools). So kiểu bằng `cargo run -p font-lab --release` (kiểu 7 là Zed, kiểu 9 là mặc định).
+- `Settings::ZED_LCD` giữ đúng như Zed để `tests/zed_parity.rs` so được với ảnh chụp Zed; muốn đổi gì
+  ở chữ giao diện thì đổi `UI_LCD`, `UI_GRAY`.

@@ -137,15 +137,14 @@ fn handle(pid: u32, app: &str) {
             crate::set_io_priority(false);
             let r = replay::replay(&entries);
             println!(
-                "{app}: đọc trước {} file, {:.1} MB trong {:.1} giây ({} file đã đổi, {} file không còn).{}",
+                "{app}: đọc trước {} file, {:.1} MB trong {:.1} giây ({}).{}",
                 r.files,
                 crate::mb(r.bytes),
                 r.secs,
-                r.stale,
-                r.missing,
+                r.stale_text(),
                 r.notes_text()
             );
-            if r.stale + r.missing > (entries.len() as f64 * crate::MAX_STALE) as usize {
+            if r.too_stale(&entries) {
                 println!("{app}: nhiều file đã đổi (app được cập nhật?): lần mở sau ghi lại.");
                 let _ = std::fs::remove_file(&path);
             }

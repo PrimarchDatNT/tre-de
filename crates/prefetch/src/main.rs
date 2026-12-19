@@ -39,7 +39,8 @@ const PACK: &str = "/var/lib/tre/prefetch/pack";
 const LAST_REPLAY: &str = "/var/lib/tre/prefetch/last-replay";
 /// Gói cũ hơn chừng này thì ghi lại (thói quen, app tự khởi động đổi dần).
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
-/// Lúc đọc trước mà quá chừng này file đã đổi (sau khi cập nhật máy) thì lần khởi động sau ghi lại.
+/// Lúc đọc trước mà quá chừng này số file, hay số byte của gói, đã đổi (sau khi cập nhật máy) thì
+/// lần sau ghi lại (`replay::Report::too_stale`).
 const MAX_STALE: f64 = 0.25;
 const WINDOW: Duration = Duration::from_secs(90);
 /// Lúc khởi động, giai đoạn này của gói lúc vào phiên (file cần từ 30 giây sau khi vào phiên) được đọc
@@ -111,7 +112,7 @@ fn boot() -> i32 {
                 report.add(part);
             }
             save_last_replay(&report);
-            if report.stale + report.missing > (entries.len() as f64 * MAX_STALE) as usize {
+            if report.too_stale(&entries) {
                 println!("Nhiều file đã đổi kể từ lúc ghi: lần khởi động sau ghi lại.");
                 let _ = std::fs::remove_file(PACK);
             }
@@ -239,13 +240,12 @@ fn run_replay(entries: &[pack::Entry]) -> replay::Report {
 #[cfg(target_os = "linux")]
 fn log_replay(part: Option<&str>, r: &replay::Report) {
     println!(
-        "Đã đọc trước{} {} file, {:.1} MB trong {:.1} giây ({} file đã đổi, {} file không còn).{}",
+        "Đã đọc trước{} {} file, {:.1} MB trong {:.1} giây ({}).{}",
         part.map_or(String::new(), |p| format!(" ({p})")),
         r.files,
         mb(r.bytes),
         r.secs,
-        r.stale,
-        r.missing,
+        r.stale_text(),
         r.notes_text()
     );
 }

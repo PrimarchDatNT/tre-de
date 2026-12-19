@@ -38,6 +38,8 @@ pub struct Report {
     /// File đã đổi (cỡ hay giờ sửa khác lúc ghi) hay không còn: bỏ qua.
     pub stale: usize,
     pub missing: usize,
+    /// Số byte gói ghi cho các file bị bỏ qua đó.
+    pub skipped_bytes: u64,
     pub bytes: u64,
     pub secs: f64,
     /// Đọc ít hơn gói, hay không đọc, vì RAM: lý do.
@@ -52,10 +54,31 @@ impl Report {
         self.files += other.files;
         self.stale += other.stale;
         self.missing += other.missing;
+        self.skipped_bytes += other.skipped_bytes;
         self.bytes += other.bytes;
         self.secs += other.secs;
         self.notes.extend(other.notes);
         self.short_of_memory |= other.short_of_memory;
+    }
+
+    /// Gói `entries` đã cũ, nên ghi lại: số file đã đổi hay không còn, hoặc số byte gói ghi cho chúng,
+    /// quá `MAX_STALE` của gói. Phải đếm cả byte: một file lớn đổi (thư viện LLVM của Mesa sau khi cập
+    /// nhật, chính chương trình sau khi cài bản mới) làm mất phần lớn gói mà số file đổi vẫn ít. Gói
+    /// tre-term trên lapHP bỏ qua 108 trong 182 MB (60%) nhưng chỉ 41 trong 312 file (13%), nên không
+    /// bao giờ được ghi lại: lần mở đầu tiên sau khi bật máy đọc chương trình 28 MB từ ổ cứng quay.
+    pub fn too_stale(&self, entries: &[Entry]) -> bool {
+        let pack_bytes: u64 = entries.iter().map(Entry::bytes).sum();
+        self.stale + self.missing > (entries.len() as f64 * crate::MAX_STALE) as usize
+            || self.skipped_bytes as f64 > pack_bytes as f64 * crate::MAX_STALE
+    }
+
+    /// Phần trong ngoặc của dòng báo cáo: file đã đổi, không còn, và số MB của chúng không đọc.
+    pub fn stale_text(&self) -> String {
+        let mut s = format!("{} file đã đổi, {} file không còn", self.stale, self.missing);
+        if self.skipped_bytes > 0 {
+            s += &format!(": {:.1} MB không đọc", crate::mb(self.skipped_bytes));
+        }
+        s
     }
 
     /// Các lý do, nối sau dòng báo cáo (rỗng nếu đọc đủ).
@@ -95,11 +118,13 @@ pub fn replay(entries: &[Entry]) -> Report {
         for e in list {
             let Some(file) = open(&e.path) else {
                 report.missing += 1;
+                report.skipped_bytes += e.bytes();
                 continue;
             };
             let unchanged = file.metadata().is_ok_and(|m| m.len() == e.size && (m.mtime(), m.mtime_nsec() as u32) == e.mtime);
             if !unchanged {
                 report.stale += 1;
+                report.skipped_bytes += e.bytes();
                 continue;
             }
             let extents = extents(&file);
@@ -321,12 +346,38 @@ mod tests {
 
     #[test]
     fn reports_of_two_parts_add_up() {
-        let mut a = Report { files: 2, stale: 1, bytes: 100, secs: 1.5, ..Report::default() };
-        let b = Report { files: 3, missing: 1, bytes: 50, secs: 0.5, notes: vec!["x".into()], short_of_memory: true, ..Report::default() };
+        let mut a = Report { files: 2, stale: 1, skipped_bytes: 7, bytes: 100, secs: 1.5, ..Report::default() };
+        let b = Report { files: 3, missing: 1, skipped_bytes: 3, bytes: 50, secs: 0.5, notes: vec!["x".into()], short_of_memory: true, ..Report::default() };
         a.add(b);
-        assert_eq!((a.files, a.stale, a.missing, a.bytes), (5, 1, 1, 150));
+        assert_eq!((a.files, a.stale, a.missing, a.skipped_bytes, a.bytes), (5, 1, 1, 10, 150));
         assert!((a.secs - 2.0).abs() < 1e-9 && a.short_of_memory);
         assert_eq!(a.notes_text(), " x");
+    }
+
+    #[test]
+    fn a_pack_is_stale_by_file_count_or_by_bytes() {
+        let entry = |mb: u64| Entry {
+            phase: 1,
+            dev: 1,
+            ino: 1,
+            size: mb << 20,
+            mtime: (0, 0),
+            ranges: vec![(0, mb << 20)],
+            path: "/x".into(),
+        };
+        // Như gói tre-term trên lapHP: một file lớn đổi, còn lại là nhiều file nhỏ không đổi.
+        let mut pack = vec![entry(100)];
+        pack.extend((0..19).map(|_| entry(1)));
+        let big_one = Report { stale: 1, skipped_bytes: 100 << 20, ..Report::default() };
+        assert!(big_one.too_stale(&pack), "1/20 file nhưng 100/119 MB");
+        let small_ones = Report { stale: 5, skipped_bytes: 5 << 20, ..Report::default() };
+        assert!(!small_ones.too_stale(&pack), "5/20 file, 5/119 MB: chưa quá một phần tư");
+        let many = Report { stale: 4, missing: 2, skipped_bytes: 6 << 20, ..Report::default() };
+        assert!(many.too_stale(&pack), "6/20 file");
+        assert!(!Report::default().too_stale(&pack));
+        assert!(!Report::default().too_stale(&[]));
+        assert_eq!(big_one.stale_text(), "1 file đã đổi, 0 file không còn: 100.0 MB không đọc");
+        assert_eq!(Report::default().stale_text(), "0 file đã đổi, 0 file không còn");
     }
 
     #[test]

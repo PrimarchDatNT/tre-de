@@ -13,7 +13,8 @@
 //!
 //! File do màn hình đăng nhập mở (tiến trình của user màn đăng nhập, trước khi người dùng vào phiên)
 //! vào giai đoạn riêng `pack::GREETER`, được đọc trước tiên: trên lapHP màn đăng nhập chờ nạp driver đồ
-//! hoạ (Mesa, LLVM) 16 giây.
+//! hoạ (Mesa, LLVM) 16 giây. File chương trình khác mở lần đầu từ lâu trước khi vào phiên (dịch vụ chạy
+//! nền từ lúc bật máy) chỉ vào gói nếu được mở lại sau khi vào phiên (`boot_phase`).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
@@ -41,6 +42,11 @@ pub struct Options {
     pub stop: Arc<AtomicBool>,
 }
 
+/// File (không phải của màn hình đăng nhập) mở lần đầu trong chừng này giây trước khi phiên bắt đầu
+/// thuộc lúc vào phiên (greetd mở phiên: PAM, kho khoá…); mở sớm hơn thì là của dịch vụ chạy nền
+/// (`boot_phase`).
+const PRE_LOGIN: f64 = 10.0;
+
 /// Phiên bắt đầu trước lúc bắt đầu ghi quá chừng này giây thì không ghi: dịch vụ được chạy lại giữa
 /// phiên, đã lỡ phần đầu (gói ghi ra gần như rỗng mà lại đè lên gói tốt).
 const LATE_START: f64 = 10.0;
@@ -50,6 +56,8 @@ pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
     let started_wall = SystemTime::now();
     let fan = watch()?;
     let mut first_open: HashMap<PathBuf, f64> = HashMap::new();
+    // Lần mở đầu tiên từ lúc phiên bắt đầu (file đã mở từ trước đó vẫn được tính lại ở đây).
+    let mut after_login: HashMap<PathBuf, f64> = HashMap::new();
     let mut order: Vec<PathBuf> = Vec::new();
     let mut session = opts.now.then_some(started);
     let mut checked = 0.0;
@@ -105,9 +113,13 @@ pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
         }
         wait(&fan, 500);
         let before_login = session.is_none();
+        let logged_in = session.is_some_and(|s| now >= s);
         drain(&fan, &mut buf, own, &mut overflow, |pid, path| {
             if before_login && !greeters.is_empty() && uid_of(pid).is_some_and(|u| greeters.contains(&u)) {
                 greeter_files.insert(path.clone());
+            }
+            if logged_in {
+                after_login.entry(path.clone()).or_insert(now);
             }
             first_open.entry(path.clone()).or_insert_with(|| {
                 order.push(path);
@@ -120,7 +132,26 @@ pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
         println!("fanotify tràn hàng đợi: thiếu vài file.");
     }
     let start = session.unwrap_or(started);
-    Ok(entries_of(&order, &first_open, start, &opts.skip_dir, started_wall, &usage, &greeter_files))
+    let phase_of = |p: &Path| boot_phase(first_open[p], after_login.get(p).copied(), start, greeter_files.contains(p));
+    Ok(entries_of(&order, phase_of, &opts.skip_dir, started_wall, &usage))
+}
+
+/// Giai đoạn trong gói lúc vào phiên của một file mở lần đầu lúc `first` (giây sau khi bật máy), mở lại
+/// lần đầu sau khi vào phiên lúc `after_login`, phiên bắt đầu lúc `session`; `None`: không vào gói.
+/// File màn hình đăng nhập mở: `GREETER`. Mở lần đầu từ `PRE_LOGIN` giây trước khi vào phiên trở đi:
+/// theo lúc đó. Mở sớm hơn, do dịch vụ chạy nền từ lúc bật máy, thì chỉ tính nếu phiên cũng cần (mở lại
+/// sau khi vào phiên), theo lần mở đó. Trước đây mọi file mở trước lúc vào phiên đều vào giai đoạn đầu:
+/// trên lapHP, vào phiên 7 phút sau khi bật máy, Hermes (node, Python, gói git: 322 MB), nhật ký hệ
+/// thống (106 MB), tailscaled (29 MB) chiếm phần đọc trước tới 10 giây sau khi vào phiên (675 MB thay vì
+/// 198 MB), đẩy lùi các file phiên cần thật.
+fn boot_phase(first: f64, after_login: Option<f64>, session: f64, greeter: bool) -> Option<u8> {
+    if greeter {
+        return Some(pack::GREETER);
+    }
+    if first >= session - PRE_LOGIN {
+        return Some(pack::phase(first - session));
+    }
+    after_login.map(|t| pack::phase(t - session))
 }
 
 /// Phiên bắt đầu lúc `session` (giây sau khi bật máy), quá `LATE_START` trước lúc bắt đầu ghi `started`.
@@ -196,20 +227,18 @@ pub fn record_app(opts: &AppOptions) -> Result<Vec<Entry>, String> {
         println!("fanotify tràn hàng đợi: thiếu vài file.");
     }
     early.extend(order);
-    Ok(entries_of(&early, &first_open, started, &opts.skip_dir, started_wall, &usage, &HashSet::new()))
+    let phase_of = |p: &Path| Some(pack::phase(first_open[p] - started));
+    Ok(entries_of(&early, phase_of, &opts.skip_dir, started_wall, &usage))
 }
 
 /// Các mục của gói: file trong `order` (thứ tự mở lần đầu) còn đoạn nằm trong bộ nhớ đệm mà chương
-/// trình đã dùng (`usage`); giai đoạn `GREETER` cho file màn đăng nhập mở (`greeter`), còn lại tính
-/// theo lúc mở lần đầu kể từ `start`.
+/// trình đã dùng (`usage`), giai đoạn theo `phase_of` (`None`: bỏ file đó).
 fn entries_of(
     order: &[PathBuf],
-    first_open: &HashMap<PathBuf, f64>,
-    start: f64,
+    phase_of: impl Fn(&Path) -> Option<u8>,
     skip_dir: &Path,
     started_wall: SystemTime,
     usage: &Usage,
-    greeter: &HashSet<PathBuf>,
 ) -> Vec<Entry> {
     let page = page_size();
     let mut cached = 0;
@@ -217,9 +246,9 @@ fn entries_of(
         .iter()
         .filter(|p| usable(p, skip_dir))
         .filter_map(|p| {
+            let phase = phase_of(p)?;
             let (e, all) = resident(p, page, started_wall, usage.get(p))?;
             cached += all;
-            let phase = if greeter.contains(p) { pack::GREETER } else { pack::phase(first_open[p] - start) };
             Some(Entry { phase, ..e }).filter(|e| !e.ranges.is_empty())
         })
         .collect();
@@ -570,6 +599,39 @@ fn page_size() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_of_background_services_count_only_if_the_session_opens_them_again() {
+        let session = 430.0;
+        assert_eq!(boot_phase(60.0, None, session, true), Some(pack::GREETER), "màn hình đăng nhập");
+        assert_eq!(boot_phase(428.5, None, session, false), Some(1), "greetd mở phiên ngay trước đó");
+        assert_eq!(boot_phase(session - PRE_LOGIN, None, session, false), Some(1), "đúng PRE_LOGIN: còn tính");
+        assert_eq!(boot_phase(434.0, None, session, false), Some(1));
+        assert_eq!(boot_phase(450.0, None, session, false), Some(2));
+        assert_eq!(boot_phase(500.0, Some(500.0), session, false), Some(3));
+        // Hermes mở node ở giây 60 rồi không mở lại: không vào gói.
+        assert_eq!(boot_phase(60.0, None, session, false), None);
+        // Thư viện dịch vụ nền mở từ giây 60, thanh bar mở lại ở giây 431: theo lần mở đó.
+        assert_eq!(boot_phase(60.0, Some(431.0), session, false), Some(1));
+        assert_eq!(boot_phase(60.0, Some(445.0), session, false), Some(2));
+    }
+
+    /// `entries_of` bỏ file mà `phase_of` trả `None`, giữ giai đoạn của file còn lại.
+    #[test]
+    fn files_without_a_phase_are_left_out_of_the_pack() {
+        let dir = std::env::temp_dir().join(format!("tre-prefetch-phase-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (kept, dropped) = (dir.join("phiên-cần"), dir.join("dịch-vụ-nền"));
+        std::fs::write(&kept, vec![1u8; 8192]).unwrap();
+        std::fs::write(&dropped, vec![2u8; 8192]).unwrap();
+        // Vừa ghi nên còn trong bộ nhớ đệm; "lúc bắt đầu ghi" đặt sau đó để file không bị coi là sửa giữa chừng.
+        let later = SystemTime::now() + Duration::from_secs(5);
+        let phase_of = |p: &Path| (p == kept.as_path()).then_some(2);
+        let entries = entries_of(&[kept.clone(), dropped.clone()], phase_of, Path::new("/không-có"), later, &Usage::new());
+        let _ = std::fs::remove_dir_all(&dir);
+        let got: Vec<(&Path, u8)> = entries.iter().map(|e| (e.path.as_path(), e.phase)).collect();
+        assert_eq!(got, [(kept.as_path(), 2)]);
+    }
 
     #[test]
     fn a_session_that_began_well_before_recording_is_not_recorded() {

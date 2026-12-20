@@ -502,7 +502,12 @@ thường cùng bố cục); trước đó bị bỏ qua, nên sau khi cài tre-
 lapHP) bị đọc nguội ở mọi lần bật máy. Và lúc khởi động dịch vụ vừa đọc trước vừa ghi lại phiên đó: gói
 có file đã đổi hay không còn, hoặc cũ hơn 30 ngày, thì lưu luôn bản ghi mới. Trước đó gói chỉ bị xoá khi
 đổi quá một phần tư, lần khởi động sau mới ghi mà không có gì để đọc trước: đo trên lapHP, thanh bar
-hiện sau 3,5 giây (gói cũ) rồi 3,9 giây (lần ghi), có gói mới thì 1,0 giây sau khi compositor chạy.
+hiện sau 3,5 giây (gói cũ) rồi 3,9 giây (lần ghi), có gói mới thì 1,0 giây sau khi compositor chạy;
+lần khởi động đầu sau khi cài 0.64.0 (30 file đã đổi, 73,5 MB, vẫn đọc) thì 1,3 giây. Từ 0.64.1 file
+do chương trình khác màn hình đăng nhập mở lần đầu hơn 10 giây trước khi vào phiên (dịch vụ chạy nền từ
+lúc bật máy) chỉ vào gói nếu được mở lại sau khi vào phiên: trên lapHP, vào phiên 7 phút sau khi bật
+máy, Hermes (322 MB), nhật ký hệ thống (106 MB) và tailscaled (29 MB) đã chiếm phần đọc trước tới 10
+giây sau khi vào phiên (675 MB thay vì 198 MB).
 Phần đọc trước nằm trong bộ nhớ đệm (cột `buff/cache` của `free`), kernel bỏ được
 bất cứ lúc nào, nên không chiếm RAM của app; nhưng máy đang thiếu RAM thì đọc thêm chỉ đẩy ra những thứ
 đang được dùng. Nên từ 0.40.0 mỗi lần đọc trước (lúc vào phiên và lúc mở app) đọc nhiều nhất nửa phần

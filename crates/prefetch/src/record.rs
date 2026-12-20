@@ -21,6 +21,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use crate::pack::{self, Entry};
@@ -35,7 +37,13 @@ pub struct Options {
     pub give_up: Duration,
     /// Bỏ qua file trong thư mục này (gói của chính tre-prefetch).
     pub skip_dir: PathBuf,
+    /// Bật lên thì thôi ghi (lúc khởi động: gói cũ vẫn khớp với đĩa, không cần ghi lại).
+    pub stop: Arc<AtomicBool>,
 }
+
+/// Phiên bắt đầu trước lúc bắt đầu ghi quá chừng này giây thì không ghi: dịch vụ được chạy lại giữa
+/// phiên, đã lỡ phần đầu (gói ghi ra gần như rỗng mà lại đè lên gói tốt).
+const LATE_START: f64 = 10.0;
 
 pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
     let started = system::monotonic();
@@ -57,6 +65,9 @@ pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
     let mut greeter_files: HashSet<PathBuf> = HashSet::new();
     let mut greeters: Vec<u32> = Vec::new();
     loop {
+        if opts.stop.load(Ordering::Relaxed) {
+            return Err("Thôi ghi.".into());
+        }
         let now = system::monotonic();
         if session.is_none() && now - checked >= 1.0 {
             greeters = system::greeter_uids();
@@ -71,6 +82,12 @@ pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
             checked = now;
             session = system::session_start();
             if let Some(s) = session {
+                if started_too_late(s, started) {
+                    return Err(format!(
+                        "Phiên đã bắt đầu từ {s:.0} giây sau khi bật máy, trước lúc bắt đầu ghi ({started:.0}): không ghi \
+                         (chỉ ghi được từ lúc khởi động)."
+                    ));
+                }
                 println!("Phiên bắt đầu lúc {s:.1} giây sau khi bật máy; ghi thêm {} giây.", opts.window.as_secs());
             }
         }
@@ -104,6 +121,11 @@ pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
     }
     let start = session.unwrap_or(started);
     Ok(entries_of(&order, &first_open, start, &opts.skip_dir, started_wall, &usage, &greeter_files))
+}
+
+/// Phiên bắt đầu lúc `session` (giây sau khi bật máy), quá `LATE_START` trước lúc bắt đầu ghi `started`.
+fn started_too_late(session: f64, started: f64) -> bool {
+    session + LATE_START < started
 }
 
 /// Chủ của tiến trình (đã thoát thì không biết).
@@ -548,6 +570,17 @@ fn page_size() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_that_began_well_before_recording_is_not_recorded() {
+        // Lúc khởi động: dịch vụ chạy ở giây 17, người dùng vào phiên ở giây 89.
+        assert!(!started_too_late(89.0, 17.0));
+        // Đăng nhập tự động ngay trước khi dịch vụ chạy: lỡ vài giây, vẫn ghi.
+        assert!(!started_too_late(15.0, 17.0));
+        assert!(!started_too_late(7.0, 17.0), "đúng LATE_START: còn ghi");
+        // Chạy lại dịch vụ giữa phiên (vào phiên từ giây 89, giờ là giây 3600): không ghi.
+        assert!(started_too_late(89.0, 3600.0));
+    }
 
     #[test]
     fn parent_pid_survives_odd_process_names() {

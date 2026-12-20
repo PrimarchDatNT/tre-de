@@ -8,6 +8,11 @@
 //! (mm/readahead.c, `force_page_cache_ra`): đoạn dài hơn được chia nhỏ, không thì một file 322 MB chỉ
 //! được đọc 8 MB đầu (đo trên lapHP: một lần cả file 7,8 MB; từng phần 2 MB đủ 322 MB trong 4,9 giây).
 //!
+//! File đã đổi kể từ lúc ghi (cài bản mới của chương trình, cơ sở dữ liệu ghi thêm) vẫn được đọc, theo
+//! các đoạn của lần ghi (cắt theo cỡ mới): bản mới của một chương trình hay thư viện thường cùng bố cục,
+//! nên phần cần lúc khởi động gần như nằm đúng chỗ cũ. Trước đây bỏ qua: sau khi cài tre-desktop mới,
+//! `tre` và `tre-bar` (18 MB trên lapHP) bị đọc nguội ở mọi lần bật máy cho tới khi gói được ghi lại.
+//!
 //! Phần đọc trước nằm trong bộ nhớ đệm, kernel bỏ được bất cứ lúc nào, nên không chiếm RAM của app.
 //! Nhưng máy đang thiếu RAM thì đọc thêm chỉ đẩy ra những thứ đang được dùng: không đọc khi RAM còn
 //! dùng được dưới một phần tám RAM hay áp lực RAM (PSI) cao, kiểm lại trước mỗi đợt; và đọc nhiều nhất
@@ -35,10 +40,13 @@ const MAX_PRESSURE: f64 = 5.0;
 #[derive(Debug, Default)]
 pub struct Report {
     pub files: usize,
-    /// File đã đổi (cỡ hay giờ sửa khác lúc ghi) hay không còn: bỏ qua.
+    /// File đã đổi (cỡ hay giờ sửa khác lúc ghi): vẫn đọc, theo các đoạn của lần ghi.
     pub stale: usize,
+    /// Số byte gói ghi cho các file đã đổi đó.
+    pub stale_bytes: u64,
+    /// File không còn: bỏ qua.
     pub missing: usize,
-    /// Số byte gói ghi cho các file bị bỏ qua đó.
+    /// Số byte gói ghi cho các file không còn.
     pub skipped_bytes: u64,
     pub bytes: u64,
     pub secs: f64,
@@ -53,6 +61,7 @@ impl Report {
     pub fn add(&mut self, other: Report) {
         self.files += other.files;
         self.stale += other.stale;
+        self.stale_bytes += other.stale_bytes;
         self.missing += other.missing;
         self.skipped_bytes += other.skipped_bytes;
         self.bytes += other.bytes;
@@ -62,19 +71,30 @@ impl Report {
     }
 
     /// Gói `entries` đã cũ, nên ghi lại: số file đã đổi hay không còn, hoặc số byte gói ghi cho chúng,
-    /// quá `MAX_STALE` của gói. Phải đếm cả byte: một file lớn đổi (thư viện LLVM của Mesa sau khi cập
+    /// quá `MAX_STALE` của gói (gói của app; gói lúc vào phiên thì ghi lại ngay khi có file đổi, xem
+    /// `refresh_reason` ở main.rs). File đã đổi vẫn được đọc, nhưng theo bố cục cũ. Phải đếm cả byte: một file lớn đổi (thư viện LLVM của Mesa sau khi cập
     /// nhật, chính chương trình sau khi cài bản mới) làm mất phần lớn gói mà số file đổi vẫn ít. Gói
     /// tre-term trên lapHP bỏ qua 108 trong 182 MB (60%) nhưng chỉ 41 trong 312 file (13%), nên không
     /// bao giờ được ghi lại: lần mở đầu tiên sau khi bật máy đọc chương trình 28 MB từ ổ cứng quay.
     pub fn too_stale(&self, entries: &[Entry]) -> bool {
         let pack_bytes: u64 = entries.iter().map(Entry::bytes).sum();
         self.stale + self.missing > (entries.len() as f64 * crate::MAX_STALE) as usize
-            || self.skipped_bytes as f64 > pack_bytes as f64 * crate::MAX_STALE
+            || (self.stale_bytes + self.skipped_bytes) as f64 > pack_bytes as f64 * crate::MAX_STALE
     }
 
-    /// Phần trong ngoặc của dòng báo cáo: file đã đổi, không còn, và số MB của chúng không đọc.
+    /// Gói khác với đĩa: có file đã đổi hay không còn.
+    pub fn changed(&self) -> bool {
+        self.stale + self.missing > 0
+    }
+
+    /// Phần trong ngoặc của dòng báo cáo: file đã đổi (số MB của chúng, vẫn đọc), file không còn (số MB
+    /// không đọc).
     pub fn stale_text(&self) -> String {
-        let mut s = format!("{} file đã đổi, {} file không còn", self.stale, self.missing);
+        let mut s = format!("{} file đã đổi", self.stale);
+        if self.stale_bytes > 0 {
+            s += &format!(" ({:.1} MB, vẫn đọc)", crate::mb(self.stale_bytes));
+        }
+        s += &format!(", {} file không còn", self.missing);
         if self.skipped_bytes > 0 {
             s += &format!(": {:.1} MB không đọc", crate::mb(self.skipped_bytes));
         }
@@ -116,21 +136,20 @@ pub fn replay(entries: &[Entry]) -> Report {
         // (vị trí trên đĩa, file, vị trí trong file, độ dài)
         let mut reads: Vec<(u64, usize, u64, u64)> = Vec::new();
         for e in list {
-            let Some(file) = open(&e.path) else {
+            let opened = open(&e.path).and_then(|f| f.metadata().ok().filter(|m| m.is_file()).map(|m| (f, m)));
+            let Some((file, meta)) = opened else {
                 report.missing += 1;
                 report.skipped_bytes += e.bytes();
                 continue;
             };
-            let unchanged = file.metadata().is_ok_and(|m| m.len() == e.size && (m.mtime(), m.mtime_nsec() as u32) == e.mtime);
-            if !unchanged {
+            if meta.len() != e.size || (meta.mtime(), meta.mtime_nsec() as u32) != e.mtime {
                 report.stale += 1;
-                report.skipped_bytes += e.bytes();
-                continue;
+                report.stale_bytes += e.bytes();
             }
             let extents = extents(&file);
-            let dev = file.metadata().map_or(0, |m| m.dev());
+            let dev = meta.dev();
             let piece = *pieces.entry(dev).or_insert_with(|| piece_bytes(dev));
-            for &(off, len) in &e.ranges {
+            for (off, len) in clipped(&e.ranges, meta.len()) {
                 for (o, l) in split(off, len, piece) {
                     reads.push((physical_at(&extents, o), files.len(), o, l));
                 }
@@ -177,6 +196,12 @@ fn short_of_memory(m: &Memory) -> Option<String> {
         Some(p) if p >= MAX_PRESSURE => Some(format!("máy đang thiếu RAM (áp lực RAM {p:.1}%)")),
         _ => None,
     }
+}
+
+/// Các đoạn `ranges` cắt theo cỡ `size` của file lúc này (file đã đổi có thể ngắn đi): bỏ phần từ
+/// `size` trở đi.
+fn clipped(ranges: &[(u64, u64)], size: u64) -> impl Iterator<Item = (u64, u64)> + '_ {
+    ranges.iter().filter(move |r| r.0 < size).map(move |&(off, len)| (off, len.min(size - off)))
 }
 
 /// Chia đoạn (`off`, `len`) thành các phần dài nhất `piece` byte.
@@ -346,10 +371,20 @@ mod tests {
 
     #[test]
     fn reports_of_two_parts_add_up() {
-        let mut a = Report { files: 2, stale: 1, skipped_bytes: 7, bytes: 100, secs: 1.5, ..Report::default() };
-        let b = Report { files: 3, missing: 1, skipped_bytes: 3, bytes: 50, secs: 0.5, notes: vec!["x".into()], short_of_memory: true, ..Report::default() };
+        let mut a = Report { files: 2, stale: 1, stale_bytes: 4, skipped_bytes: 7, bytes: 100, secs: 1.5, ..Report::default() };
+        let b = Report {
+            files: 3,
+            stale: 2,
+            stale_bytes: 5,
+            missing: 1,
+            skipped_bytes: 3,
+            bytes: 50,
+            secs: 0.5,
+            notes: vec!["x".into()],
+            short_of_memory: true,
+        };
         a.add(b);
-        assert_eq!((a.files, a.stale, a.missing, a.skipped_bytes, a.bytes), (5, 1, 1, 10, 150));
+        assert_eq!((a.files, a.stale, a.stale_bytes, a.missing, a.skipped_bytes, a.bytes), (5, 3, 9, 1, 10, 150));
         assert!((a.secs - 2.0).abs() < 1e-9 && a.short_of_memory);
         assert_eq!(a.notes_text(), " x");
     }
@@ -368,16 +403,56 @@ mod tests {
         // Như gói tre-term trên lapHP: một file lớn đổi, còn lại là nhiều file nhỏ không đổi.
         let mut pack = vec![entry(100)];
         pack.extend((0..19).map(|_| entry(1)));
-        let big_one = Report { stale: 1, skipped_bytes: 100 << 20, ..Report::default() };
+        let big_one = Report { stale: 1, stale_bytes: 100 << 20, ..Report::default() };
         assert!(big_one.too_stale(&pack), "1/20 file nhưng 100/119 MB");
-        let small_ones = Report { stale: 5, skipped_bytes: 5 << 20, ..Report::default() };
+        let gone = Report { missing: 1, skipped_bytes: 100 << 20, ..Report::default() };
+        assert!(gone.too_stale(&pack), "file không còn cũng tính theo byte");
+        let small_ones = Report { stale: 5, stale_bytes: 5 << 20, ..Report::default() };
         assert!(!small_ones.too_stale(&pack), "5/20 file, 5/119 MB: chưa quá một phần tư");
         let many = Report { stale: 4, missing: 2, skipped_bytes: 6 << 20, ..Report::default() };
         assert!(many.too_stale(&pack), "6/20 file");
         assert!(!Report::default().too_stale(&pack));
         assert!(!Report::default().too_stale(&[]));
-        assert_eq!(big_one.stale_text(), "1 file đã đổi, 0 file không còn: 100.0 MB không đọc");
+        assert!(big_one.changed() && gone.changed() && !Report::default().changed());
+        assert_eq!(big_one.stale_text(), "1 file đã đổi (100.0 MB, vẫn đọc), 0 file không còn");
+        assert_eq!(gone.stale_text(), "0 file đã đổi, 1 file không còn: 100.0 MB không đọc");
         assert_eq!(Report::default().stale_text(), "0 file đã đổi, 0 file không còn");
+    }
+
+    #[test]
+    fn ranges_of_a_changed_file_are_cut_to_its_size() {
+        let ranges = [(0, 8192), (8192, 4096), (20_000, 4096)];
+        assert_eq!(clipped(&ranges, 10_000).collect::<Vec<_>>(), [(0, 8192), (8192, 1808)]);
+        assert_eq!(clipped(&ranges, 1 << 20).collect::<Vec<_>>(), ranges);
+        assert_eq!(clipped(&ranges, 0).count(), 0);
+    }
+
+    /// File đã đổi kể từ lúc ghi vẫn được đọc (theo đoạn cũ, cắt theo cỡ mới); file không còn thì bỏ qua.
+    #[test]
+    fn a_changed_file_is_still_read_and_a_missing_one_skipped() {
+        // Thư mục riêng của test này: các test chạy song song trong cùng tiến trình.
+        let dir = std::env::temp_dir().join(format!("tre-prefetch-replay-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bin");
+        std::fs::write(&path, vec![7u8; 10_000]).unwrap();
+        let entry = |path: std::path::PathBuf| Entry {
+            phase: 1,
+            dev: 0,
+            ino: 0,
+            // Lần ghi thấy file 30 000 byte, sửa lúc khác: file đã đổi.
+            size: 30_000,
+            mtime: (1, 0),
+            ranges: vec![(0, 8192), (8192, 4096), (20_000, 4096)],
+            path,
+        };
+        let r = replay(&[entry(path.clone()), entry(dir.join("không-còn"))]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        if r.short_of_memory {
+            return; // máy đang thiếu RAM: replay không đọc gì, không kiểm được
+        }
+        assert_eq!((r.files, r.stale, r.stale_bytes), (1, 1, 16_384));
+        assert_eq!((r.missing, r.skipped_bytes), (1, 16_384));
+        assert_eq!(r.bytes, 10_000, "đọc 8192 + 1808 byte còn trong file, bỏ đoạn từ 20 000");
     }
 
     #[test]

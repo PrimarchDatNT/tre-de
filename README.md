@@ -497,8 +497,13 @@ gói mới 124 MB, đọc trước xong trong 3,5–4,6 giây thay vì 7,3–7,6
 7,7–8,1 (không đọc trước: 5,2 giây, app tự đọc 196 MB, phần lớn tuần tự). Các lần sau, lúc màn đăng nhập lên, nó đọc trước các đoạn đó: file cần sớm trước (tới 10 giây,
 10–30 giây, sau đó), trong mỗi phần thì mở file theo thứ tự inode và đọc theo vị trí trên đĩa (FIEMAP),
 để đầu đọc đi một chiều; ở mức ưu tiên đọc đĩa thấp nhất, từng đợt nhỏ, nên không làm chậm việc khác.
-File đã đổi thì bỏ qua; đổi quá một phần tư (sau khi cập nhật máy), hay gói cũ hơn 30 ngày, thì lần
-khởi động sau ghi lại. Phần đọc trước nằm trong bộ nhớ đệm (cột `buff/cache` của `free`), kernel bỏ được
+Từ 0.64.0 file đã đổi kể từ lúc ghi vẫn được đọc, theo các đoạn của lần ghi (bản mới của chương trình
+thường cùng bố cục); trước đó bị bỏ qua, nên sau khi cài tre-desktop mới `tre` và `tre-bar` (18 MB trên
+lapHP) bị đọc nguội ở mọi lần bật máy. Và lúc khởi động dịch vụ vừa đọc trước vừa ghi lại phiên đó: gói
+có file đã đổi hay không còn, hoặc cũ hơn 30 ngày, thì lưu luôn bản ghi mới. Trước đó gói chỉ bị xoá khi
+đổi quá một phần tư, lần khởi động sau mới ghi mà không có gì để đọc trước: đo trên lapHP, thanh bar
+hiện sau 3,5 giây (gói cũ) rồi 3,9 giây (lần ghi), có gói mới thì 1,0 giây sau khi compositor chạy.
+Phần đọc trước nằm trong bộ nhớ đệm (cột `buff/cache` của `free`), kernel bỏ được
 bất cứ lúc nào, nên không chiếm RAM của app; nhưng máy đang thiếu RAM thì đọc thêm chỉ đẩy ra những thứ
 đang được dùng. Nên từ 0.40.0 mỗi lần đọc trước (lúc vào phiên và lúc mở app) đọc nhiều nhất nửa phần
 RAM còn dùng được (`MemAvailable`) lúc bắt đầu, file cần sớm nhất trước; không đọc, hay dừng giữa chừng
@@ -521,7 +526,8 @@ nó thoát. App chưa có gói thì dịch vụ ghi lại các file tiến trìn
 giây đầu (fanotify, cộng file chúng ánh xạ, xem mỗi giây); có gói thì đọc trước theo gói ngay lúc app
 đang khởi động, theo thứ tự trên đĩa, ở mức ưu tiên đọc đĩa bình thường. Gói ở
 `/var/lib/tre/prefetch/apps/APP`, lớn nhất một phần tám RAM (tối đa 768 MB); app được cập nhật (quá một
-phần tư file đổi) hay gói cũ hơn 30 ngày thì lần mở sau ghi lại. Dịch vụ chỉ nhận tin về tiến trình của
+phần tư file đổi, tính theo số file hay số byte; file đổi vẫn được đọc theo gói cũ) hay gói cũ hơn 30
+ngày thì lần mở sau ghi lại. Dịch vụ chỉ nhận tin về tiến trình của
 chính người gửi. Từ 0.41.0 dịch vụ còn đếm số lần mở mỗi app (`/var/lib/tre/prefetch/launches`, điểm giảm một nửa sau
 mỗi 7 ngày; gói ghi trước khi có sổ thì tính như một lần mở lúc ghi): lúc khởi động, đọc xong gói lúc
 vào phiên thì `tre-prefetch.service` đọc tiếp gói của các app hay mở (điểm từ 0,5, tức mở trong khoảng

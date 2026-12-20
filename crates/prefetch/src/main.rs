@@ -7,9 +7,11 @@
 //! ưu tiên đọc đĩa thấp nhất (không làm chậm việc khác). Vào phiên là mọi thứ đã nằm sẵn trong RAM.
 //!
 //! ```sh
-//! tre-prefetch boot      # dịch vụ tre-prefetch.service chạy lúc màn đăng nhập lên: có gói thì đọc trước,
-//!                        # chưa có (hay gói đã cũ) thì ghi; sau đó đọc trước gói của các app hay mở;
-//!                        # ổ không quay (SSD) thì không làm gì
+//! tre-prefetch boot [--now] [--window GIÂY]
+//!                        # dịch vụ tre-prefetch.service chạy lúc màn đăng nhập lên: có gói thì đọc trước,
+//!                        # cùng lúc ghi lại phiên này và lưu luôn nếu gói đã khác với đĩa (`refresh_reason`);
+//!                        # chưa có gói thì ghi; sau đó đọc trước gói của các app hay mở; ổ không quay
+//!                        # (SSD) thì không làm gì. --now, --window như `record` (để thử tay)
 //! tre-prefetch record [--now] [--window GIÂY]   # ghi tới GIÂY (90) giây sau khi vào phiên
 //! tre-prefetch replay    # đọc trước theo gói
 //! tre-prefetch apps      # dịch vụ đọc trước theo từng app (tre-prefetch-apps.socket, xem apps.rs)
@@ -33,14 +35,18 @@ mod record;
 mod replay;
 
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const STATE_DIR: &str = "/var/lib/tre/prefetch";
 const PACK: &str = "/var/lib/tre/prefetch/pack";
 const LAST_REPLAY: &str = "/var/lib/tre/prefetch/last-replay";
-/// Gói cũ hơn chừng này thì ghi lại (thói quen, app tự khởi động đổi dần).
+/// Gói cũ hơn chừng này thì ghi lại dù vẫn khớp với đĩa (thói quen, app tự khởi động đổi dần).
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
-/// Lúc đọc trước mà quá chừng này số file, hay số byte của gói, đã đổi (sau khi cập nhật máy) thì
-/// lần sau ghi lại (`replay::Report::too_stale`).
+/// Gói của app: lúc đọc trước mà quá chừng này số file, hay số byte của gói, đã đổi (app được cập nhật)
+/// thì lần mở sau ghi lại (`replay::Report::too_stale`).
 const MAX_STALE: f64 = 0.25;
 const WINDOW: Duration = Duration::from_secs(90);
 /// Lúc khởi động, giai đoạn này của gói lúc vào phiên (file cần từ 30 giây sau khi vào phiên) được đọc
@@ -49,7 +55,8 @@ const WINDOW: Duration = Duration::from_secs(90);
 const LATE_PHASE: u8 = 3;
 const GIVE_UP: Duration = Duration::from_secs(20 * 60);
 
-const USAGE: &str = "Cách dùng: tre-prefetch boot | record [--now] [--window GIÂY] | replay | apps | launch PID APP | status | forget [APP|--apps]";
+const USAGE: &str =
+    "Cách dùng: tre-prefetch boot [--now] [--window GIÂY] | record [--now] [--window GIÂY] | replay | apps | launch PID APP | status | forget [APP|--apps]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -61,7 +68,7 @@ fn main() {
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     }
     let code = match args.first().map(String::as_str) {
-        Some("boot") => boot(),
+        Some("boot") => boot(&args[1..]),
         Some("record") => record_cmd(&args[1..]),
         Some("replay") => replay_cmd(),
         Some("apps") => apps_cmd(),
@@ -81,55 +88,97 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
-fn boot() -> i32 {
+fn boot(args: &[String]) -> i32 {
+    let Some((now, window)) = record_args(args) else { return 2 };
     if !system::root_is_rotational() {
         println!("Ổ chứa / không phải ổ quay: không cần đọc trước.");
         return 0;
     }
-    match load_pack() {
-        Some((entries, age)) if age < MAX_AGE => {
-            // Phần của màn hình đăng nhập, phần cần trong 30 giây đầu sau khi vào phiên, gói của các app
-            // hay mở, rồi phần còn lại.
-            let (greeter, rest): (Vec<pack::Entry>, Vec<pack::Entry>) = entries.iter().cloned().partition(|e| e.phase == pack::GREETER);
-            let (early, late): (Vec<pack::Entry>, Vec<pack::Entry>) = rest.into_iter().partition(|e| e.phase < LATE_PHASE);
-            // Màn hình đăng nhập đang chờ đúng các file này (driver đồ hoạ): đọc ở mức ưu tiên thường như
-            // chính nó đọc. Ở mức thấp nhất thì phải nhường đĩa cho các dịch vụ đang khởi động: trên
-            // lapHP phần này không làm màn đăng nhập nạp driver nhanh hơn (9,4 giây thành 9,0).
-            set_io_priority(false);
-            let mut report = replay::replay(&greeter);
-            log_replay(Some("màn hình đăng nhập"), &report);
-            set_io_priority(true);
-            if !report.short_of_memory {
-                let part = replay::replay(&early);
-                log_replay(Some("tới 30 giây sau khi vào phiên"), &part);
-                report.add(part);
-            }
-            if !report.short_of_memory {
-                preload_favorites();
-                set_io_priority(true);
-                let part = replay::replay(&late);
-                log_replay(Some("từ 30 giây sau khi vào phiên"), &part);
-                report.add(part);
-            }
-            save_last_replay(&report);
-            if report.too_stale(&entries) {
-                println!("Nhiều file đã đổi kể từ lúc ghi: lần khởi động sau ghi lại.");
-                let _ = std::fs::remove_file(PACK);
-            }
+    let Some((entries, age)) = load_pack() else {
+        let code = run_record(now, window);
+        preload_favorites();
+        return code;
+    };
+    // Ghi lại phiên này ngay từ bây giờ, cùng lúc đọc trước (trước khi màn hình đăng nhập mở file):
+    // gói mà khác với đĩa thì lưu luôn bản ghi này. Trước đây gói cũ chỉ bị xoá, lần khởi động sau mới
+    // ghi, mà lần đó không có gì để đọc trước: sau một lần cập nhật máy có hai lần vào phiên chậm (lapHP:
+    // thanh bar 3,5 rồi 3,9 giây sau khi compositor chạy; có gói mới thì 1,0 giây).
+    let stop = Arc::new(AtomicBool::new(false));
+    let opts = record_options(now, window, stop.clone());
+    let recorder = std::thread::Builder::new().name("record".into()).spawn(move || {
+        set_io_priority(true);
+        record::record(&opts)
+    });
+    if let Err(e) = &recorder {
+        println!("Không ghi được cùng lúc với đọc trước: {e}");
+    }
+    let report = replay_pack(&entries);
+    save_last_replay(&report);
+    let Ok(recorder) = recorder else { return 0 };
+    match refresh_reason(&report, age) {
+        None => {
+            stop.store(true, Ordering::Relaxed);
+            let _ = recorder.join();
+            println!("Gói khớp với đĩa: giữ nguyên, không ghi lại.");
             0
         }
-        Some(_) => {
-            println!("Gói đã cũ: ghi lại.");
-            let code = run_record(false, WINDOW);
-            preload_favorites();
-            code
-        }
-        None => {
-            let code = run_record(false, WINDOW);
-            preload_favorites();
-            code
+        Some(why) => {
+            println!("{why}: ghi lại gói ngay lần khởi động này, tới {} giây sau khi vào phiên.", window.as_secs());
+            match recorder.join() {
+                Ok(Ok(entries)) => save_recording(entries),
+                Ok(Err(e)) => {
+                    println!("{e} Giữ gói cũ.");
+                    1
+                }
+                Err(_) => {
+                    println!("Luồng ghi dừng vì lỗi: giữ gói cũ.");
+                    1
+                }
+            }
         }
     }
+}
+
+/// Đọc trước theo gói lúc vào phiên: phần của màn hình đăng nhập, phần cần trong 30 giây đầu sau khi
+/// vào phiên, gói của các app hay mở, rồi phần còn lại. Thôi khi máy thiếu RAM.
+#[cfg(target_os = "linux")]
+fn replay_pack(entries: &[pack::Entry]) -> replay::Report {
+    let (greeter, rest): (Vec<pack::Entry>, Vec<pack::Entry>) = entries.iter().cloned().partition(|e| e.phase == pack::GREETER);
+    let (early, late): (Vec<pack::Entry>, Vec<pack::Entry>) = rest.into_iter().partition(|e| e.phase < LATE_PHASE);
+    // Màn hình đăng nhập đang chờ đúng các file này (driver đồ hoạ): đọc ở mức ưu tiên thường như
+    // chính nó đọc. Ở mức thấp nhất thì phải nhường đĩa cho các dịch vụ đang khởi động: trên
+    // lapHP phần này không làm màn đăng nhập nạp driver nhanh hơn (9,4 giây thành 9,0).
+    set_io_priority(false);
+    let mut report = replay::replay(&greeter);
+    log_replay(Some("màn hình đăng nhập"), &report);
+    set_io_priority(true);
+    if !report.short_of_memory {
+        let part = replay::replay(&early);
+        log_replay(Some("tới 30 giây sau khi vào phiên"), &part);
+        report.add(part);
+    }
+    if !report.short_of_memory {
+        preload_favorites();
+        set_io_priority(true);
+        let part = replay::replay(&late);
+        log_replay(Some("từ 30 giây sau khi vào phiên"), &part);
+        report.add(part);
+    }
+    report
+}
+
+/// Lý do ghi lại gói lúc vào phiên ngay lần khởi động này (`None`: giữ gói): gói đã ghi quá `MAX_AGE`,
+/// hay có file đã đổi hoặc không còn. Không chờ tới khi đổi nhiều: chương trình được cập nhật thì chính
+/// nó cần đọc lúc vào phiên (tre-desktop trên lapHP: 35 MB, 6% gói, gồm `tre` và `tre-bar`), mà ghi lại
+/// không tốn gì thêm vì đang ghi sẵn. Trên lapHP gần như lần khởi động nào cũng có file đổi (cơ sở dữ
+/// liệu, file trạng thái), nên gói luôn theo lần vào phiên gần nhất. Gói ghi lúc đĩa đã được đọc trước
+/// vẫn đúng: trang của file ánh xạ mà không ai chạm tới bị bỏ (record.rs).
+#[cfg(target_os = "linux")]
+fn refresh_reason(report: &replay::Report, age: Duration) -> Option<String> {
+    if age >= MAX_AGE {
+        return Some(format!("Gói đã ghi {} trước", ago(age)));
+    }
+    report.changed().then(|| format!("Gói khác với đĩa ({})", report.stale_text()))
 }
 
 /// Sau phần đầu của gói lúc vào phiên (hay sau khi ghi gói): đọc trước gói của các app hay mở
@@ -165,6 +214,14 @@ fn preload_favorites() {
 
 #[cfg(target_os = "linux")]
 fn record_cmd(args: &[String]) -> i32 {
+    let Some((now, window)) = record_args(args) else { return 2 };
+    run_record(now, window)
+}
+
+/// `[--now] [--window GIÂY]` của `boot` và `record`: coi như phiên bắt đầu ngay lúc này, ghi tới chừng
+/// này giây sau khi vào phiên. Sai thì báo lỗi, trả về `None`.
+#[cfg(target_os = "linux")]
+fn record_args(args: &[String]) -> Option<(bool, Duration)> {
     let mut now = false;
     let mut window = WINDOW;
     let mut it = args.iter();
@@ -175,16 +232,16 @@ fn record_cmd(args: &[String]) -> i32 {
                 Some(secs) => window = Duration::from_secs(secs),
                 None => {
                     eprintln!("--window cần số giây");
-                    return 2;
+                    return None;
                 }
             },
             other => {
                 eprintln!("Không hiểu tham số: {other}\n{USAGE}");
-                return 2;
+                return None;
             }
         }
     }
-    run_record(now, window)
+    Some((now, window))
 }
 
 #[cfg(target_os = "linux")]
@@ -204,15 +261,28 @@ fn replay_cmd() -> i32 {
 #[cfg(target_os = "linux")]
 fn run_record(now: bool, window: Duration) -> i32 {
     set_io_priority(true);
-    let opts = record::Options { now, window, give_up: GIVE_UP, skip_dir: STATE_DIR.into() };
     println!("Ghi lại các file được đọc tới {} giây sau khi vào phiên.", window.as_secs());
-    let mut entries = match record::record(&opts) {
-        Ok(e) => e,
+    match record::record(&record_options(now, window, Arc::default())) {
+        Ok(entries) => save_recording(entries),
         Err(e) => {
             println!("{e}");
-            return 1;
+            1
         }
-    };
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn record_options(now: bool, window: Duration, stop: Arc<AtomicBool>) -> record::Options {
+    record::Options { now, window, give_up: GIVE_UP, skip_dir: STATE_DIR.into(), stop }
+}
+
+/// Lưu bản ghi thành gói lúc vào phiên (giới hạn ở `max_bytes()`). Không thấy file nào thì không lưu.
+#[cfg(target_os = "linux")]
+fn save_recording(mut entries: Vec<pack::Entry>) -> i32 {
+    if entries.is_empty() {
+        println!("Không thấy file nào được đọc: không ghi gói.");
+        return 1;
+    }
     let before = entries.len();
     pack::cap(&mut entries, max_bytes());
     if entries.len() < before {
@@ -278,25 +348,25 @@ fn launch_cmd(args: &[String]) -> i32 {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn boot() -> i32 {
+fn boot(_: &[String]) -> i32 {
     eprintln!("tre-prefetch chỉ chạy trên Linux.");
     1
 }
 #[cfg(not(target_os = "linux"))]
 fn record_cmd(_: &[String]) -> i32 {
-    boot()
+    boot(&[])
 }
 #[cfg(not(target_os = "linux"))]
 fn replay_cmd() -> i32 {
-    boot()
+    boot(&[])
 }
 #[cfg(not(target_os = "linux"))]
 fn apps_cmd() -> i32 {
-    boot()
+    boot(&[])
 }
 #[cfg(not(target_os = "linux"))]
 fn launch_cmd(_: &[String]) -> i32 {
-    boot()
+    boot(&[])
 }
 
 fn status() -> i32 {
@@ -453,5 +523,23 @@ fn ago(d: Duration) -> String {
         120..7200 => format!("{} phút", s / 60),
         7200..172_800 => format!("{} giờ", s / 3600),
         _ => format!("{} ngày", s / 86400),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_boot_pack_is_rerecorded_at_once_when_it_differs_from_disk_or_is_old() {
+        let fresh = Duration::from_secs(3600);
+        let same = replay::Report { files: 8000, bytes: 573 << 20, ..Default::default() };
+        assert_eq!(refresh_reason(&same, fresh), None);
+        // Sau khi cài tre-desktop mới: tre và tre-bar đổi.
+        let updated = replay::Report { stale: 2, stale_bytes: 18 << 20, ..Default::default() };
+        assert_eq!(refresh_reason(&updated, fresh).as_deref(), Some("Gói khác với đĩa (2 file đã đổi (18.0 MB, vẫn đọc), 0 file không còn)"));
+        let gone = replay::Report { missing: 1, skipped_bytes: 4096, ..Default::default() };
+        assert!(refresh_reason(&gone, fresh).is_some());
+        assert_eq!(refresh_reason(&same, MAX_AGE).as_deref(), Some("Gói đã ghi 30 ngày trước"));
     }
 }

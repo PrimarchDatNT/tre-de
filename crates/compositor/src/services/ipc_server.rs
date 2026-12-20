@@ -61,11 +61,17 @@ impl Comp {
         let Ok(mut writer) = stream.try_clone() else { return };
         let id = self.ipc.next_client;
         self.ipc.next_client += 1;
-        // Gửi ngay trạng thái hiện tại cho bar vừa kết nối.
-        if writer.write_all(ipc::encode(&self.ipc_state()).as_bytes()).is_err() {
-            return;
+        // Gửi ngay trạng thái hiện tại cho bar vừa kết nối. Client đã đóng thì ghi lỗi: script gửi một
+        // lệnh rồi đóng ngay, trước khi trạng thái tới (`greeting_fails_but_command_is_read`). Lệnh nó
+        // đã gửi vẫn nằm chờ trong socket nên vẫn đọc và làm; chỉ không gửi gì cho nó nữa. Trước đây
+        // bỏ luôn kết nối: lệnh mất mà không báo gì, trông y như lúc màn hình đang khoá.
+        // Lỗi khác (đầy bộ đệm…) thì bỏ kết nối như cũ: bar thấy mất kết nối sẽ nối lại, thay vì
+        // còn nối mà không bao giờ nhận trạng thái.
+        match writer.write_all(ipc::encode(&self.ipc_state()).as_bytes()) {
+            Ok(()) => self.ipc.clients.push((id, writer)),
+            Err(e) if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => {}
+            Err(_) => return,
         }
-        self.ipc.clients.push((id, writer));
 
         let mut lines = ipc::LineBuffer::default();
         let source = Generic::new(stream, Interest::READ, LoopMode::Level);
@@ -316,5 +322,28 @@ impl Comp {
             }
         }
         self.arrange();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    /// Điều `add_ipc_client` dựa vào: client gửi một lệnh rồi đóng ngay thì compositor ghi trạng thái
+    /// cho nó bị lỗi, nhưng lệnh nó đã gửi vẫn đọc được, rồi mới tới hết dữ liệu.
+    #[test]
+    fn greeting_fails_but_command_is_read() {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        client.write_all(ipc::encode(&ipc::Command::Terminal).as_bytes()).unwrap();
+        drop(client);
+        let mut writer = server.try_clone().unwrap();
+        let err = writer.write_all(b"{\"desk\":1}\n").expect_err("ghi cho client đã đóng phải lỗi");
+        assert_eq!(err.kind(), ErrorKind::BrokenPipe);
+        let mut got = String::new();
+        (&server).read_to_string(&mut got).unwrap();
+        let mut lines = ipc::LineBuffer::default();
+        let cmds: Vec<_> = lines.push(got.as_bytes()).iter().filter_map(|l| ipc::decode::<ipc::Command>(l)).collect();
+        assert_eq!(cmds, [ipc::Command::Terminal]);
     }
 }

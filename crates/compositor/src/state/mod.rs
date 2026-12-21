@@ -33,6 +33,7 @@ use smithay::reexports::wayland_server::{Display, DisplayHandle};
 use smithay::utils::{Logical, Point};
 use smithay::wayland::compositor::{CompositorClientState, CompositorState};
 use smithay::wayland::output::OutputManagerState;
+use smithay::wayland::pointer_gestures::PointerGesturesState;
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
 use smithay::wayland::shell::xdg::XdgShellState;
@@ -276,6 +277,9 @@ impl Comp {
         // App xin đưa cửa sổ ra trước (bấm biểu tượng ở khay, mở lại app đang chạy…): `state::launch`.
         let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
         let xdg_foreign_state = XdgForeignState::new::<Self>(&dh);
+        // Gwenview luôn tạo đối tượng pointer-gestures; thiếu global thì proxy null và nó chết SIGSEGV
+        // khi huỷ (WaylandGestures). Chỉ quảng bá global, chưa chuyển cử chỉ touchpad cho app.
+        PointerGesturesState::new::<Self>(&dh);
         // Nhãn cửa sổ (xdg-toplevel-tag): chưa dùng, nhưng thiếu nó thì Spectacle trên KWindowSystem
         // 6.31 chết lúc mở màn chọn vùng (`wayland::xdg_toplevel_tag`).
         XdgToplevelTagManager::new::<Self>(&dh);

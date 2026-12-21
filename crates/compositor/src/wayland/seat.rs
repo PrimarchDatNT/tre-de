@@ -16,7 +16,8 @@ use smithay::wayland::selection::ext_data_control::{DataControlHandler as ExtDat
 use smithay::wayland::selection::primary_selection::{PrimarySelectionHandler, PrimarySelectionState, set_primary_focus};
 use smithay::wayland::selection::wlr_data_control::{DataControlHandler as WlrDataControlHandler, DataControlState as WlrDataControlState};
 use smithay::{
-    delegate_data_control, delegate_data_device, delegate_ext_data_control, delegate_primary_selection, delegate_seat,
+    delegate_data_control, delegate_data_device, delegate_ext_data_control, delegate_pointer_gestures, delegate_primary_selection,
+    delegate_seat,
 };
 
 use crate::render::cursor::DndIcon;
@@ -48,6 +49,8 @@ impl SeatHandler for Comp {
 }
 
 delegate_seat!(Comp);
+// Chỉ quảng bá global (Gwenview chết nếu thiếu); không gửi sự kiện cử chỉ cho app.
+delegate_pointer_gestures!(Comp);
 
 impl SelectionHandler for Comp {
     type SelectionUserData = ();

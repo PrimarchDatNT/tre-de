@@ -876,6 +876,9 @@ code của niri.
   tiêu đề và thanh bar (`wayland/xdg_shell.rs`, `keeps_initial_fullscreen`).
 - xdg-toplevel-tag: nhận nhãn cửa sổ app gửi (chưa dùng). Phải có vì KWindowSystem 6.31 gửi nhãn
   mà không kiểm compositor có giao thức này không: thiếu nó Spectacle chết lúc mở màn chọn vùng.
+- pointer-gestures: chỉ quảng bá global, chưa chuyển cử chỉ touchpad cho app. Phải có vì Gwenview
+  26.12 luôn tạo đối tượng của giao thức này: thiếu nó Gwenview chết (SIGSEGV) khi đóng cửa sổ hay
+  sang ảnh khác (0.64.3).
 - xdg-activation: app xin đưa cửa sổ ra trước thì sang desktop chứa nó và chọn nó, nhưng chỉ khi
   người dùng muốn (vừa bấm vào thanh bar, app mở từ menu ứng dụng, hoặc app đang giữ bàn phím),
   để app không tự giành bàn phím (`state/launch.rs`).

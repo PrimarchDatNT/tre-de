@@ -47,6 +47,10 @@ for base in "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_STATE_HOME:-$HOME/.local/
     fi
 done
 
+# Phiên TRE trước bị sập thì tre-session.target (và graphical-session.target) còn bật với biến môi
+# trường cũ: tắt đi, compositor bật lại khi đã chuyển biến mới cho systemd.
+systemctl --user stop tre-session.target >/dev/null 2>&1
+
 log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/tre"
 mkdir -p "$log_dir"
 # Giữ log của lần chạy trước để xem lỗi nếu phiên vừa rồi bị sập.

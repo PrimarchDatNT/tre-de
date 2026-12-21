@@ -394,6 +394,14 @@ màu, bộ biểu tượng, con trỏ của giao diện KDE đang chọn, ví d�
 của nó: thiếu `QT_QPA_PLATFORMTHEME` thì nó báo giao diện sáng, Brave, Chromium, app Electron hiện màu
 sáng dù KDE đang dùng giao diện tối.
 
+Dịch vụ systemd của người dùng gắn với phiên đồ hoạ (`WantedBy=graphical-session.target`, vd dịch vụ
+tự viết chèn font cho Slack) chạy trong phiên TRE như trong Plasma (0.64.6): chuyển biến môi trường
+cho systemd xong, compositor bật `tre-session.target` (`/usr/lib/systemd/user`), target này kéo theo
+`graphical-session.target`; thoát phiên thì tắt nó, dịch vụ `PartOf=graphical-session.target` (portal…)
+dừng theo. Phiên trước bị sập thì `tre-session` tắt target cũ trước khi mở compositor. Trước 0.64.6
+không có target này nên những dịch vụ đó không bao giờ chạy trong phiên TRE. TRE không bật
+`xdg-desktop-autostart.target`: app tự khởi động vẫn do compositor mở (không mở hai lần).
+
 App GTK và app Wayland khác gõ tiếng Việt qua giao thức text-input v3. Chromium và app Electron
 (Slack, VS Code, Discord…) chạy Wayland với `--enable-wayland-ime` mặc định dùng text-input v1
 (KDE có, distro này không), nên cần thêm `--wayland-text-input-version=3`.

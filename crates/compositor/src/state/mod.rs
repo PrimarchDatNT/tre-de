@@ -154,6 +154,8 @@ pub struct Comp {
     pub last_divider_click: Option<(DividerRef, Instant)>,
     /// Cú bấm vừa rồi do compositor dùng (bấm vào khe), nên lần thả nút cũng không gửi cho app.
     pub swallow_release: bool,
+    /// Cử chỉ touchpad vừa bật màn hình: bỏ, không gửi cho app, tới lần kết thúc (`input::gestures`).
+    pub swallow_gesture: crate::input::gestures::Swallow,
     /// Phím âm lượng / độ sáng đang giữ và lặp lại.
     pub media_repeat: Option<crate::input::media::Repeat>,
     /// Đang giữ phím Super mà chưa bấm phím, nút chuột nào khác.
@@ -278,7 +280,7 @@ impl Comp {
         let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
         let xdg_foreign_state = XdgForeignState::new::<Self>(&dh);
         // Gwenview luôn tạo đối tượng pointer-gestures; thiếu global thì proxy null và nó chết SIGSEGV
-        // khi huỷ (WaylandGestures). Chỉ quảng bá global, chưa chuyển cử chỉ touchpad cho app.
+        // khi huỷ (WaylandGestures). Cử chỉ touchpad thật chuyển cho app ở `input::gestures`.
         PointerGesturesState::new::<Self>(&dh);
         // Nhãn cửa sổ (xdg-toplevel-tag): chưa dùng, nhưng thiếu nó thì Spectacle trên KWindowSystem
         // 6.31 chết lúc mở màn chọn vùng (`wayland::xdg_toplevel_tag`).
@@ -330,6 +332,7 @@ impl Comp {
             cursor: CursorShape::Default,
             last_divider_click: None,
             swallow_release: false,
+            swallow_gesture: Default::default(),
             media_repeat: None,
             super_alone: false,
             launcher_request: false,

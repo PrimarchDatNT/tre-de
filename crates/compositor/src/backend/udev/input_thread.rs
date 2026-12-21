@@ -26,8 +26,9 @@ use std::time::{Duration, Instant};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisRelativeDirection, AxisSource, ButtonState, Device, DeviceCapability, Event,
-    GestureBeginEvent, GestureHoldBeginEvent, GesturePinchBeginEvent, GestureSwipeBeginEvent, InputBackend,
-    InputEvent, KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent, PointerMotionAbsoluteEvent,
+    GestureBeginEvent, GestureEndEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
+    GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
+    InputBackend, InputEvent, KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent, PointerMotionAbsoluteEvent,
     PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent, TouchDownEvent, TouchEvent, TouchSlot, UnusedEvent,
 };
 use smithay::backend::libinput::LibinputInputBackend;
@@ -269,10 +270,15 @@ impl AbsolutePositionEvent<ThreadInput> for Ev<Touch> {
 }
 impl TouchDownEvent<ThreadInput> for Ev<Touch> {}
 
-/// Bắt đầu cử chỉ touchpad (chỉ lần bắt đầu: luồng chính dùng nó để bật màn hình).
+/// Bắt đầu cử chỉ touchpad (vuốt, chụm, giữ): số ngón.
 #[derive(Debug)]
 pub struct Gesture {
     fingers: u32,
+}
+impl Gesture {
+    fn copy<E: GestureBeginEvent<B>, B: InputBackend>(e: &E) -> Self {
+        Self { fingers: e.fingers() }
+    }
 }
 impl GestureBeginEvent<ThreadInput> for Ev<Gesture> {
     fn fingers(&self) -> u32 {
@@ -283,6 +289,74 @@ impl GestureSwipeBeginEvent<ThreadInput> for Ev<Gesture> {}
 impl GesturePinchBeginEvent<ThreadInput> for Ev<Gesture> {}
 impl GestureHoldBeginEvent<ThreadInput> for Ev<Gesture> {}
 
+/// Vuốt đang diễn ra: độ dời tâm các ngón so với lần trước.
+#[derive(Debug)]
+pub struct SwipeStep {
+    dx: f64,
+    dy: f64,
+}
+impl SwipeStep {
+    /// Chép từ sự kiện của backend `B` (libinput lúc chạy, `ThreadInput` trong test).
+    fn copy<B: InputBackend>(e: &B::GestureSwipeUpdateEvent) -> Self {
+        Self { dx: e.delta_x(), dy: e.delta_y() }
+    }
+}
+impl GestureSwipeUpdateEvent<ThreadInput> for Ev<SwipeStep> {
+    fn delta_x(&self) -> f64 {
+        self.data.dx
+    }
+    fn delta_y(&self) -> f64 {
+        self.data.dy
+    }
+}
+
+/// Chụm đang diễn ra: độ dời tâm, tỉ lệ so với lúc bắt đầu, góc xoay (độ) so với lần trước.
+#[derive(Debug)]
+pub struct PinchStep {
+    dx: f64,
+    dy: f64,
+    scale: f64,
+    rotation: f64,
+}
+impl PinchStep {
+    fn copy<B: InputBackend>(e: &B::GesturePinchUpdateEvent) -> Self {
+        Self { dx: e.delta_x(), dy: e.delta_y(), scale: e.scale(), rotation: e.rotation() }
+    }
+}
+impl GesturePinchUpdateEvent<ThreadInput> for Ev<PinchStep> {
+    fn delta_x(&self) -> f64 {
+        self.data.dx
+    }
+    fn delta_y(&self) -> f64 {
+        self.data.dy
+    }
+    fn scale(&self) -> f64 {
+        self.data.scale
+    }
+    fn rotation(&self) -> f64 {
+        self.data.rotation
+    }
+}
+
+/// Kết thúc cử chỉ (vuốt, chụm, giữ): `cancelled` khi libinput huỷ giữa chừng.
+#[derive(Debug)]
+pub struct GestureEnd {
+    cancelled: bool,
+}
+impl GestureEnd {
+    fn copy<E: GestureEndEvent<B>, B: InputBackend>(e: &E) -> Self {
+        Self { cancelled: e.cancelled() }
+    }
+}
+impl GestureEndEvent<ThreadInput> for Ev<GestureEnd> {
+    fn cancelled(&self) -> bool {
+        self.data.cancelled
+    }
+}
+impl GestureSwipeEndEvent<ThreadInput> for Ev<GestureEnd> {}
+impl GesturePinchEndEvent<ThreadInput> for Ev<GestureEnd> {}
+impl GestureHoldEndEvent<ThreadInput> for Ev<GestureEnd> {}
+
 impl InputBackend for ThreadInput {
     type Device = InputDevice;
     type KeyboardKeyEvent = Ev<Key>;
@@ -291,13 +365,13 @@ impl InputBackend for ThreadInput {
     type PointerMotionEvent = Ev<Motion>;
     type PointerMotionAbsoluteEvent = Ev<Abs>;
     type GestureSwipeBeginEvent = Ev<Gesture>;
-    type GestureSwipeUpdateEvent = UnusedEvent;
-    type GestureSwipeEndEvent = UnusedEvent;
+    type GestureSwipeUpdateEvent = Ev<SwipeStep>;
+    type GestureSwipeEndEvent = Ev<GestureEnd>;
     type GesturePinchBeginEvent = Ev<Gesture>;
-    type GesturePinchUpdateEvent = UnusedEvent;
-    type GesturePinchEndEvent = UnusedEvent;
+    type GesturePinchUpdateEvent = Ev<PinchStep>;
+    type GesturePinchEndEvent = Ev<GestureEnd>;
     type GestureHoldBeginEvent = Ev<Gesture>;
-    type GestureHoldEndEvent = UnusedEvent;
+    type GestureHoldEndEvent = Ev<GestureEnd>;
     type TouchDownEvent = Ev<Touch>;
     type TouchUpEvent = UnusedEvent;
     type TouchMotionEvent = UnusedEvent;
@@ -328,8 +402,8 @@ impl Devices {
     }
 }
 
-/// Chép sự kiện libinput thành sự kiện gửi được qua luồng. Sự kiện luồng chính không đọc (chạm và cử
-/// chỉ ngoài lần bắt đầu, bút vẽ, thêm / bớt thiết bị) thành `Special`: luồng chính vẫn tính là có
+/// Chép sự kiện libinput thành sự kiện gửi được qua luồng. Sự kiện luồng chính không đọc (chạm ngoài
+/// lần chạm đầu, bút vẽ, thêm / bớt thiết bị) thành `Special`: luồng chính vẫn tính là có
 /// người dùng máy (không tự khoá giữa lúc vẽ bằng bút) như khi libinput chạy ở luồng chính.
 fn convert(event: InputEvent<LibinputInputBackend>, devices: &mut Devices) -> InputEvent<ThreadInput> {
     fn ev<E: Event<LibinputInputBackend>, T>(e: &E, devices: &mut Devices, data: T) -> Ev<T> {
@@ -370,16 +444,36 @@ fn convert(event: InputEvent<LibinputInputBackend>, devices: &mut Devices) -> In
             InputEvent::TouchDown { event: ev(&e, devices, data) }
         }
         InputEvent::GestureSwipeBegin { event: e } => {
-            let data = Gesture { fingers: e.fingers() };
+            let data = Gesture::copy::<_, LibinputInputBackend>(&e);
             InputEvent::GestureSwipeBegin { event: ev(&e, devices, data) }
         }
+        InputEvent::GestureSwipeUpdate { event: e } => {
+            let data = SwipeStep::copy::<LibinputInputBackend>(&e);
+            InputEvent::GestureSwipeUpdate { event: ev(&e, devices, data) }
+        }
+        InputEvent::GestureSwipeEnd { event: e } => {
+            let data = GestureEnd::copy::<_, LibinputInputBackend>(&e);
+            InputEvent::GestureSwipeEnd { event: ev(&e, devices, data) }
+        }
         InputEvent::GesturePinchBegin { event: e } => {
-            let data = Gesture { fingers: e.fingers() };
+            let data = Gesture::copy::<_, LibinputInputBackend>(&e);
             InputEvent::GesturePinchBegin { event: ev(&e, devices, data) }
         }
+        InputEvent::GesturePinchUpdate { event: e } => {
+            let data = PinchStep::copy::<LibinputInputBackend>(&e);
+            InputEvent::GesturePinchUpdate { event: ev(&e, devices, data) }
+        }
+        InputEvent::GesturePinchEnd { event: e } => {
+            let data = GestureEnd::copy::<_, LibinputInputBackend>(&e);
+            InputEvent::GesturePinchEnd { event: ev(&e, devices, data) }
+        }
         InputEvent::GestureHoldBegin { event: e } => {
-            let data = Gesture { fingers: e.fingers() };
+            let data = Gesture::copy::<_, LibinputInputBackend>(&e);
             InputEvent::GestureHoldBegin { event: ev(&e, devices, data) }
+        }
+        InputEvent::GestureHoldEnd { event: e } => {
+            let data = GestureEnd::copy::<_, LibinputInputBackend>(&e);
+            InputEvent::GestureHoldEnd { event: ev(&e, devices, data) }
         }
         _ => InputEvent::Special(()),
     }
@@ -738,9 +832,45 @@ impl Follow {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use smithay::utils::Rectangle;
+
+    fn ev<T>(time: u64, data: T) -> Ev<T> {
+        Ev { time, device: InputDevice(Arc::new(DeviceInfo { id: "event0".into(), name: "touchpad".into(), caps: 0 })), data }
+    }
+
+    /// Đủ tám loại sự kiện cử chỉ, mỗi trường một giá trị riêng (cho test ở đây và ở `input::gestures`).
+    pub(crate) fn gesture_events() -> Vec<InputEvent<ThreadInput>> {
+        vec![
+            InputEvent::GestureSwipeBegin { event: ev(1_000, Gesture { fingers: 3 }) },
+            InputEvent::GestureSwipeUpdate { event: ev(2_000, SwipeStep { dx: 1.5, dy: -2.5 }) },
+            InputEvent::GestureSwipeEnd { event: ev(3_000, GestureEnd { cancelled: true }) },
+            InputEvent::GesturePinchBegin { event: ev(4_000, Gesture { fingers: 2 }) },
+            InputEvent::GesturePinchUpdate { event: ev(5_000, PinchStep { dx: 0.25, dy: 0.75, scale: 1.25, rotation: -30.0 }) },
+            InputEvent::GesturePinchEnd { event: ev(6_000, GestureEnd { cancelled: false }) },
+            InputEvent::GestureHoldBegin { event: ev(7_000, Gesture { fingers: 4 }) },
+            InputEvent::GestureHoldEnd { event: ev(8_000, GestureEnd { cancelled: true }) },
+        ]
+    }
+
+    #[test]
+    fn gesture_data_survives_the_copy_between_threads() {
+        let mut events = gesture_events().into_iter();
+        let Some(InputEvent::GestureSwipeBegin { event }) = events.next() else { panic!() };
+        assert_eq!((Gesture::copy::<_, ThreadInput>(&event).fingers, event.time()), (3, 1_000));
+        let Some(InputEvent::GestureSwipeUpdate { event }) = events.next() else { panic!() };
+        let d = SwipeStep::copy::<ThreadInput>(&event);
+        assert_eq!((d.dx, d.dy), (1.5, -2.5));
+        let Some(InputEvent::GestureSwipeEnd { event }) = events.next() else { panic!() };
+        assert!(GestureEnd::copy::<_, ThreadInput>(&event).cancelled);
+        events.next();
+        let Some(InputEvent::GesturePinchUpdate { event }) = events.next() else { panic!() };
+        let d = PinchStep::copy::<ThreadInput>(&event);
+        assert_eq!((d.dx, d.dy, d.scale, d.rotation), (0.25, 0.75, 1.25, -30.0));
+        let Some(InputEvent::GesturePinchEnd { event }) = events.next() else { panic!() };
+        assert!(!GestureEnd::copy::<_, ThreadInput>(&event).cancelled);
+    }
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle32 {
         Rectangle::new((x, y).into(), (w, h).into())

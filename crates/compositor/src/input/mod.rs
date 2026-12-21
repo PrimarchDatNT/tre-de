@@ -7,6 +7,7 @@
 //! - `media`: phím âm lượng, độ sáng, phát nhạc.
 
 pub mod actions;
+pub mod gestures;
 pub mod grabs;
 pub mod keys;
 pub mod media;
@@ -30,8 +31,18 @@ use crate::state::Comp;
 
 impl Comp {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        let was_off = self.screens_off;
         self.wake_on_input(&event);
+        let woke = was_off && !self.screens_off;
         self.note_activity();
+        // Cử chỉ touchpad: chuyển cho app (qua pointer-gestures), không phải việc của compositor. Nó
+        // không đổi gì trên màn hình của compositor (mỗi giây tới ~100 bước): chỉ vẽ lại khi nó vừa bật màn hình.
+        if self.forward_gesture(&event, woke) {
+            if woke {
+                self.queue_redraw();
+            }
+            return;
+        }
         // Con trỏ di chuyển, nút trên thanh tiêu đề sáng lên, phím tắt đổi desktop…: vẽ lại.
         self.queue_redraw();
         match event {

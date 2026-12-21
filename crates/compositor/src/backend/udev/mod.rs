@@ -9,7 +9,7 @@
 mod capture;
 mod connectors;
 mod frames;
-mod input_thread;
+pub(crate) mod input_thread;
 mod realtime;
 mod upload;
 mod watchdog;

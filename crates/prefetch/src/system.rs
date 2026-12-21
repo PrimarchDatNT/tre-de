@@ -93,6 +93,19 @@ pub fn greeter_uids() -> Vec<u32> {
     uids
 }
 
+/// Máy còn đang khởi động (`systemctl is-system-running` in `initializing` hay `starting`).
+/// Không chạy được lệnh thì coi là không.
+pub fn is_booting() -> bool {
+    std::process::Command::new("systemctl")
+        .arg("is-system-running")
+        .output()
+        .is_ok_and(|o| booting_state(&String::from_utf8_lossy(&o.stdout)))
+}
+
+fn booting_state(state: &str) -> bool {
+    matches!(state.trim(), "initializing" | "starting")
+}
+
 /// Ổ chứa `/` là ổ quay (ổ cứng cơ): `queue/rotational` của nó, phân vùng thì của ổ chứa phân vùng.
 /// Không biết chắc thì coi là không.
 pub fn root_is_rotational() -> bool {
@@ -204,6 +217,12 @@ mod tests {
         assert_eq!(greeter_uid(greeter), Some(954));
         assert_eq!(greeter_uid("UID=1000\nUSER=datnt\nCLASS=user\n"), None);
         assert_eq!(greeter_uid("CLASS=greeter\n"), None);
+    }
+
+    #[test]
+    fn the_system_is_booting_in_initializing_or_starting() {
+        assert!(booting_state("starting\n") && booting_state("initializing"));
+        assert!(!booting_state("running\n") && !booting_state("degraded") && !booting_state(""));
     }
 
     #[test]

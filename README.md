@@ -507,7 +507,12 @@ lần khởi động đầu sau khi cài 0.64.0 (30 file đã đổi, 73,5 MB, v
 do chương trình khác màn hình đăng nhập mở lần đầu hơn 10 giây trước khi vào phiên (dịch vụ chạy nền từ
 lúc bật máy) chỉ vào gói nếu được mở lại sau khi vào phiên: trên lapHP, vào phiên 7 phút sau khi bật
 máy, Hermes (322 MB), nhật ký hệ thống (106 MB) và tailscaled (29 MB) đã chiếm phần đọc trước tới 10
-giây sau khi vào phiên (675 MB thay vì 198 MB).
+giây sau khi vào phiên (675 MB thay vì 198 MB). Từ 0.64.2: ghi cùng lúc với đọc trước thì với file đọc
+bằng `read()` không phân biệt được đoạn phiên đọc với đoạn vừa đọc trước, nên đoạn thừa của gói cũ được
+ghi lại mãi; gói lớn hơn 1,25 lần cỡ ở lần ghi nguội gần nhất (`/var/lib/tre/prefetch/cold-bytes`) thì
+lần khởi động đó không đọc trước mà ghi nguội. Máy tự đăng nhập vẫn ghi được gói lúc khởi động (kiểm
+"phiên bắt đầu trước lúc ghi" chỉ áp dụng khi máy đã khởi động xong), và file màn đăng nhập mở trước lần
+hỏi logind đầu tiên vẫn vào phần của màn đăng nhập.
 Phần đọc trước nằm trong bộ nhớ đệm (cột `buff/cache` của `free`), kernel bỏ được
 bất cứ lúc nào, nên không chiếm RAM của app; nhưng máy đang thiếu RAM thì đọc thêm chỉ đẩy ra những thứ
 đang được dùng. Nên từ 0.40.0 mỗi lần đọc trước (lúc vào phiên và lúc mở app) đọc nhiều nhất nửa phần

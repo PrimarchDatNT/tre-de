@@ -54,10 +54,15 @@ const LATE_START: f64 = 10.0;
 pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
     let started = system::monotonic();
     let started_wall = SystemTime::now();
+    // Máy còn đang khởi động lúc bắt đầu ghi: phiên bắt đầu trước đó là đăng nhập tự động, không phải dịch vụ chạy lại.
+    let booting = system::is_booting();
     let fan = watch()?;
     let mut first_open: HashMap<PathBuf, f64> = HashMap::new();
     // Lần mở đầu tiên từ lúc phiên bắt đầu (file đã mở từ trước đó vẫn được tính lại ở đây).
     let mut after_login: HashMap<PathBuf, f64> = HashMap::new();
+    // Lần mở gần nhất của mỗi file khi chưa biết phiên: logind chỉ báo phiên sau chừng 1 giây, mốc phiên khi đó
+    // đã ở quá khứ, những lần mở từ mốc tới lúc báo được bù vào `after_login` (`backfill_after_login`).
+    let mut last_open: HashMap<PathBuf, f64> = HashMap::new();
     let mut order: Vec<PathBuf> = Vec::new();
     let mut session = opts.now.then_some(started);
     let mut checked = 0.0;
@@ -69,16 +74,18 @@ pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
     let mut usage = Usage::new();
     // Xem bảng trang của mọi tiến trình mỗi `BOOT_SCAN` giây, khi có file mới được mở từ lần trước.
     let (mut scanned_at, mut scanned_files) = (f64::MIN, 0);
-    // File màn hình đăng nhập mở (user của phiên logind `greeter`, hỏi lại mỗi giây tới khi vào phiên).
-    let mut greeter_files: HashSet<PathBuf> = HashSet::new();
-    let mut greeters: Vec<u32> = Vec::new();
+    // User đã mở mỗi file khi chưa vào phiên, và mọi user của phiên logind `greeter` từng thấy (hỏi lại mỗi
+    // giây tới khi vào phiên): file màn hình đăng nhập mở là file có người mở thuộc tập sau.
+    // Giới hạn: tiến trình đã thoát trước lúc đọc sự kiện thì không biết user (`uid_of`), file đó không gắn được.
+    let mut openers: HashMap<PathBuf, HashSet<u32>> = HashMap::new();
+    let mut greeters: HashSet<u32> = HashSet::new();
     loop {
         if opts.stop.load(Ordering::Relaxed) {
             return Err("Thôi ghi.".into());
         }
         let now = system::monotonic();
         if session.is_none() && now - checked >= 1.0 {
-            greeters = system::greeter_uids();
+            greeters.extend(system::greeter_uids());
         }
         if first_open.len() != scanned_files && now - scanned_at >= BOOT_SCAN {
             (scanned_at, scanned_files) = (now, first_open.len());
@@ -90,12 +97,13 @@ pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
             checked = now;
             session = system::session_start();
             if let Some(s) = session {
-                if started_too_late(s, started) {
+                if started_too_late(s, started, booting) {
                     return Err(format!(
                         "Phiên đã bắt đầu từ {s:.0} giây sau khi bật máy, trước lúc bắt đầu ghi ({started:.0}): không ghi \
                          (chỉ ghi được từ lúc khởi động)."
                     ));
                 }
+                backfill_after_login(&last_open, s, &mut after_login);
                 println!("Phiên bắt đầu lúc {s:.1} giây sau khi bật máy; ghi thêm {} giây.", opts.window.as_secs());
             }
         }
@@ -115,8 +123,11 @@ pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
         let before_login = session.is_none();
         let logged_in = session.is_some_and(|s| now >= s);
         drain(&fan, &mut buf, own, &mut overflow, |pid, path| {
-            if before_login && !greeters.is_empty() && uid_of(pid).is_some_and(|u| greeters.contains(&u)) {
-                greeter_files.insert(path.clone());
+            if before_login {
+                if let Some(u) = uid_of(pid) {
+                    openers.entry(path.clone()).or_default().insert(u);
+                }
+                last_open.insert(path.clone(), now);
             }
             if logged_in {
                 after_login.entry(path.clone()).or_insert(now);
@@ -132,6 +143,7 @@ pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
         println!("fanotify tràn hàng đợi: thiếu vài file.");
     }
     let start = session.unwrap_or(started);
+    let greeter_files = greeter_files_of(&openers, &greeters);
     let phase_of = |p: &Path| boot_phase(first_open[p], after_login.get(p).copied(), start, greeter_files.contains(p));
     Ok(entries_of(&order, phase_of, &opts.skip_dir, started_wall, &usage))
 }
@@ -154,9 +166,26 @@ fn boot_phase(first: f64, after_login: Option<f64>, session: f64, greeter: bool)
     after_login.map(|t| pack::phase(t - session))
 }
 
-/// Phiên bắt đầu lúc `session` (giây sau khi bật máy), quá `LATE_START` trước lúc bắt đầu ghi `started`.
-fn started_too_late(session: f64, started: f64) -> bool {
-    session + LATE_START < started
+/// Chép vào `after_login` lần mở gần nhất của các file mở từ lúc phiên bắt đầu `session` (đã ở quá khứ
+/// khi logind báo); file đã có ở đó thì giữ lần mở sớm hơn.
+fn backfill_after_login(last_open: &HashMap<PathBuf, f64>, session: f64, after_login: &mut HashMap<PathBuf, f64>) {
+    for (p, &t) in last_open {
+        if t >= session {
+            after_login.entry(p.clone()).or_insert(t);
+        }
+    }
+}
+
+/// File có người mở là user của màn hình đăng nhập (`greeters`).
+fn greeter_files_of(openers: &HashMap<PathBuf, HashSet<u32>>, greeters: &HashSet<u32>) -> HashSet<PathBuf> {
+    openers.iter().filter(|(_, us)| !us.is_disjoint(greeters)).map(|(p, _)| p.clone()).collect()
+}
+
+/// Phiên bắt đầu lúc `session` (giây sau khi bật máy), quá `LATE_START` trước lúc bắt đầu ghi `started`
+/// (dịch vụ chạy lại giữa phiên). Máy còn đang khởi động (`booting`) thì không: đăng nhập tự động có thể
+/// bắt đầu phiên trước cả dịch vụ, và không ghi thì không bao giờ có gói.
+fn started_too_late(session: f64, started: f64, booting: bool) -> bool {
+    !booting && session + LATE_START < started
 }
 
 /// Chủ của tiến trình (đã thoát thì không biết).
@@ -636,12 +665,51 @@ mod tests {
     #[test]
     fn a_session_that_began_well_before_recording_is_not_recorded() {
         // Lúc khởi động: dịch vụ chạy ở giây 17, người dùng vào phiên ở giây 89.
-        assert!(!started_too_late(89.0, 17.0));
+        assert!(!started_too_late(89.0, 17.0, false));
         // Đăng nhập tự động ngay trước khi dịch vụ chạy: lỡ vài giây, vẫn ghi.
-        assert!(!started_too_late(15.0, 17.0));
-        assert!(!started_too_late(7.0, 17.0), "đúng LATE_START: còn ghi");
+        assert!(!started_too_late(15.0, 17.0, false));
+        assert!(!started_too_late(7.0, 17.0, false), "đúng LATE_START: còn ghi");
         // Chạy lại dịch vụ giữa phiên (vào phiên từ giây 89, giờ là giây 3600): không ghi.
-        assert!(started_too_late(89.0, 3600.0));
+        assert!(started_too_late(89.0, 3600.0, false));
+    }
+
+    #[test]
+    fn autologin_before_the_service_during_boot_is_still_recorded() {
+        // Phiên bắt đầu giây 5, dịch vụ chạy giây 40, máy còn đang khởi động: vẫn ghi.
+        assert!(!started_too_late(5.0, 40.0, true));
+        assert!(started_too_late(5.0, 40.0, false));
+    }
+
+    #[test]
+    fn opens_between_session_start_and_its_detection_count_after_login() {
+        let p = |s: &str| PathBuf::from(s);
+        let last: HashMap<PathBuf, f64> =
+            [(p("/lib/tre"), 430.3), (p("/lib/cũ"), 100.0), (p("/lib/đúng-mốc"), 430.0)].into();
+        let mut after: HashMap<PathBuf, f64> = [(p("/lib/đúng-mốc"), 429.0)].into();
+        backfill_after_login(&last, 430.0, &mut after);
+        assert_eq!(after.get(&p("/lib/tre")), Some(&430.3));
+        assert_eq!(after.get(&p("/lib/cũ")), None);
+        assert_eq!(after.get(&p("/lib/đúng-mốc")), Some(&429.0), "giữ lần sớm hơn");
+        // Thư viện dịch vụ nền mở từ giây 60, mở lại ở 430.3: vào gói theo lần đó.
+        assert_eq!(boot_phase(60.0, after.get(&p("/lib/tre")).copied(), 430.0, false), Some(1));
+    }
+
+    #[test]
+    fn greeter_files_need_only_an_opener_from_any_greeter_uid_seen() {
+        let p = |s: &str| PathBuf::from(s);
+        let openers: HashMap<PathBuf, HashSet<u32>> = [
+            (p("/usr/lib/mesa"), [970].into()),
+            (p("/usr/lib/chung"), [0, 970].into()),
+            (p("/usr/lib/phiên"), [1000].into()),
+            (p("/usr/lib/nền"), [0].into()),
+        ]
+        .into();
+        // uid greeter 970 thấy ở lần hỏi đầu, 971 ở lần sau.
+        let got = greeter_files_of(&openers, &[970, 971].into());
+        let mut got: Vec<_> = got.into_iter().collect();
+        got.sort();
+        assert_eq!(got, [p("/usr/lib/chung"), p("/usr/lib/mesa")]);
+        assert!(greeter_files_of(&openers, &HashSet::new()).is_empty());
     }
 
     #[test]

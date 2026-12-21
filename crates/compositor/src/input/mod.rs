@@ -131,9 +131,11 @@ impl Comp {
                 let pointer = self.seat.get_pointer().expect("chuột");
                 let serial = SERIAL_COUNTER.next_serial();
                 let state = event.state();
-                // Bấm vào thanh bar: app vừa được bấm biểu tượng ở khay được đưa cửa sổ ra trước.
+                // Bấm vào thanh bar hay thông báo: mã kích hoạt mang chính cú bấm này được dùng (mako
+                // xin mã bằng cú bấm vào thông báo rồi đưa cho app). Chỉ cú bấm đó: app khác tự xin
+                // trong mấy giây sau (Telegram vừa mất bàn phím vì người dùng bấm tab khác) thì không.
                 if state == ButtonState::Pressed && self.top_layer_under(pointer.current_location()) {
-                    self.bar_clicked_at = Some(std::time::Instant::now());
+                    self.layer_press = Some(serial);
                 }
                 if event.button_code() == BTN_LEFT && self.divider_button(state) {
                     return; // cú bấm dành cho khe, không gửi cho app

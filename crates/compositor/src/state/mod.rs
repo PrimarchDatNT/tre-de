@@ -209,8 +209,12 @@ pub struct Comp {
     /// màn hình đó tắt thì tạm nằm ở màn hình chính, bật lại thì về (`Comp::outputs_changed`). Bề mặt
     /// không xin màn hình nào (thanh bar, bảng của nó, menu ứng dụng…) luôn theo màn hình chính.
     pub layer_homes: Vec<(smithay::desktop::LayerSurface, String)>,
-    /// Lần gần nhất người dùng bấm vào thanh bar (biểu tượng ở khay…).
-    pub bar_clicked_at: Option<std::time::Instant>,
+    /// Lần gần nhất người dùng bấm biểu tượng của app ở khay hay mục trong menu của nó (bar báo bằng
+    /// `TrayClicked`): app được đưa cửa sổ của nó ra trước trong chốc lát (`domain::activation`).
+    pub tray_clicked_at: Option<std::time::Instant>,
+    /// Serial của cú bấm chuột gần nhất vào thanh bar hay thông báo (layer-shell lớp Top / Overlay):
+    /// mã kích hoạt mang cú bấm đó (mako khi bấm thông báo) được dùng (`domain::activation`).
+    pub layer_press: Option<smithay::utils::Serial>,
     /// Số liệu khung hình, số lần app vẽ (`domain::stats`; `tre --stats`).
     pub stats: crate::domain::stats::FrameStats,
     /// Mở chương trình con (app, terminal, màn khoá…) và dọn khi chúng thoát.
@@ -357,7 +361,8 @@ impl Comp {
             xdg_foreign_state,
             orphan_layers: Vec::new(),
             layer_homes: Vec::new(),
-            bar_clicked_at: None,
+            tray_clicked_at: None,
+            layer_press: None,
             stats: crate::domain::stats::FrameStats::default(),
             launcher,
             night,

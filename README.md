@@ -881,8 +881,12 @@ code của niri.
   đánh thức màn hình. Phải có global vì Gwenview 26.12 luôn tạo đối tượng của
   giao thức này: thiếu nó Gwenview chết (SIGSEGV) khi đóng cửa sổ hay sang ảnh khác (0.64.3).
 - xdg-activation: app xin đưa cửa sổ ra trước thì sang desktop chứa nó và chọn nó, nhưng chỉ khi
-  người dùng muốn (vừa bấm vào thanh bar, app mở từ menu ứng dụng, hoặc app đang giữ bàn phím),
-  để app không tự giành bàn phím (`state/launch.rs`).
+  người dùng vừa làm gì cho nó: mở app từ menu ứng dụng, bấm biểu tượng của app ở khay (hay mục
+  trong menu của nó), bấm thông báo của nó, hoặc app xin bằng cú bấm / phím trong lúc đang được
+  dùng; để app không tự giành bàn phím (`domain/activation.rs`). Bấm tab hay desktop trên thanh bar
+  không cho app nào quyền gì: trước 0.64.5 mọi cú bấm vào thanh bar cho mọi app 3 giây, nên bấm tab
+  khác để rời Telegram rồi có tin mới là màn hình nhảy về Telegram. Mỗi lần app xin (cho hay không,
+  vì sao) được ghi vào `session.log` (dòng "Kích hoạt: …").
 - Khoá màn hình qua ext-session-lock: chỉ báo "đã khoá" khi mọi màn hình đã hiện khung che kín; chỉ
   chương trình đang giữ khoá mới mở được (chương trình khác xin mở hộ hoặc xin hiện màn khoá giả thì
   bị ngắt kết nối); tự khoá khi không dùng máy, tôn trọng idle-inhibit.

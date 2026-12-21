@@ -1,6 +1,7 @@
 //! Luật thuần và dữ liệu: không dùng Smithay, không chạy chương trình, chạy trên mọi hệ điều hành
 //! và có test.
 
+pub mod activation;
 pub mod apps;
 pub mod config;
 pub mod display_modes;

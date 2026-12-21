@@ -3,9 +3,9 @@
 //! nó, hiện lại nếu đang thu nhỏ, chọn nó.
 //!
 //! - xdg-activation: app xin đưa cửa sổ của nó ra trước (Slack khi bấm biểu tượng ở khay, bản thứ
-//!   hai của app giao việc cho bản đang chạy, app mở link…). Để app không tự giành bàn phím lúc
-//!   người dùng đang làm việc khác, chỉ đồng ý khi: mã do compositor cấp lúc mở app từ menu (còn
-//!   mới), người dùng vừa bấm vào thanh bar, hoặc app xin trong lúc nó đang giữ bàn phím.
+//!   hai của app giao việc cho bản đang chạy, app mở link, bấm thông báo…). Để app không tự giành
+//!   bàn phím lúc người dùng đang làm việc khác, chỉ đồng ý khi người dùng vừa làm gì cho nó: luật ở
+//!   `domain::activation`.
 //! - Mở app từ menu ứng dụng: app chỉ chạy một bản (Slack, Telegram, Discord…) đang mở thì bản vừa
 //!   mở giao việc cho bản đang chạy rồi thoát, không có cửa sổ mới: compositor đưa cửa sổ đang có ra
 //!   trước. App mở được nhiều cửa sổ (konsole, trình duyệt) vẫn mở cửa sổ mới như thường.
@@ -20,36 +20,36 @@ use smithay::input::Seat;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::wayland::xdg_activation::XdgActivationTokenData;
 
+use crate::domain::activation::{self, Allow};
 use crate::domain::apps::app_matches;
 use crate::state::Comp;
 use crate::state::surface::{client_pid, toplevel_app_id};
 
-/// Bấm vào thanh bar (biểu tượng ở khay…) rồi trong chừng này app được đưa cửa sổ ra trước.
-const BAR_CLICK_GRACE: Duration = Duration::from_secs(3);
-/// Mã kích hoạt dùng được trong chừng này kể từ lúc cấp.
-const TOKEN_TTL: Duration = Duration::from_secs(10);
 /// Sau khi mở app từ menu: cứ chừng này xem app đã mở cửa sổ mới hay đã giao việc cho bản đang
 /// chạy, tối đa `LAUNCH_WAIT`.
 const LAUNCH_CHECK_EVERY: Duration = Duration::from_millis(400);
 const LAUNCH_WAIT: Duration = Duration::from_secs(6);
 
 impl Comp {
-    /// Có cho app đưa cửa sổ ra trước theo mã này không (xem đầu file).
-    pub(crate) fn activation_allowed(&self, data: &XdgActivationTokenData) -> bool {
-        if data.timestamp.elapsed() > TOKEN_TTL {
-            return false;
-        }
-        // Mã compositor cấp khi mở app từ menu ứng dụng.
-        if data.client_id.is_none() {
-            return true;
-        }
-        if self.bar_clicked_at.is_some_and(|t| t.elapsed() < BAR_CLICK_GRACE) {
-            return true;
-        }
-        // App xin bằng một lần bấm phím / chuột của chính nó, sau lần bàn phím chuyển sang nó.
-        let Some((serial, seat)) = &data.serial else { return false };
-        let Some(keyboard) = Seat::<Self>::from_resource(seat).and_then(|s| s.get_keyboard()) else { return false };
-        keyboard.last_enter().is_some_and(|last| serial.is_no_older_than(&last))
+    /// Có cho app đưa cửa sổ ra trước theo mã này không, vì sao (luật ở `domain::activation`).
+    pub(crate) fn activation_allowed(&self, data: &XdgActivationTokenData) -> Option<Allow> {
+        // Cú bấm / phím mã mang theo (app tự chọn: Qt gửi cả lần con trỏ đi vào cửa sổ của nó).
+        let serial = data.serial.as_ref().and_then(|(serial, seat)| {
+            Seat::<Self>::from_resource(seat).and_then(|s| s.get_keyboard()).map(|k| (*serial, k))
+        });
+        let request = activation::Request {
+            token_age: data.timestamp.elapsed(),
+            // Mã compositor cấp khi mở app từ menu ứng dụng (`launch_app`).
+            from_compositor: data.client_id.is_none(),
+            since_tray_click: self.tray_clicked_at.map(|t| t.elapsed()),
+            newer_than_keyboard_enter: serial
+                .as_ref()
+                .is_some_and(|(s, k)| k.last_enter().is_some_and(|last| s.is_no_older_than(&last))),
+            newer_than_layer_click: serial
+                .as_ref()
+                .is_some_and(|(s, _)| self.layer_press.is_some_and(|press| s.is_no_older_than(&press))),
+        };
+        activation::decide(&request)
     }
 
     /// Đưa cửa sổ ra trước: sang desktop chứa nó, hiện lại nếu đang thu nhỏ, chọn nó. Cửa sổ ở lớp

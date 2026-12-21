@@ -398,7 +398,7 @@ impl Bar {
             self.tray_menu = None;
             self.tray.send(TrayAction::OpenMenu { key: item.key });
         } else {
-            self.tray.send(TrayAction::Activate { key: item.key, x: 0, y: 0 });
+            self.tray_user_action(TrayAction::Activate { key: item.key, x: 0, y: 0 });
             self.close_panel();
         }
     }
@@ -413,7 +413,7 @@ impl Bar {
         if has_children {
             self.ui.menu_path.push(id);
         } else {
-            self.tray.send(TrayAction::MenuEvent { key, id });
+            self.tray_user_action(TrayAction::MenuEvent { key, id });
             self.close_panel();
         }
     }
@@ -580,7 +580,7 @@ impl Bar {
         let Some(item) = self.tray_items.get(i).cloned() else { return };
         let (x, y) = (x.round() as i32, 0);
         match button {
-            BTN_LEFT if !item.item_is_menu => self.tray.send(TrayAction::Activate { key: item.key, x, y }),
+            BTN_LEFT if !item.item_is_menu => self.tray_user_action(TrayAction::Activate { key: item.key, x, y }),
             BTN_LEFT | BTN_RIGHT if item.has_menu => {
                 if self.panel.is_some() && self.ui.tray_key.as_ref() == Some(&item.key) {
                     self.close_panel();
@@ -588,8 +588,16 @@ impl Bar {
                     self.open_tray_menu(item.key, qh);
                 }
             }
-            BTN_RIGHT | BTN_MIDDLE => self.tray.send(TrayAction::Secondary { key: item.key, x, y }),
+            BTN_RIGHT | BTN_MIDDLE => self.tray_user_action(TrayAction::Secondary { key: item.key, x, y }),
             _ => {}
         }
+    }
+
+    /// Người dùng bấm biểu tượng của app ở khay hay một mục trong menu của nó. Báo compositor trước
+    /// (`TrayClicked`) rồi mới báo app: app tự đưa cửa sổ của nó ra trước khi được báo thì compositor
+    /// đã biết đó là ý người dùng. Bấm chỗ khác trên thanh bar (tab, desktop) không cho app nào quyền đó.
+    fn tray_user_action(&mut self, action: TrayAction) {
+        self.link.send(ipc::Command::TrayClicked);
+        self.tray.send(action);
     }
 }

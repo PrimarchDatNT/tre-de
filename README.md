@@ -278,7 +278,10 @@ thẳng được (linux-dmabuf feedback, khi phần tử của app được ho�
 video, game toàn màn hình đổi sang định dạng đó và lên thẳng màn hình (direct scanout), không qua bước
 dựng cảnh. App gửi buffer GPU mà GPU chưa vẽ xong thì compositor chưa nhận khung đó, chờ vẽ xong
 mới nhận (như anvil, niri): app vẽ chậm chỉ làm khung của chính nó hiện trễ một nhịp, con trỏ và cửa sổ
-khác vẫn đúng nhịp.
+khác vẫn đúng nhịp. Cửa sổ không đè lên gì (thanh bar, cửa sổ khác) thì card màn hình đọc thẳng ảnh của app
+(mặt phẳng phủ), GPU không phải ghép. Brave, Telegram được báo là đang sát cạnh vẫn chừa ~10 px trong suốt quanh
+cửa sổ cho bóng đổ, chỗ đó đè lên bar nên trước 0.64.11 khung nào của chúng cũng phải ghép bằng GPU, có lúc chờ
+lệnh vẽ của app và lỡ nhịp; giờ compositor cắt phần thừa đó của cửa sổ sát cạnh, phóng to hay toàn màn hình.
 
 **TRE Performance** (`tre-perf`, trong menu ứng dụng): xem số liệu đó dạng biểu đồ, theo thời gian thật.
 Cửa sổ nổi như tre-taskman (hộp công cụ kiểu JetBrains Toolbox): nổi trên mọi desktop, không theo luật
@@ -856,7 +859,8 @@ code của niri.
 - Xếp cửa sổ tự do vào ô (`layout::Snap`: phóng to, nửa, một phần tư) bằng cách kéo chạm mép hoặc
   bằng phím, có khung xem trước; ô tính lại theo vùng màn hình mỗi lần (đổi tỉ lệ, bar đổi cỡ vẫn
   khít); mép dính; đặt cửa sổ mới vào chỗ ít đè nhất.
-- Báo app biết nó đang được xếp sát cạnh (tiled) để app bỏ bóng đổ, bo góc.
+- Báo app biết nó đang được xếp sát cạnh (tiled) để app bỏ bóng đổ, bo góc; app vẫn chừa chỗ cho bóng đổ thì cắt phần đó
+  (`render/elements.rs`).
 - Bấm chuột vào cửa sổ để chọn.
 - Kéo khe giữa hai ô ở Desktop 2 để đổi tỉ lệ (vùng bắt rộng 3 px mỗi bên chỗ hai ô giáp nhau):
   con trỏ đổi thành mũi tên co giãn, khe hiện vạch xanh, cửa sổ hai bên co giãn ngay khi kéo (mỗi ô giữ tối thiểu 120 px). Bấm đúp vào khe để chia

@@ -9,12 +9,14 @@
 use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree};
-use smithay::backend::renderer::element::{AsRenderElements, Kind};
+use smithay::backend::renderer::element::utils::CropRenderElement;
+use smithay::backend::renderer::element::{AsRenderElements, Element, Id, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::space::Space;
 use smithay::desktop::{LayerSurface, Window, layer_map_for_output};
 use smithay::output::Output;
-use smithay::utils::{Logical, Point, Rectangle, Scale};
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as ToplevelState;
+use smithay::utils::{Logical, Physical, Point, Rectangle, Scale};
 use smithay::wayland::shell::wlr_layer::Layer;
 
 use crate::render::decorations::{DecoCache, DecoFrame, SnapPreview, TileRing};
@@ -27,6 +29,8 @@ smithay::backend::renderer::element::render_elements! {
     pub OutputElement<=GlesRenderer>;
     Memory = MemoryRenderBufferRenderElement<GlesRenderer>,
     Surface = WaylandSurfaceRenderElement<GlesRenderer>,
+    /// Bề mặt cửa sổ đã cắt phần app chừa cho bóng đổ (`flush`).
+    Cropped = CropRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
     Solid = SolidColorRenderElement,
 }
 
@@ -131,7 +135,18 @@ fn scene_elements(
         }
         let els: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
             window.render_elements(renderer, origin.to_physical_precise_round(scale), Scale::from(scale), 1.0);
-        elements.extend(els.into_iter().map(OutputElement::Surface));
+        // Cửa sổ sát cạnh mà app vẫn chừa chỗ cho bóng đổ (Brave, Telegram: ~10 px trong suốt mỗi bên): cắt phần thừa. Để
+        // nguyên thì nó đè lên thanh bar, và Smithay không đưa ảnh của app lên mặt phẳng phủ được: khung nào cũng phải ghép
+        // bằng GPU, chờ lệnh vẽ của app và lỡ nhịp. Chỉ cắt bề mặt gốc: menu, bề mặt con được thò ra ngoài cửa sổ.
+        let inner = flush(window).map(|root| (root, physical(Rectangle::new(loc - out.loc, window.geometry().size), scale)));
+        for el in els {
+            match &inner {
+                Some((root, inner)) if el.id() == root && !inner.contains_rect(el.geometry(scale.into())) => {
+                    elements.extend(CropRenderElement::from_element(el, scale, *inner).map(OutputElement::Cropped));
+                }
+                _ => elements.push(OutputElement::Surface(el)),
+            }
+        }
         if let Some(d) = deco {
             elements.extend(deco_elements(renderer, d, out.loc, scale));
         }
@@ -142,6 +157,25 @@ fn scene_elements(
     }
     layer_elements(renderer, lower, &mut elements);
     Ok(elements)
+}
+
+/// Bề mặt gốc của cửa sổ đang sát cạnh (ô ở Desktop 1 và 2, xếp mép, phóng to, toàn màn hình: app đã được báo để bỏ bóng đổ);
+/// `None` là cửa sổ tự do, bóng đổ app tự vẽ phải hiện.
+fn flush(window: &Window) -> Option<Id> {
+    let toplevel = window.toplevel()?;
+    let states = toplevel.current_state().states;
+    [ToplevelState::TiledLeft, ToplevelState::Maximized, ToplevelState::Fullscreen]
+        .into_iter()
+        .any(|s| states.contains(s))
+        .then(|| Id::from_wayland_resource(toplevel.wl_surface()))
+}
+
+/// Pixel thật mà `rect` chiếm: làm tròn từng mép (không làm tròn cỡ), nên hai hình sát nhau không đè lên nhau.
+fn physical(rect: Rectangle<i32, Logical>, scale: f64) -> Rectangle<i32, Physical> {
+    Rectangle::from_extremities(
+        rect.loc.to_physical_precise_round::<f64, i32>(scale),
+        (rect.loc + rect.size).to_physical_precise_round::<f64, i32>(scale),
+    )
 }
 
 /// Bề mặt layer-shell bị ẩn: thanh bar (namespace `bar`) khi có cửa sổ toàn màn hình
@@ -196,3 +230,23 @@ fn deco_elements(renderer: &mut GlesRenderer, d: &DecoFrame, out_loc: Point<i32,
     elements
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Brave ở Desktop 1 trên màn 3840×2400, tỉ lệ 2,25 (22-12-2026): bề mặt thừa 10 px mỗi bên, thanh bar cao 34 px. Chưa
+    /// cắt thì đè lên bar (không lên được mặt phẳng phủ); cắt rồi thì sát bar, phủ kín phần còn lại của màn hình.
+    #[test]
+    fn a_tiled_window_with_shadow_margins_does_not_overlap_the_bar() {
+        let scale = 2.25;
+        let bar = physical(Rectangle::new((0, 0).into(), (1707, 34).into()), scale);
+        let window = Rectangle::new((0, 34).into(), (1707, 1033).into());
+        let surface = physical(Rectangle::new((-10, 24).into(), (1727, 1053).into()), scale);
+        let el = SolidColorRenderElement::new(Id::new(), surface, 0usize, CLEAR, Kind::Unspecified);
+        assert!(el.geometry(scale.into()).overlaps(bar));
+        let cut = CropRenderElement::from_element(el, scale, physical(window, scale)).unwrap().geometry(scale.into());
+        assert!(!cut.overlaps(bar));
+        assert_eq!(cut.loc, (0, bar.size.h).into());
+        assert!(cut.size.w >= 3840 && cut.loc.y + cut.size.h >= 2400);
+    }
+}

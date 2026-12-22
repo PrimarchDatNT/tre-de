@@ -158,9 +158,17 @@ Từ 08:07 không có dòng "Dựng cảnh lâu" nào.
     `cc -O2 -o tick tick.c layer.c xdg.c $(pkg-config --cflags --libs wayland-client)`,
     `cc -O2 -o burst burst.c -lEGL -lGLESv2` và `cc -O2 -o gpuhog …/tools/gpuhog.c -lEGL -lGLESv2`.
 
+- **Đo lại 22/12 (0.64.10, 300 s, 6818 khung, có xung GPU mỗi 2 ms):** 4 lần lỡ, cả 4 do GPU. Không phải do xung thấp:
+  khung GPU quá 4 ms có cả lúc GPU ở 1450 MHz. Tuỳ app: claude-sessions 96% và Slack 100% số khung không cần GPU ghép
+  (mặt phẳng phủ); Brave 6%, Telegram 2%, và 1/3 số khung của Telegram mất hơn 4 ms GPU. Brave, Telegram chừa ~10 px
+  quanh cửa sổ dù đã được báo sát cạnh (Brave: `set_window_geometry(10, 10, 1280, 766)`), chỗ đó đè lên thanh bar nên
+  Smithay không cho lên mặt phẳng phủ. **0.64.11 cắt phần đó** (`render/elements.rs`, `flush`). Dữ liệu và script:
+  `~/.cache/tre-stress/gpu-miss-2026-12-22/` (`run.py GIÂY TÊN`, `an.py TÊN`).
+
 ## Còn mở
 
-0. Lỡ nhịp vì chờ GPU (mục trên): kiểm 0.62.2 trên phiên thật; còn lỡ thì bắt lúc nó xảy ra kèm app nào đang dùng GPU (`sample.py`).
+0. Lỡ nhịp vì chờ GPU (mục trên): kiểm 0.64.11 trên phiên thật (khung của Brave, Telegram không cần GPU ghép là được).
+   Khung vẫn phải ghép (menu mở đè lên cửa sổ, viền ô đang chọn ở Desktop 2) thì vẫn có thể chờ GPU.
 1. Kiểm 0.61.x trên phiên thật (lệnh ở đầu file), so với baseline.
 2. Trace lại sau khi hai app chạy bản OpenGL.
 3. Compositor không giữ buffer của app khi vẽ (chép trên luồng phụ), nếu 1–2 cho thấy còn chờ khoá nhiều.

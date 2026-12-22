@@ -87,7 +87,7 @@ pub fn menu_node(v: &Value) -> Option<MenuItem> {
 }
 
 /// Thuộc tính của một app (kết quả `Properties.GetAll`) thành `TrayItem` (chưa có biểu tượng theo
-/// tên: việc tìm theme biểu tượng do `worker` làm).
+/// tên, chưa có tiến trình: `worker` tìm trong theme biểu tượng và hỏi D-Bus).
 pub fn item_from_props(key: &str, props: &HashMap<String, OwnedValue>) -> TrayItem {
     let s = |k: &str| props.get(k).and_then(|v| as_string(v)).unwrap_or_default();
     let status = Status::parse(&s("Status"));
@@ -110,6 +110,7 @@ pub fn item_from_props(key: &str, props: &HashMap<String, OwnedValue>) -> TrayIt
         tooltip,
         has_menu: !menu.is_empty() && menu != "/" && menu != "/NO_DBUSMENU",
         item_is_menu: props.get("ItemIsMenu").and_then(|v| as_bool(v)).unwrap_or(false),
+        pid: None,
     }
 }
 

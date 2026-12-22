@@ -54,9 +54,11 @@ const LATE_START: f64 = 10.0;
 pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
     let started = system::monotonic();
     let started_wall = SystemTime::now();
-    // Máy còn đang khởi động lúc bắt đầu ghi: phiên bắt đầu trước đó là đăng nhập tự động, không phải dịch vụ chạy lại.
-    let booting = system::is_booting();
     let fan = watch()?;
+    // Máy còn đang khởi động lúc bắt đầu ghi: phiên bắt đầu trước đó là đăng nhập tự động, không phải dịch vụ
+    // chạy lại. Hỏi sau khi đã theo dõi, ở luồng riêng: nạp `systemctl` từ đĩa quay đang bận mất một lúc, file
+    // mở trong lúc đó không được lỡ hay bị đọc sự kiện muộn (tiến trình thoát mất thì không biết user).
+    let mut booting = (!opts.now).then(|| std::thread::spawn(system::is_booting));
     let mut first_open: HashMap<PathBuf, f64> = HashMap::new();
     // Lần mở đầu tiên từ lúc phiên bắt đầu (file đã mở từ trước đó vẫn được tính lại ở đây).
     let mut after_login: HashMap<PathBuf, f64> = HashMap::new();
@@ -97,6 +99,7 @@ pub fn record(opts: &Options) -> Result<Vec<Entry>, String> {
             checked = now;
             session = system::session_start();
             if let Some(s) = session {
+                let booting = booting.take().is_some_and(|t| t.join().unwrap_or(false));
                 if started_too_late(s, started, booting) {
                     return Err(format!(
                         "Phiên đã bắt đầu từ {s:.0} giây sau khi bật máy, trước lúc bắt đầu ghi ({started:.0}): không ghi \

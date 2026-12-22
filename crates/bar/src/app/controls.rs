@@ -595,9 +595,11 @@ impl Bar {
 
     /// Người dùng bấm biểu tượng của app ở khay hay một mục trong menu của nó. Báo compositor trước
     /// (`TrayClicked`) rồi mới báo app: app tự đưa cửa sổ của nó ra trước khi được báo thì compositor
-    /// đã biết đó là ý người dùng. Bấm chỗ khác trên thanh bar (tab, desktop) không cho app nào quyền đó.
+    /// đã biết đó là ý người dùng, và là cho app nào. Bấm chỗ khác trên thanh bar (tab, desktop) không cho
+    /// app nào quyền đó.
     fn tray_user_action(&mut self, action: TrayAction) {
-        self.link.send(ipc::Command::TrayClicked);
+        let pid = self.tray_items.iter().find(|i| i.key == action.key()).and_then(|i| i.pid);
+        self.link.send(ipc::Command::TrayClicked { pid });
         self.tray.send(action);
     }
 }

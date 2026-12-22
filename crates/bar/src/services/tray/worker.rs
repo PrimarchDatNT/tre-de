@@ -297,8 +297,16 @@ impl State {
                 .and_then(|r| r.body().deserialize::<String>().ok())
                 .unwrap_or_default()
         };
+        item.pid = self.pid_of(if owner.is_empty() { dest } else { &owner });
         let menu = Some(text("Menu")).filter(|m| !m.is_empty() && m != "/" && m != "/NO_DBUSMENU");
         Some(Known { item, dest: dest.to_string(), owner, path: path.to_string(), menu })
+    }
+
+    /// Tiến trình đang giữ tên `name` trên bus.
+    fn pid_of(&self, name: &str) -> Option<u32> {
+        let bus = Some("org.freedesktop.DBus");
+        let reply = self.conn.call_method(bus, "/org/freedesktop/DBus", bus, "GetConnectionUnixProcessID", &(name,)).ok()?;
+        reply.body().deserialize::<u32>().ok()
     }
 
     /// Gọi một hàm của biểu tượng mà không chờ trả lời (Activate, SecondaryActivate không trả về
@@ -322,18 +330,7 @@ impl State {
                     self.call_no_reply(&k.dest, &k.path, "Activate", &(x, y));
                     // Tiến trình sở hữu biểu tượng: compositor đưa cửa sổ của nó ra trước.
                     let owner = if k.owner.is_empty() { k.dest.as_str() } else { k.owner.as_str() };
-                    let pid = self
-                        .conn
-                        .call_method(
-                            Some("org.freedesktop.DBus"),
-                            "/org/freedesktop/DBus",
-                            Some("org.freedesktop.DBus"),
-                            "GetConnectionUnixProcessID",
-                            &(owner,),
-                        )
-                        .ok()
-                        .and_then(|r| r.body().deserialize::<u32>().ok());
-                    if let Some(pid) = pid {
+                    if let Some(pid) = self.pid_of(owner) {
                         let _ = out.send(TrayUpdate::Activated { pid });
                     }
                 }

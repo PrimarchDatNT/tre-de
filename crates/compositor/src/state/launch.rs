@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 use layout::WinId;
 use smithay::input::Seat;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::wayland_server::backend::ClientId;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::xdg_activation::XdgActivationTokenData;
 
 use crate::domain::activation::{self, Allow};
@@ -31,8 +33,8 @@ const LAUNCH_CHECK_EVERY: Duration = Duration::from_millis(400);
 const LAUNCH_WAIT: Duration = Duration::from_secs(6);
 
 impl Comp {
-    /// Có cho app đưa cửa sổ ra trước theo mã này không, vì sao (luật ở `domain::activation`).
-    pub(crate) fn activation_allowed(&self, data: &XdgActivationTokenData) -> Option<Allow> {
+    /// Có cho app đưa cửa sổ `surface` ra trước theo mã này không, vì sao (luật ở `domain::activation`).
+    pub(crate) fn activation_allowed(&self, data: &XdgActivationTokenData, surface: &WlSurface) -> Option<Allow> {
         // Cú bấm / phím mã mang theo (app tự chọn: Qt gửi cả lần con trỏ đi vào cửa sổ của nó).
         let serial = data.serial.as_ref().and_then(|(serial, seat)| {
             Seat::<Self>::from_resource(seat).and_then(|s| s.get_keyboard()).map(|k| (*serial, k))
@@ -41,7 +43,8 @@ impl Comp {
             token_age: data.timestamp.elapsed(),
             // Mã compositor cấp khi mở app từ menu ứng dụng (`launch_app`).
             from_compositor: data.client_id.is_none(),
-            since_tray_click: self.tray_clicked_at.map(|t| t.elapsed()),
+            since_tray_click: self.tray_clicked.map(|(at, _)| at.elapsed()),
+            tray_app: self.tray_clicked.and_then(|(_, pid)| self.is_tray_app(pid?, data, surface)),
             newer_than_keyboard_enter: serial
                 .as_ref()
                 .is_some_and(|(s, k)| k.last_enter().is_some_and(|last| s.is_no_older_than(&last))),
@@ -49,6 +52,18 @@ impl Comp {
             layer_press: self.layer_press.map(Into::into),
         };
         activation::decide(&request)
+    }
+
+    /// Lần xin này có phải của app có biểu tượng vừa bấm ở khay (tiến trình `tray`) không
+    /// (`activation::is_tray_app`).
+    fn is_tray_app(&self, tray: u32, data: &XdgActivationTokenData, surface: &WlSurface) -> Option<bool> {
+        let handle = self.display_handle.backend_handle();
+        let pid = |client: ClientId| handle.get_client_credentials(client).ok().map(|c| c.pid as u32);
+        // Lấy danh sách trước rồi mới hỏi từng app: `with_all_clients` giữ khoá trong lúc chạy.
+        let mut clients = Vec::new();
+        handle.with_all_clients(|client| clients.push(client));
+        let asking = [client_pid(surface, &self.display_handle), data.client_id.clone().and_then(pid)];
+        activation::is_tray_app(tray, asking, clients.into_iter().filter_map(pid))
     }
 
     /// Đưa cửa sổ ra trước: sang desktop chứa nó, hiện lại nếu đang thu nhỏ, chọn nó. Cửa sổ ở lớp

@@ -530,7 +530,10 @@ máy, Hermes (322 MB), nhật ký hệ thống (106 MB) và tailscaled (29 MB) �
 giây sau khi vào phiên (675 MB thay vì 198 MB). Từ 0.64.2: ghi cùng lúc với đọc trước thì với file đọc
 bằng `read()` không phân biệt được đoạn phiên đọc với đoạn vừa đọc trước, nên đoạn thừa của gói cũ được
 ghi lại mãi; gói lớn hơn 1,25 lần cỡ ở lần ghi nguội gần nhất (`/var/lib/tre/prefetch/cold-bytes`) thì
-lần khởi động đó không đọc trước mà ghi nguội. Máy tự đăng nhập vẫn ghi được gói lúc khởi động (kiểm
+lần khởi động đó không đọc trước mà ghi nguội, từ 0.64.12 nhiều nhất một lần mỗi 7 ngày: cỡ gói còn tuỳ
+phiên mở gì (trên lapHP Hermes, ~330 MB, tự chạy ở giây 120: đăng nhập quanh lúc đó thì gói 598–630 MB,
+đăng nhập ở giây 480 thì 284 MB), nên trước đó cứ hai lần bật máy lại một lần không được đọc trước. Máy tự
+đăng nhập vẫn ghi được gói lúc khởi động (kiểm
 "phiên bắt đầu trước lúc ghi" chỉ áp dụng khi máy đã khởi động xong), và file màn đăng nhập mở trước lần
 hỏi logind đầu tiên vẫn vào phần của màn đăng nhập.
 Phần đọc trước nằm trong bộ nhớ đệm (cột `buff/cache` của `free`), kernel bỏ được
@@ -904,7 +907,9 @@ code của niri.
 - xdg-activation: app xin đưa cửa sổ ra trước thì sang desktop chứa nó và chọn nó, nhưng chỉ khi
   người dùng vừa làm gì cho nó: mở app từ menu ứng dụng, bấm biểu tượng của app ở khay (hay mục
   trong menu của nó), bấm thông báo của nó, hoặc app xin bằng cú bấm / phím trong lúc đang được
-  dùng; để app không tự giành bàn phím (`domain/activation.rs`). Bấm tab hay desktop trên thanh bar
+  dùng; để app không tự giành bàn phím (`domain/activation.rs`). Bấm khay thì chỉ app có biểu tượng đó
+  được ra trước (từ 0.64.12; app X11, Flatpak không khớp được tiến trình thì vẫn cho mọi app trong 3
+  giây). Bấm tab hay desktop trên thanh bar
   không cho app nào quyền gì: trước 0.64.5 mọi cú bấm vào thanh bar cho mọi app 3 giây, nên bấm tab
   khác để rời Telegram rồi có tin mới là màn hình nhảy về Telegram. Mỗi lần app xin (cho hay không,
   vì sao) được ghi vào `session.log` (dòng "Kích hoạt: …").

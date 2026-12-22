@@ -68,6 +68,12 @@ impl Gesture {
             _ => None,
         }
     }
+
+    /// Cử chỉ này bắt đầu lúc giữ Super thì là một tổ hợp, như nút chuột, cuộn: thả Super không mở menu ứng
+    /// dụng. Giữ ngón (`HoldBegin`) thì không: libinput gửi nó cả khi ngón tay chỉ đặt yên trên touchpad.
+    fn combines_with_super(&self) -> bool {
+        matches!(self, Self::SwipeBegin(_) | Self::PinchBegin(_))
+    }
 }
 
 /// Cử chỉ đang bị bỏ (không gửi cho app) vì nó vừa bật màn hình.
@@ -114,8 +120,7 @@ impl Comp {
     /// đang giữ con trỏ) và trả `true`. `woke`: chính sự kiện này vừa bật màn hình.
     pub(super) fn forward_gesture<I: InputBackend>(&mut self, event: &InputEvent<I>, woke: bool) -> bool {
         let Some(gesture) = Gesture::from_event(event, || SERIAL_COUNTER.next_serial()) else { return false };
-        if gesture.begin_time().is_some() {
-            // Như nút chuột, cuộn: Super giữ kèm cử chỉ không còn là bấm Super một mình (menu ứng dụng).
+        if gesture.combines_with_super() {
             self.super_alone = false;
         }
         if !passes(&mut self.swallow_gesture, woke, &gesture) {
@@ -171,6 +176,16 @@ mod tests {
         assert!(!passes(&mut swallowed, false, hold_cancelled));
         assert!(passes(&mut swallowed, false, &swipe_at(8 + 60_000)));
         assert!(passes(&mut swallowed, false, swipe_end));
+    }
+
+    #[test]
+    fn only_a_swipe_or_pinch_makes_super_a_combination() {
+        let combines: Vec<bool> = gesture_events()
+            .iter()
+            .map(|e| Gesture::from_event(e, || Serial::from(1)).expect("cử chỉ").combines_with_super())
+            .collect();
+        // Vuốt (bắt đầu, bước, kết thúc), chụm (như trên), giữ (bắt đầu, kết thúc): ngón tay đặt yên không tính.
+        assert_eq!(combines, [true, false, false, true, false, false, false, false]);
     }
 
     #[test]

@@ -190,8 +190,12 @@ pub enum Command {
     FocusPid { pid: u32 },
     /// Người dùng vừa bấm biểu tượng của app ở khay hay một mục trong menu của nó (bar gửi trước khi
     /// báo app): trong chốc lát app được tự đưa cửa sổ của nó ra trước (xdg-activation), kể cả app
-    /// không gửi kèm cú bấm nào (Slack hiện cửa sổ khi bấm biểu tượng).
-    TrayClicked,
+    /// không gửi kèm cú bấm nào (Slack hiện cửa sổ khi bấm biểu tượng). `pid`: tiến trình sở hữu biểu tượng,
+    /// để app khác không ra trước nhờ cú bấm đó; không hỏi được thì `None`.
+    TrayClicked {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<u32>,
+    },
     /// Bật / tắt Night Light.
     NightLight { on: bool },
     /// Đổi nhiệt độ màu ban đêm (độ K), ví dụ khi kéo thanh trượt.
@@ -707,8 +711,11 @@ mod tests {
         let f = Command::FocusPid { pid: 42 };
         assert_eq!(encode(&f), "{\"cmd\":\"focus_pid\",\"pid\":42}\n");
         assert_eq!(decode::<Command>(&encode(&f)), Some(f));
-        assert_eq!(encode(&Command::TrayClicked), "{\"cmd\":\"tray_clicked\"}\n");
-        assert_eq!(decode::<Command>(&encode(&Command::TrayClicked)), Some(Command::TrayClicked));
+        // Không có `pid` thì như lệnh của bar tới 0.64.11 (bar và compositor khác bản lúc vừa cập nhật).
+        assert_eq!(encode(&Command::TrayClicked { pid: None }), "{\"cmd\":\"tray_clicked\"}\n");
+        assert_eq!(decode("{\"cmd\":\"tray_clicked\"}"), Some(Command::TrayClicked { pid: None }));
+        assert_eq!(encode(&Command::TrayClicked { pid: Some(42) }), "{\"cmd\":\"tray_clicked\",\"pid\":42}\n");
+        assert_eq!(decode("{\"cmd\":\"tray_clicked\",\"pid\":42}"), Some(Command::TrayClicked { pid: Some(42) }));
         let c = Toggle { toggle: BarSurface::Clipboard };
         assert_eq!(encode(&c), "{\"toggle\":\"clipboard\"}\n");
         let n = Command::NightLight { on: true };

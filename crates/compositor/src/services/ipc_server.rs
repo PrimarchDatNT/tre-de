@@ -274,8 +274,8 @@ impl Comp {
             }
             Command::Terminal => crate::input::actions::spawn_terminal(&mut *self.launcher, self.config.terminal.as_deref()),
             Command::FocusPid { pid } => self.focus_pid(pid),
-            Command::TrayClicked => {
-                self.tray_clicked_at = Some(std::time::Instant::now());
+            Command::TrayClicked { pid } => {
+                self.tray_clicked = Some((std::time::Instant::now(), pid));
                 return;
             }
             Command::NightLight { on } => {

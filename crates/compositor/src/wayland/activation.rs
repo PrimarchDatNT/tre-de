@@ -14,7 +14,7 @@ impl XdgActivationHandler for Comp {
     }
 
     fn request_activation(&mut self, token: XdgActivationToken, data: XdgActivationTokenData, surface: WlSurface) {
-        let allowed = self.activation_allowed(&data);
+        let allowed = self.activation_allowed(&data, &surface);
         self.xdg_activation_state.remove_token(&token);
         let Some(id) = self.desks.id_of(&surface) else { return };
         // Ghi lại từng lần (hiếm: Qt xin mỗi lần cửa sổ mất bàn phím rồi có tin mới): cửa sổ tự nhảy

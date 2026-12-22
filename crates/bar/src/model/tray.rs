@@ -40,6 +40,8 @@ pub struct TrayItem {
     pub has_menu: bool,
     /// App chỉ có menu, bấm trái cũng là mở menu.
     pub item_is_menu: bool,
+    /// Tiến trình sở hữu biểu tượng trên D-Bus (`None`: không hỏi được).
+    pub pid: Option<u32>,
 }
 
 impl TrayItem {
@@ -91,6 +93,19 @@ pub enum TrayAction {
     MenuEvent { key: String, id: i32 },
 }
 
+impl TrayAction {
+    /// Biểu tượng (`TrayItem::key`) nhận việc này.
+    pub fn key(&self) -> &str {
+        match self {
+            Self::Activate { key, .. }
+            | Self::Secondary { key, .. }
+            | Self::Scroll { key, .. }
+            | Self::OpenMenu { key }
+            | Self::MenuEvent { key, .. } => key,
+        }
+    }
+}
+
 /// Tin từ luồng khay gửi về giao diện.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrayUpdate {
@@ -127,6 +142,7 @@ pub fn sample_items() -> Vec<TrayItem> {
         tooltip: String::new(),
         has_menu: menu,
         item_is_menu: false,
+        pid: None,
     };
     vec![
         item(":1.20", "Telegram", [0x47, 0x85, 0xeb], Status::NeedsAttention, true),

@@ -211,7 +211,8 @@ pub struct Comp {
     pub layer_homes: Vec<(smithay::desktop::LayerSurface, String)>,
     /// Lần gần nhất người dùng bấm biểu tượng của app ở khay hay mục trong menu của nó (bar báo bằng
     /// `TrayClicked`): app được đưa cửa sổ của nó ra trước trong chốc lát (`domain::activation`).
-    pub tray_clicked_at: Option<std::time::Instant>,
+    /// Kèm tiến trình sở hữu biểu tượng, nếu bar hỏi được.
+    pub tray_clicked: Option<(std::time::Instant, Option<u32>)>,
     /// Serial của cú bấm chuột gần nhất vào thanh bar hay thông báo (layer-shell lớp Top / Overlay):
     /// mã kích hoạt mang cú bấm đó (mako khi bấm thông báo) được dùng (`domain::activation`).
     pub layer_press: Option<smithay::utils::Serial>,
@@ -361,7 +362,7 @@ impl Comp {
             xdg_foreign_state,
             orphan_layers: Vec::new(),
             layer_homes: Vec::new(),
-            tray_clicked_at: None,
+            tray_clicked: None,
             layer_press: None,
             stats: crate::domain::stats::FrameStats::default(),
             launcher,

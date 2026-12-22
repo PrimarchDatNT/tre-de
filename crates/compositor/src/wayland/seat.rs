@@ -49,7 +49,7 @@ impl SeatHandler for Comp {
 }
 
 delegate_seat!(Comp);
-// Chỉ quảng bá global (Gwenview chết nếu thiếu); không gửi sự kiện cử chỉ cho app.
+// Gwenview chết nếu thiếu global này. Cử chỉ gửi cho app ở `input::gestures`.
 delegate_pointer_gestures!(Comp);
 
 impl SelectionHandler for Comp {

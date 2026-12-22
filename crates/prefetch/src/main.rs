@@ -43,7 +43,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const STATE_DIR: &str = "/var/lib/tre/prefetch";
 const PACK: &str = "/var/lib/tre/prefetch/pack";
 const LAST_REPLAY: &str = "/var/lib/tre/prefetch/last-replay";
-/// Cỡ gói (byte) ở lần ghi nguội gần nhất, tức lần ghi không chạy cùng lúc với đọc trước.
+/// Cỡ gói (byte) ở lần ghi nguội gần nhất, tức lần ghi lúc khởi động mà không đọc trước; 0: chưa có lần
+/// nào. Chỉ lần ghi nguội ghi file này, nên lần sửa cuối của nó là lúc ghi nguội.
 const COLD_BYTES: &str = "/var/lib/tre/prefetch/cold-bytes";
 /// Gói lớn hơn mốc nguội chừng này lần thì ghi lại nguội, không đọc trước. Ghi cùng lúc với đọc trước
 /// gói cũ, file đọc bằng `read()` (trang ngoài mọi vùng ánh xạ) không phân biệt được trang phiên đọc với
@@ -51,6 +52,12 @@ const COLD_BYTES: &str = "/var/lib/tre/prefetch/cold-bytes";
 /// phình. Lần ghi nguội cho cỡ thật, làm mốc.
 #[cfg(target_os = "linux")]
 const COLD_GROWTH: f64 = 1.25;
+/// Hai lần ghi nguội cách nhau ít nhất chừng này. Lần ghi nguội là một lần vào phiên chậm (không có đọc
+/// trước), mà gói lớn hơn mốc chưa chắc là đoạn thừa: phiên nào mở gì thì gói có đó. Trên lapHP, Hermes
+/// (~330 MB) tự chạy ở giây 120, đăng nhập quanh lúc đó thì gói 598–630 MB, đăng nhập ở giây 480 thì 284
+/// MB: tới 0.64.11 cứ hai lần bật máy lại một lần không được đọc trước.
+#[cfg(target_os = "linux")]
+const COLD_EVERY: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Gói cũ hơn chừng này thì ghi lại dù vẫn khớp với đĩa (thói quen, app tự khởi động đổi dần).
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 /// Gói của app: lúc đọc trước mà quá chừng này số file, hay số byte của gói, đã đổi (app được cập nhật)
@@ -95,9 +102,9 @@ fn main() {
     std::process::exit(code);
 }
 
-/// Lúc khởi động: không có gói (hay gói đã phình quá `COLD_GROWTH` lần mốc nguội) thì ghi nguội; có gói
+/// Lúc khởi động: không có gói (hay tới lúc ghi nguội lại, `needs_cold_record`) thì ghi nguội; có gói
 /// thì đọc trước và ghi lại cùng lúc nếu gói khác đĩa hay cũ (`refresh_reason`), lần ghi ấm đó không
-/// đổi mốc nguội.
+/// đổi mốc nguội. Chạy tay (`--now`) thì máy đã ấm: không lần ghi nào là nguội.
 #[cfg(target_os = "linux")]
 fn boot(args: &[String]) -> i32 {
     let Some((now, window)) = record_args(args) else { return 2 };
@@ -106,21 +113,23 @@ fn boot(args: &[String]) -> i32 {
         return 0;
     }
     let Some((entries, age)) = load_pack() else {
-        let code = run_record(now, window);
+        let code = run_record(now, window, now);
         preload_favorites();
         return code;
     };
     let pack_bytes: u64 = entries.iter().map(|e| e.bytes()).sum();
-    match load_cold_bytes() {
-        // Gói có từ trước khi có mốc: lấy cỡ hiện tại làm mốc, kẻo lần khởi động sau thành ghi nguội.
-        None => save_cold_bytes(pack_bytes),
-        Some(cold) if needs_cold_record(pack_bytes, Some(cold)) => {
+    match load_cold() {
+        // Gói chưa từng ghi nguội (có từ trước 0.64.2, hay ghi tay): cỡ của nó không làm mốc được. Vẫn đọc
+        // trước như thường, tính từ bây giờ đủ `COLD_EVERY` thì ghi nguội một lần.
+        None => save_cold_bytes(0),
+        Some((cold, since)) if needs_cold_record(pack_bytes, cold, since) => {
             println!(
-                "Gói {:.1} MB, lớn hơn {COLD_GROWTH} lần mốc ghi nguội {:.1} MB: không đọc trước, ghi lại nguội.",
+                "Gói {:.1} MB, mốc ghi nguội {:.1} MB ({} trước): không đọc trước, ghi lại nguội.",
                 mb(pack_bytes),
-                mb(cold)
+                mb(cold),
+                ago(since)
             );
-            let code = run_record(now, window);
+            let code = run_record(now, window, now);
             preload_favorites();
             return code;
         }
@@ -201,7 +210,7 @@ fn replay_pack(entries: &[pack::Entry]) -> replay::Report {
 /// liệu, file trạng thái), nên gói luôn theo lần vào phiên gần nhất. Gói ghi lúc đĩa đang được đọc trước
 /// thì đúng với file ánh xạ (trang không ai chạm tới bị bỏ, record.rs) nhưng file đọc bằng `read()` giữ cả
 /// đoạn thừa do đọc trước nạp: nên gói phình quá `COLD_GROWTH` lần mốc nguội thì `boot` ghi nguội thay vì
-/// đọc trước.
+/// đọc trước, nhiều nhất một lần mỗi `COLD_EVERY`.
 #[cfg(target_os = "linux")]
 fn refresh_reason(report: &replay::Report, age: Duration) -> Option<String> {
     if age >= MAX_AGE {
@@ -244,7 +253,8 @@ fn preload_favorites() {
 #[cfg(target_os = "linux")]
 fn record_cmd(args: &[String]) -> i32 {
     let Some((now, window)) = record_args(args) else { return 2 };
-    run_record(now, window)
+    // Gọi tay lúc máy đã chạy: bộ nhớ đệm có sẵn nhiều thứ phiên không đọc, cỡ gói không làm mốc được.
+    run_record(now, window, true)
 }
 
 /// `[--now] [--window GIÂY]` của `boot` và `record`: coi như phiên bắt đầu ngay lúc này, ghi tới chừng
@@ -287,12 +297,13 @@ fn replay_cmd() -> i32 {
     }
 }
 
+/// Ghi rồi lưu gói. `warm`: xem `save_recording`.
 #[cfg(target_os = "linux")]
-fn run_record(now: bool, window: Duration) -> i32 {
+fn run_record(now: bool, window: Duration, warm: bool) -> i32 {
     set_io_priority(true);
     println!("Ghi lại các file được đọc tới {} giây sau khi vào phiên.", window.as_secs());
     match record::record(&record_options(now, window, Arc::default())) {
-        Ok(entries) => save_recording(entries, false),
+        Ok(entries) => save_recording(entries, warm),
         Err(e) => {
             println!("{e}");
             1
@@ -306,7 +317,7 @@ fn record_options(now: bool, window: Duration, stop: Arc<AtomicBool>) -> record:
 }
 
 /// Lưu bản ghi thành gói lúc vào phiên (giới hạn ở `max_bytes()`). Không thấy file nào thì không lưu.
-/// `warm`: ghi cùng lúc với đọc trước gói cũ, không cập nhật mốc nguội (`cold_bytes_after`).
+/// `warm`: ghi cùng lúc với đọc trước gói cũ, hay gọi tay lúc máy đã chạy: không cập nhật mốc nguội.
 #[cfg(target_os = "linux")]
 fn save_recording(mut entries: Vec<pack::Entry>, warm: bool) -> i32 {
     if entries.is_empty() {
@@ -323,7 +334,9 @@ fn save_recording(mut entries: Vec<pack::Entry>, warm: bool) -> i32 {
         return 1;
     }
     let bytes: u64 = entries.iter().map(|e| e.bytes()).sum();
-    save_cold_bytes(cold_bytes_after(bytes, warm, load_cold_bytes()));
+    if !warm {
+        save_cold_bytes(bytes);
+    }
     println!("Đã ghi {} file, {:.1} MB. Lần khởi động sau sẽ đọc trước.", entries.len(), mb(bytes));
     0
 }
@@ -411,9 +424,19 @@ fn status() -> i32 {
                 let bytes: u64 = list.iter().map(|e| e.bytes()).sum();
                 println!("  {name}: {} file, {:.1} MB", list.len(), mb(bytes));
             }
-            if let Some(cold) = load_cold_bytes().filter(|&c| c > 0) {
-                let total: u64 = entries.iter().map(|e| e.bytes()).sum();
-                println!("Mốc ghi nguội {:.1} MB; gói bằng {:.2} lần (quá {COLD_GROWTH} thì ghi lại nguội).", mb(cold), total as f64 / cold as f64);
+            let days = COLD_EVERY.as_secs() / 86400;
+            match load_cold() {
+                Some((0, since)) => println!("Chưa ghi nguội lần nào: đủ {days} ngày thì ghi (đã {}).", ago(since)),
+                Some((cold, since)) => {
+                    let total: u64 = entries.iter().map(|e| e.bytes()).sum();
+                    println!(
+                        "Mốc ghi nguội {:.1} MB, {} trước; gói bằng {:.2} lần (quá {COLD_GROWTH} và đủ {days} ngày thì ghi lại nguội).",
+                        mb(cold),
+                        ago(since),
+                        total as f64 / cold as f64
+                    );
+                }
+                None => {}
             }
         }
     }
@@ -490,22 +513,18 @@ fn remove(path: &std::path::Path, done: &str) -> i32 {
     }
 }
 
-/// Mốc nguội sau khi lưu gói `saved` byte: lần ghi nguội lấy cỡ vừa lưu, lần ghi ấm (`warm`) giữ mốc cũ
-/// `prev` (chưa có mốc thì lấy cỡ vừa lưu).
+/// Tới lúc ghi nguội lại: gói `pack_bytes` lớn hơn `COLD_GROWTH` lần mốc `cold` (0, chưa có mốc thật: luôn
+/// lớn hơn), và lần ghi nguội trước đã `since`, đủ `COLD_EVERY`.
 #[cfg(target_os = "linux")]
-fn cold_bytes_after(saved: u64, warm: bool, prev: Option<u64>) -> u64 {
-    if warm { prev.unwrap_or(saved) } else { saved }
+fn needs_cold_record(pack_bytes: u64, cold: u64, since: Duration) -> bool {
+    since >= COLD_EVERY && pack_bytes as f64 > cold as f64 * COLD_GROWTH
 }
 
-/// Gói `pack_bytes` đã phình quá `COLD_GROWTH` lần mốc nguội `cold` (chưa có mốc thì chưa biết: không).
-#[cfg(target_os = "linux")]
-fn needs_cold_record(pack_bytes: u64, cold: Option<u64>) -> bool {
-    cold.is_some_and(|c| pack_bytes as f64 > c as f64 * COLD_GROWTH)
-}
-
-#[cfg(target_os = "linux")]
-fn load_cold_bytes() -> Option<u64> {
-    std::fs::read_to_string(COLD_BYTES).ok()?.trim().parse().ok()
+/// Mốc nguội (`COLD_BYTES`) và tuổi của nó.
+fn load_cold() -> Option<(u64, Duration)> {
+    let bytes = std::fs::read_to_string(COLD_BYTES).ok()?.trim().parse().ok()?;
+    let since = std::fs::metadata(COLD_BYTES).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+    Some((bytes, since))
 }
 
 #[cfg(target_os = "linux")]
@@ -595,17 +614,17 @@ mod tests {
 
     #[test]
     fn a_pack_grown_past_the_cold_baseline_is_recorded_cold() {
-        assert!(!needs_cold_record(500 << 20, None), "chưa có mốc: không");
-        assert!(!needs_cold_record(500 << 20, Some(400 << 20)), "đúng 1,25 lần: chưa");
-        assert!(needs_cold_record((500 << 20) + 1, Some(400 << 20)));
-        assert!(!needs_cold_record(100 << 20, Some(400 << 20)), "gói nhỏ đi: không");
+        assert!(!needs_cold_record(500 << 20, 400 << 20, COLD_EVERY), "đúng 1,25 lần: chưa");
+        assert!(needs_cold_record((500 << 20) + 1, 400 << 20, COLD_EVERY));
+        assert!(!needs_cold_record(100 << 20, 400 << 20, COLD_EVERY), "gói nhỏ đi: không");
+        assert!(needs_cold_record(100 << 20, 0, COLD_EVERY), "chưa có mốc thật: đủ hạn thì ghi nguội một lần");
     }
 
     #[test]
-    fn only_a_cold_recording_moves_the_baseline() {
-        assert_eq!(cold_bytes_after(300, false, Some(200)), 300, "ghi nguội cập nhật");
-        assert_eq!(cold_bytes_after(300, true, Some(200)), 200, "ghi ấm giữ nguyên");
-        assert_eq!(cold_bytes_after(300, true, None), 300, "chưa có mốc");
+    fn a_boot_soon_after_a_cold_recording_still_preloads() {
+        // lapHP 22-12: ghi nguội 284,2 MB, lần khởi động sau gói 629,9 MB (Hermes chạy trong lúc ghi).
+        assert!(!needs_cold_record(630 << 20, 284 << 20, Duration::from_secs(600)));
+        assert!(!needs_cold_record(630 << 20, 0, COLD_EVERY - Duration::from_secs(1)));
     }
 
     #[test]

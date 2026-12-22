@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use ipc::{State, WindowInfo};
 
 use textrender::{Renderer, Rgb};
-use ui_kit::palette::{accent, CONTROL, DIM, FG, HOVER, LINE, MUTED, on_accent, PAGE, RAISE, RED};
+use ui_kit::palette::{accent, CONTROL, DIM, FG, HOVER, LINE, MUTED, PAGE, RAISE, RED};
 use ui_kit::retained::{Damage, Node, NodePainter, Rect};
 use ui_kit::{Icon, Painter};
 
@@ -14,22 +14,17 @@ use crate::model::startup::DOTS;
 use crate::model::system::System;
 use crate::model::tray::{Status, TrayItem};
 use crate::ui::glyphs::{I_BT, I_CLIP, I_LOCK, I_WIFI, I_WIFI_OFF, I_WIRED, battery_icon, volume_icon, wifi_icon, wifi_partial};
+use crate::ui::desktop_tabs::{self, DeskTab};
 use ui_kit::lucide;
 
 /// Chiều cao thanh bar, kể cả đường kẻ 1 px bên dưới. Cũng là vùng bar giữ riêng trên màn hình.
 pub const HEIGHT: u32 = 34;
 
-/// Biểu tượng kiểu xếp cửa sổ của desktop 1 (một cửa sổ đầy màn hình), 2 (chia cột), 3 (cửa sổ nổi).
-const ICON_FULL: &str = lucide::APP_WINDOW;
-const ICON_SPLIT: &str = lucide::COLUMNS_2;
-const ICON_FLOAT: &str = lucide::COPY;
-/// Cỡ biểu tượng trên nút desktop, và lề hai bên biểu tượng.
-const DESK_ICON: f32 = 13.0;
-const DESK_PAD: f32 = 10.0;
 const ICON_CLOSE: &str = lucide::X;
 
-const PILL_H: f32 = 24.0;
-const PILL_Y: f32 = (HEIGHT as f32 - 1.0 - PILL_H) / 2.0;
+/// Chiều cao, mép trên của nút và tab trên thanh bar.
+pub const PILL_H: f32 = 24.0;
+pub const PILL_Y: f32 = (HEIGHT as f32 - 1.0 - PILL_H) / 2.0;
 const TITLE_MAX: f32 = 150.0;
 /// Tên app trên tab rút gọn tới chừng này thì thôi, chuyển sang tab chỉ có biểu tượng.
 const TITLE_MIN: f32 = 44.0;
@@ -196,12 +191,12 @@ fn strip_items(layout: &TabLayout, n: usize, groups: &[usize]) -> Vec<StripItem>
     items
 }
 
-/// Một vùng bấm được, theo chiều ngang (bar cao một hàng nên không cần chiều dọc).
+/// Một vùng bấm được: phần lớn chỉ tính theo chiều ngang (bar cao một hàng), trừ tab desktop kiểu chéo.
 pub type Region = ui_kit::Region<Hit>;
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub fn hit_test(regions: &[Region], x: f32) -> Option<Hit> {
-    ui_kit::hit_test(regions, x, 0.0)
+pub fn hit_test(regions: &[Region], x: f32, y: f32) -> Option<Hit> {
+    ui_kit::hit_test(regions, x, y)
 }
 
 pub struct Fonts {
@@ -306,7 +301,7 @@ const TRAY_SLOT: f32 = 26.0;
 pub enum Part {
     /// Đường kẻ dưới thanh bar.
     Line,
-    Desk { d: u8, x: f32, w: f32, active: bool },
+    Desk { tab: DeskTab, active: bool },
     Controls(Controls),
     Button { button: Button, x: f32 },
     Tray(TraySlot),
@@ -396,7 +391,7 @@ pub fn compose(fonts: &mut Fonts, f: &Frame, width: u32, scale: f32) -> (Vec<Nod
     let mut c = Vec::new();
     // Đường kẻ dày một điểm ảnh thật ở đáy ảnh: vùng hai pixel logic luôn chứa nó.
     c.push(Node { rect: Rect::new(0.0, HEIGHT as f32 - 2.0, FULL, 2.0), props: Part::Line });
-    let tabs_start = desk_buttons(&mut c, fonts, f, scale);
+    let tabs_start = desk_tabs(&mut c, fonts, f, scale);
     let group_x = controls_group(&mut c, fonts, f, width, scale);
     let mut end = buttons(&mut c, f, group_x);
     end = tray_icons(&mut c, f, end);
@@ -427,10 +422,10 @@ fn draw_part(fonts: &mut Fonts, p: &mut BarPainter, part: &Part) {
     match part {
         Part::Line => {
             let (w_px, h_px) = (p.canvas.width, p.canvas.height);
-            let line = p.scale.round().max(1.0) as u32;
+            let line = desktop_tabs::line_px(p.scale);
             p.canvas.fill_rect(0, (h_px - line) as i32, w_px, line, LINE);
         }
-        Part::Desk { d, x, w, active } => desk_button(p, r, *d, *x, *w, *active),
+        Part::Desk { tab, active } => desk_tab(p, r, tab, *active),
         Part::Controls(g) => controls(p, r, g),
         Part::Button { button, x } => icon_button_of(p, r, *button, *x),
         Part::Tray(t) => tray_slot(p, r, t),
@@ -441,41 +436,22 @@ fn draw_part(fonts: &mut Fonts, p: &mut BarPainter, part: &Part) {
     }
 }
 
-fn desk_icon(d: u8) -> &'static str {
-    match d {
-        1 => ICON_FULL,
-        2 => ICON_SPLIT,
-        _ => ICON_FLOAT,
+/// Ba tab chọn desktop, theo kiểu người dùng chọn. Trả về chỗ dải tab bắt đầu.
+fn desk_tabs(c: &mut Vec<Node<Part>>, fonts: &mut Fonts, f: &Frame, scale: f32) -> f32 {
+    let (tabs, end) = desktop_tabs::layout(f.state.desktop_tabs, |icon, size| fonts.width(icon, size, scale));
+    for tab in tabs {
+        let (x0, x1) = tab.span();
+        put(c, x0, x1 - x0, Part::Desk { tab, active: f.state.desk == tab.d });
     }
+    end + 10.0
 }
 
-/// Nút Desktop 1, 2, 3: chỉ biểu tượng kiểu xếp cửa sổ (tab, chia ô, tự do). Trả về chỗ dải tab bắt
-/// đầu.
-fn desk_buttons(c: &mut Vec<Node<Part>>, fonts: &mut Fonts, f: &Frame, scale: f32) -> f32 {
-    let mut x = 8.0;
-    for d in [1u8, 2, 3] {
-        let icon_w = fonts.width(desk_icon(d), DESK_ICON, scale);
-        let w = (icon_w + 2.0 * DESK_PAD).max(PILL_H);
-        put(c, x, w, Part::Desk { d, x, w, active: f.state.desk == d });
-        x += w + 3.0;
+fn desk_tab(p: &mut BarPainter, r: &mut Renderer, tab: &DeskTab, active: bool) {
+    let hovered = p.hovered(Hit::Desk(tab.d));
+    tab.draw(p, r, (0.0, 0.0), active, hovered);
+    for (x, y, w, h) in tab.hit_rects() {
+        p.region(x, y, w, h, Hit::Desk(tab.d));
     }
-    x + 7.0
-}
-
-fn desk_button(p: &mut BarPainter, r: &mut Renderer, d: u8, x: f32, w: f32, active: bool) {
-    let hovered = p.hovered(Hit::Desk(d));
-    let icon = desk_icon(d);
-    let icon_w = p.measure(r, icon, DESK_ICON);
-    let (bg, fg) = match (active, hovered) {
-        (true, _) => (Some(accent()), on_accent()),
-        (false, true) => (Some(HOVER), FG),
-        (false, false) => (None, MUTED),
-    };
-    if let Some(bg) = bg {
-        p.round_rect(x, PILL_Y, w, PILL_H, 5.0, bg);
-    }
-    text(p, r, icon, DESK_ICON, x + (w - icon_w) / 2.0, fg);
-    p.span(x, x + w, Hit::Desk(d));
 }
 
 /// Biểu tượng trạng thái trong nhóm bên phải: mạng (dây hoặc Wi-Fi), Bluetooth, âm lượng, pin (kèm
@@ -1133,8 +1109,16 @@ mod tests {
         busy.startup = Some(0b1011);
         busy.panel_open = true;
         busy.clipboard = Some(true);
+        let style = |desktop_tabs, desk| {
+            let mut s = Sample::new();
+            (s.state.desktop_tabs, s.state.desk) = (desktop_tabs, desk);
+            s
+        };
         vec![
             ("mẫu", Sample::new()),
+            ("tab chéo liền", style(ipc::DesktopTabs::Strip, 1)),
+            ("tab chéo rời", style(ipc::DesktopTabs::Slices, 2)),
+            ("tab chéo sát mép", style(ipc::DesktopTabs::Edge, 3)),
             ("thu nhỏ", minimized),
             ("màn hình phụ", side),
             ("đang mở bảng", busy),
@@ -1192,7 +1176,11 @@ mod tests {
             for scale in SCALES {
                 let (before, _) = draw(&mut fonts, &sample.frame(), 1280, scale);
                 let mut hits = vec![None];
-                hits.extend(before.regions().iter().map(|r| Some(r.hit)));
+                for r in before.regions() {
+                    if !hits.contains(&Some(r.hit)) {
+                        hits.push(Some(r.hit));
+                    }
+                }
                 for hit in hits {
                     let after = Sample { hover: hit, ..sample.clone() };
                     let damage = check(&mut fonts, &before, &after, scale, &format!("{name}, chuột ở {hit:?}"));
@@ -1206,7 +1194,7 @@ mod tests {
     fn state_redraw_matches_full_draw() {
         let Some(mut fonts) = Fonts::load() else { return };
         type Change = (&'static str, fn(&mut Sample));
-        let changes: [Change; 14] = [
+        let changes: [Change; 15] = [
             ("đồng hồ", |s| s.clock = "9:05".into()),
             ("nấc loa", |s| s.sys.audio.as_mut().unwrap().volume = 0.1),
             ("tắt tiếng", |s| s.sys.audio.as_mut().unwrap().muted = true),
@@ -1218,11 +1206,14 @@ mod tests {
             ("đổi cửa sổ", |s| s.state.focused = Some(5)),
             ("thu nhỏ", |s| s.state.windows[3].minimized = true),
             ("đổi desktop", |s| s.state.desk = 1),
+            ("đổi kiểu tab desktop", |s| s.state.desktop_tabs = ipc::DesktopTabs::Edge),
             ("spinner", |s| s.startup = Some(0b110)),
             ("cuộn dải tab", |s| s.tab_scroll = 5),
             ("đóng cửa sổ", |s| s.state.windows.retain(|w| w.id != 4)),
         ];
-        for (name, sample) in [("mẫu", Sample { startup: Some(0b1), ..Sample::new() }), ("cuộn", Sample::new().with_windows(30))] {
+        let mut slanted = Sample::new();
+        slanted.state.desktop_tabs = ipc::DesktopTabs::Strip;
+        for (name, sample) in [("mẫu", Sample { startup: Some(0b1), ..Sample::new() }), ("cuộn", Sample::new().with_windows(30)), ("tab chéo", slanted)] {
             for scale in SCALES {
                 let (before, _) = draw(&mut fonts, &sample.frame(), 1280, scale);
                 for (what, change) in changes {

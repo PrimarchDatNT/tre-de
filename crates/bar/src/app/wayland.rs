@@ -245,7 +245,7 @@ impl PointerHandler for Bar {
             let (x, y) = (event.position.0 as f32, event.position.1 as f32);
             let press = matches!(event.kind, PointerEventKind::Press { .. });
             match self.pointer_surface(&event.surface) {
-                Some(PointerSurface::Bar) => self.bar_pointer(&event.kind, x, qh),
+                Some(PointerSurface::Bar) => self.bar_pointer(&event.kind, x, y, qh),
                 Some(PointerSurface::Launcher) => {
                     if self.launcher_pointer(&event.kind, y) {
                         return;

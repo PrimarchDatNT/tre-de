@@ -790,6 +790,59 @@ impl Canvas {
         }
     }
 
+    /// Tô đa giác, khử răng cưa, trộn màu tuyến tính như [`Canvas::fill_round_rect`]. Mỗi đỉnh là
+    /// `(x, y, bo)`: góc được bo từ chỗ cách đỉnh `bo` dọc theo mỗi cạnh (góc vuông thì `bo` là bán
+    /// kính), nhiều nhất nửa cạnh; 0 là góc nhọn. Góc lõm cũng bo được.
+    pub fn fill_polygon(&mut self, corners: &[(f32, f32, f32)], color: Rgb) {
+        /// Tay đòn của đường cong bậc ba gần đúng một phần tư đường tròn.
+        const KAPPA: f32 = 0.552_284_8;
+        let n = corners.len();
+        if n < 3 {
+            return;
+        }
+        let mut cmds = Vec::with_capacity(2 * n + 1);
+        for (i, &(x, y, bo)) in corners.iter().enumerate() {
+            // Điểm cách đỉnh `bo` trên cạnh tới đỉnh `to`, và tay đòn của đường cong từ điểm đó.
+            let along = |to: (f32, f32, f32)| {
+                let (dx, dy) = (to.0 - x, to.1 - y);
+                let len = dx.hypot(dy).max(f32::EPSILON);
+                let t = bo.min(len / 2.0) / len;
+                (Point::new(x + dx * t, y + dy * t), Point::new(x + dx * t * (1.0 - KAPPA), y + dy * t * (1.0 - KAPPA)))
+            };
+            let (from, from_arm) = along(corners[(i + n - 1) % n]);
+            let (to, to_arm) = along(corners[(i + 1) % n]);
+            cmds.push(if i == 0 { Command::MoveTo(from) } else { Command::LineTo(from) });
+            if bo > 0.0 {
+                cmds.push(Command::CurveTo(from_arm, to_arm, to));
+            }
+        }
+        cmds.push(Command::Close);
+        let (data, at) = Mask::new(&cmds).style(Fill::NonZero).render();
+        let fg = color.map(to_linear);
+        for (row, line) in data.chunks_exact(at.width.max(1) as usize).enumerate() {
+            let y = at.top + row as i32;
+            if y < 0 || y >= self.height as i32 {
+                continue;
+            }
+            for (col, &cover) in line.iter().enumerate() {
+                let x = at.left + col as i32;
+                if cover == 0 || x < 0 || x >= self.width as i32 {
+                    continue;
+                }
+                let i = (y as usize * self.width as usize + x as usize) * 3;
+                if cover == 255 {
+                    self.pixels[i..i + 3].copy_from_slice(&color);
+                    continue;
+                }
+                let a = cover as f32 / 255.0;
+                for c in 0..3 {
+                    let b = to_linear(self.pixels[i + c]);
+                    self.pixels[i + c] = from_linear(b + (fg[c] - b) * a);
+                }
+            }
+        }
+    }
+
     fn composite(&mut self, left: i32, top: i32, mask: &GlyphMask, color: Rgb, s: &Settings) {
         if let Blend::DirectWrite { gamma, enhanced_contrast } = s.blend {
             self.composite_directwrite(left, top, mask, &AlphaFix::new(color, gamma, enhanced_contrast));
@@ -1121,6 +1174,38 @@ pub fn from_linear(c: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Đa giác nằm đúng lưới điểm ảnh ra đúng hình chữ nhật cùng màu, không mờ mép, cả khi thò ra ngoài
+    /// ảnh; mép nghiêng phủ một nửa điểm ảnh nó cắt đôi.
+    #[test]
+    fn polygon_covers_exact_pixels() {
+        let (bg, fg) = ([29, 29, 29], [65, 199, 124]);
+        let mut a = Canvas::new(12, 10, bg);
+        let mut b = a.clone();
+        a.fill_polygon(&[(2.0, 3.0, 0.0), (7.0, 3.0, 0.0), (7.0, 9.0, 0.0), (2.0, 9.0, 0.0)], fg);
+        b.fill_rect(2, 3, 5, 6, fg);
+        assert_eq!(a.pixels, b.pixels);
+        a.fill_polygon(&[(-4.0, -4.0, 0.0), (3.0, -4.0, 0.0), (3.0, 2.0, 0.0), (-4.0, 2.0, 0.0)], fg);
+        b.fill_rect(-4, -4, 7, 6, fg);
+        assert_eq!(a.pixels, b.pixels, "cắt theo ảnh");
+
+        let mut c = Canvas::new(8, 8, [0, 0, 0]);
+        c.fill_polygon(&[(0.0, 0.0, 0.0), (8.0, 0.0, 0.0), (0.0, 8.0, 0.0)], [255, 255, 255]);
+        let at = |x: usize, y: usize| c.pixels[(y * 8 + x) * 3];
+        assert_eq!((at(0, 0), at(7, 7)), (255, 0));
+        assert!(at(3, 4).abs_diff(from_linear(0.5)) <= 1, "đường chéo cắt đôi điểm ảnh: {}", at(3, 4));
+    }
+
+    /// Góc vuông bo `r` ra gần như [`Canvas::fill_round_rect`] bán kính `r`.
+    #[test]
+    fn polygon_corners_round_like_round_rect() {
+        let mut a = Canvas::new(40, 40, [0, 0, 0]);
+        let mut b = a.clone();
+        a.fill_polygon(&[(4.0, 4.0, 10.0), (36.0, 4.0, 10.0), (36.0, 36.0, 10.0), (4.0, 36.0, 10.0)], [255, 255, 255]);
+        b.fill_round_rect(4.0, 4.0, 32.0, 32.0, 10.0, [255, 255, 255]);
+        let worst = a.pixels.iter().zip(&b.pixels).map(|(a, b)| (to_linear(*a) - to_linear(*b)).abs()).fold(0.0, f32::max);
+        assert!(worst < 0.2, "lệch {worst}");
+    }
 
     fn square(x: f32, y: f32, w: f32) -> Vec<Command> {
         vec![

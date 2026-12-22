@@ -2,6 +2,7 @@
 //! Không biết Wayland: nhận dữ liệu, trả về ảnh và vùng bấm; xem trước được trên mọi hệ điều hành.
 
 pub mod bar;
+pub mod desktop_tabs;
 pub mod glyphs;
 pub mod launcher;
 pub mod osd;

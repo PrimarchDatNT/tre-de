@@ -280,6 +280,10 @@ struct Bar {
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Màu nhấn người dùng chọn (`accent = …` trong ~/.config/tre/config).
     ui_kit::palette::load_accent();
+    let desktop_tabs = platform::xdg::app_config_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("config")).ok())
+        .and_then(|text| crate::model::desktop_tabs::from_config(&text))
+        .unwrap_or_default();
     let conn = Connection::connect_to_env()?;
     let (globals, event_queue) = registry_queue_init(&conn)?;
     let qh = event_queue.handle();
@@ -348,7 +352,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         scale: 1.0,
         exit: false,
         fonts,
-        state: ipc::State { desk: 2, ..Default::default() },
+        state: ipc::State { desk: 2, desktop_tabs, ..Default::default() },
         clock: platform::time::clock(),
         hover: None,
         regions: Vec::new(),

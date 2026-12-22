@@ -1,5 +1,6 @@
 //! Trang Accent color của trung tâm điều khiển: chọn màu trong bảng hay gõ mã màu, gửi
-//! `ipc::Command::SetAccent` cho compositor (nó ghi cấu hình rồi báo lại mọi bar qua `State`).
+//! `ipc::Command::SetAccent` cho compositor (nó ghi cấu hình rồi báo lại mọi bar qua `State`); chọn kiểu ba
+//! tab desktop cũng vậy, bằng `SetDesktopTabs`.
 
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym};
 use textrender::Rgb;
@@ -30,6 +31,11 @@ impl Bar {
                 }
             }
             PanelHit::AccentApply => self.accent_submit(),
+            PanelHit::DesktopTabs(style) => {
+                // Đổi ngay ở bar này, không chờ compositor báo lại.
+                self.state.desktop_tabs = style;
+                self.link.send(ipc::Command::SetDesktopTabs { style });
+            }
             _ => {}
         }
     }

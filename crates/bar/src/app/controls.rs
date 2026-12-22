@@ -149,17 +149,17 @@ impl Bar {
 
     /// Chuột trên thanh bar: rê (tô chỗ dưới con trỏ), bấm, lăn trên dải tab (cuộn) hay trên biểu
     /// tượng app trong khay (chuyển cho app).
-    pub(super) fn bar_pointer(&mut self, kind: &PointerEventKind, x: f32, qh: &QueueHandle<Self>) {
+    pub(super) fn bar_pointer(&mut self, kind: &PointerEventKind, x: f32, y: f32, qh: &QueueHandle<Self>) {
         match *kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
-                self.hover = bar_ui::hit_test(&self.regions, x);
+                self.hover = bar_ui::hit_test(&self.regions, x, y);
             }
             PointerEventKind::Leave { .. } => self.hover = None,
-            PointerEventKind::Press { button, .. } => self.bar_press(button, x, qh),
+            PointerEventKind::Press { button, .. } => self.bar_press(button, (x, y), qh),
             // Lăn chuột trên dải tab đang phải cuộn: mỗi nấc một tab (bàn di chuột: cộng dồn).
             PointerEventKind::Axis { vertical, horizontal, .. }
                 if self.tab_page > 0
-                    && matches!(bar_ui::hit_test(&self.regions, x), Some(Hit::Tab(_) | Hit::TabsBack | Hit::TabsForward)) =>
+                    && matches!(bar_ui::hit_test(&self.regions, x, y), Some(Hit::Tab(_) | Hit::TabsBack | Hit::TabsForward)) =>
             {
                 let amount = axis_amount(vertical.value120, vertical.discrete, vertical.absolute)
                     + axis_amount(horizontal.value120, horizontal.discrete, horizontal.absolute);
@@ -170,12 +170,12 @@ impl Bar {
                     self.tab_scroll = (self.tab_scroll as i64 + steps as i64).max(0) as usize;
                     // Vẽ ngay để biết tab nào giờ nằm dưới con trỏ.
                     self.render_bar();
-                    self.hover = bar_ui::hit_test(&self.regions, x);
+                    self.hover = bar_ui::hit_test(&self.regions, x, y);
                 }
             }
             PointerEventKind::Axis { vertical, horizontal, .. } => {
                 // Cuộn chuột trên biểu tượng app: chuyển cho app (ví dụ đổi âm lượng).
-                if let Some(Hit::Tray(i)) = bar_ui::hit_test(&self.regions, x) {
+                if let Some(Hit::Tray(i)) = bar_ui::hit_test(&self.regions, x, y) {
                     if let Some(item) = self.tray_items.get(i) {
                         let amount = [vertical, horizontal].map(|a| axis_amount(a.value120, a.discrete, a.absolute));
                         for (delta, horizontal) in self.tray_scroll.add(&item.key, amount) {
@@ -189,8 +189,8 @@ impl Bar {
     }
 
     /// Bấm nút chuột `button` trên thanh bar.
-    fn bar_press(&mut self, button: u32, x: f32, qh: &QueueHandle<Self>) {
-        match bar_ui::hit_test(&self.regions, x) {
+    fn bar_press(&mut self, button: u32, (x, y): (f32, f32), qh: &QueueHandle<Self>) {
+        match bar_ui::hit_test(&self.regions, x, y) {
             Some(Hit::Tray(i)) => self.tray_click(i, button, x, qh),
             // Bấm phải vào nút ở hai đầu dải tab: danh sách mọi cửa sổ.
             Some(Hit::TabsBack | Hit::TabsForward) if button == BTN_RIGHT => self.toggle_windows(qh),
@@ -267,7 +267,9 @@ impl Bar {
             | PanelHit::DisplayMode(_)
             | PanelHit::DisplayPrimary(_)
             | PanelHit::DisplayOn(..) => self.display_click(hit),
-            PanelHit::AccentOpen | PanelHit::AccentPreset(_) | PanelHit::AccentField | PanelHit::AccentApply => self.accent_click(hit),
+            PanelHit::AccentOpen | PanelHit::AccentPreset(_) | PanelHit::AccentField | PanelHit::AccentApply | PanelHit::DesktopTabs(_) => {
+                self.accent_click(hit)
+            },
             PanelHit::ClipOpen
             | PanelHit::ClipItem(_)
             | PanelHit::ClipDelete(_)

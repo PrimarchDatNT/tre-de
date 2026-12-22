@@ -4,6 +4,7 @@ pub mod apps;
 pub mod accent;
 pub mod calendar;
 pub mod clipboard;
+pub mod desktop_tabs;
 pub mod devices;
 pub mod display;
 pub mod editor;

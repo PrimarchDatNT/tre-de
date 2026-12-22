@@ -9,8 +9,9 @@
 //! bar --preview bar.png [--width 1280] [--scale 2] [--desk 3] [--windows 20] [--loading MS] [--focus ID]   # xuất ảnh xem trước, chạy cả trên macOS
 //!                                  # (--loading: spinner lúc vừa vào phiên, khung lúc MS mili giây;
 //!                                  # --focus: chọn cửa sổ mẫu ID, ví dụ 9 là cửa sổ trên màn hình phụ)
-//! bar --preview-panel bang.png [--page main|wifi|bt|tray|night|clipboard|clipboard-qr|clipboard-edit|display|display-keep|accent|accent-edit|accent-typed|windows|tab-menu|tab-menu-side] [--scale 2]   # xem trước trung tâm điều khiển
+//! bar --preview-panel bang.png [--page main|wifi|bt|tray|night|clipboard|clipboard-qr|clipboard-edit|display|display-keep|accent|accent-edit|accent-typed|accent-tabs|windows|tab-menu|tab-menu-side] [--scale 2]   # xem trước trung tâm điều khiển
 //! bar --preview… [--accent 3daee9]   # xem trước với màu nhấn khác
+//! bar --preview bar.png [--desktop-tabs strip|slices|edge]   # kiểu ba tab chọn desktop
 //! bar --preview-osd muc.png [--scale 2]   # xem trước bảng mức âm lượng / độ sáng
 //! bar --preview-launcher menu.png [--scale 2]   # xem trước menu ứng dụng
 //! ```
@@ -29,13 +30,15 @@ mod ui;
 mod app;
 
 /// Bản xem trước thanh bar: `focus` là cửa sổ đang chọn, mặc định cửa sổ cuối của desktop đang xem.
-fn preview(path: &str, width: u32, scale: f32, desk: u8, extra_windows: usize, loading: Option<u64>, focus: Option<u64>) {
+#[allow(clippy::too_many_arguments)]
+fn preview(path: &str, width: u32, scale: f32, desk: u8, desktop_tabs: ipc::DesktopTabs, extra_windows: usize, loading: Option<u64>, focus: Option<u64>) {
     let Some(mut fonts) = ui::bar::Fonts::load() else {
         eprintln!("Không tìm thấy font để vẽ.");
         std::process::exit(1);
     };
     let mut state = ui::bar::sample_state();
     state.desk = desk;
+    state.desktop_tabs = desktop_tabs;
     // `--windows N`: thêm N cửa sổ mẫu vào desktop đang xem (xem dải tab khi không đủ chỗ).
     let apps = ["firefox", "org.kde.konsole", "org.kde.dolphin", "slack", "code", "org.kde.kate"];
     for i in 0..extra_windows {
@@ -163,6 +166,7 @@ fn main() {
     let mut page = String::from("main");
     let (mut width, mut scale, mut desk, mut extra_windows) = (1280u32, 1.0f32, 2u8, 0usize);
     let (mut loading, mut focus) = (None, None);
+    let mut desktop_tabs = ipc::DesktopTabs::default();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--preview" => preview_path = args.next(),
@@ -176,6 +180,9 @@ fn main() {
             "--windows" => extra_windows = args.next().and_then(|v| v.parse().ok()).expect("--windows cần một số"),
             "--loading" => loading = Some(args.next().and_then(|v| v.parse().ok()).expect("--loading cần số mili giây")),
             "--focus" => focus = Some(args.next().and_then(|v| v.parse().ok()).expect("--focus cần mã cửa sổ")),
+            "--desktop-tabs" => {
+                desktop_tabs = args.next().as_deref().and_then(ipc::DesktopTabs::from_name).expect("--desktop-tabs cần classic, strip, slices hoặc edge");
+            }
             // Ảnh xem trước với màu nhấn khác (mặc định: màu mặc định, không đọc cấu hình).
             "--accent" => ui_kit::palette::set_accent(
                 args.next().as_deref().and_then(ui_kit::palette::parse_hex).expect("--accent cần mã màu, ví dụ 3daee9"),
@@ -197,7 +204,7 @@ fn main() {
         }
     }
     if let Some(path) = preview_path {
-        preview(&path, width, scale, desk, extra_windows, loading, focus);
+        preview(&path, width, scale, desk, desktop_tabs, extra_windows, loading, focus);
         return;
     }
     if let Some(path) = panel_path {

@@ -33,6 +33,42 @@ pub struct State {
     /// Màu nhấn của theme, dạng `#41c77c` (rỗng: compositor cũ chưa báo).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub accent: String,
+    /// Kiểu vẽ ba tab chọn desktop trên thanh bar.
+    #[serde(default)]
+    pub desktop_tabs: DesktopTabs,
+}
+
+/// Kiểu vẽ ba tab chọn desktop trên thanh bar (`desktop-tabs = …` trong cấu hình).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DesktopTabs {
+    /// Ba nút bo góc rời nhau, biểu tượng nét viền.
+    #[default]
+    Classic,
+    /// Biểu tượng đặc; ba tab dính thành một dải, ngăn nhau bằng khe chéo.
+    Strip,
+    /// Biểu tượng đặc; mỗi tab là một mảnh chéo riêng.
+    Slices,
+    /// Biểu tượng đặc; dải chéo cao hết thanh bar, sát mép trái màn hình.
+    Edge,
+}
+
+impl DesktopTabs {
+    pub const ALL: [Self; 4] = [Self::Classic, Self::Strip, Self::Slices, Self::Edge];
+
+    /// Tên trong file cấu hình (và trong JSON).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Strip => "strip",
+            Self::Slices => "slices",
+            Self::Edge => "edge",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.name() == name)
+    }
 }
 
 /// Trạng thái Night Light để bar vẽ ô bật/tắt và trang của nó.
@@ -203,6 +239,9 @@ pub enum Command {
     /// Đổi màu nhấn của theme (`#3daee9`, `3daee9`, `#3ae`): compositor ghi vào cấu hình, vẽ lại
     /// viền cửa sổ, báo mọi bar qua [`State::accent`].
     SetAccent { color: String },
+    /// Đổi kiểu vẽ ba tab chọn desktop: compositor ghi vào cấu hình, báo mọi bar qua
+    /// [`State::desktop_tabs`].
+    SetDesktopTabs { style: DesktopTabs },
     /// Hỏi số liệu hiệu năng (`tre --stats`): compositor trả [`StatsReply`] cho riêng
     /// người hỏi. `seconds`: tính khung hình trong chừng này giây gần nhất; `frames`: kèm chừng
     /// này khung hình chi tiết gần nhất.
@@ -724,6 +763,9 @@ mod tests {
         let a = Command::SetAccent { color: "#3daee9".into() };
         assert_eq!(encode(&a), "{\"cmd\":\"set_accent\",\"color\":\"#3daee9\"}\n");
         assert_eq!(decode::<Command>(&encode(&a)), Some(a));
+        let d = Command::SetDesktopTabs { style: DesktopTabs::Slices };
+        assert_eq!(encode(&d), "{\"cmd\":\"set_desktop_tabs\",\"style\":\"slices\"}\n");
+        assert_eq!(decode::<Command>(&encode(&d)), Some(d));
         let t = Command::NightTemperature { kelvin: 4200 };
         assert_eq!(decode::<Command>(&encode(&t)), Some(t));
     }

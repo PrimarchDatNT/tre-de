@@ -224,6 +224,7 @@ impl Comp {
             focused: self.desks.focused(),
             night_light: self.night.info(),
             accent: ui_kit::palette::hex(ui_kit::palette::accent()),
+            desktop_tabs: self.config.desktop_tabs,
         }
     }
 
@@ -288,6 +289,10 @@ impl Comp {
             }
             Command::SetAccent { color } => {
                 self.set_accent(&color);
+                return;
+            }
+            Command::SetDesktopTabs { style } => {
+                self.set_desktop_tabs(style);
                 return;
             }
             // Trả lời ngay ở chỗ đọc lệnh (cần biết ai hỏi), xem `reply_stats`, `reply`.

@@ -12,7 +12,7 @@ use super::{ClipView, Composed, Extra, Page, PanelHit, Power, TabAction, Ui, com
 
 /// Các trang có mẫu (giá trị của `--page`).
 #[cfg(test)]
-pub const PAGES: [&str; 17] = [
+pub const PAGES: [&str; 18] = [
     "main",
     "wifi",
     "bt",
@@ -27,6 +27,7 @@ pub const PAGES: [&str; 17] = [
     "accent",
     "accent-edit",
     "accent-typed",
+    "accent-tabs",
     "windows",
     "tab-menu",
     "tab-menu-side",
@@ -53,6 +54,7 @@ impl Sample {
     pub fn new(page: &str) -> Self {
         let mut sys = model::system::sample();
         let mut ui = Ui::default();
+        let mut state = crate::ui::bar::sample_state();
         match page {
             "tab-menu" => {
                 ui.page = Page::TabMenu;
@@ -94,6 +96,11 @@ impl Sample {
                 ui.page = Page::Accent;
                 ui.accent_input = Some("3daee9".into());
                 ui.hover = Some(PanelHit::AccentField);
+            }
+            "accent-tabs" => {
+                ui.page = Page::Accent;
+                state.desktop_tabs = ipc::DesktopTabs::Strip;
+                ui.hover = Some(PanelHit::DesktopTabs(ipc::DesktopTabs::Slices));
             }
             "clipboard" => {
                 ui.page = Page::Clipboard;
@@ -159,7 +166,7 @@ impl Sample {
             menu: model::tray::sample_menu(),
             player: model::player::sample_player(),
             outputs: model::display::sample(),
-            state: crate::ui::bar::sample_state(),
+            state,
             names: model::apps::name_map(&model::apps::sample_apps()),
             icons: HashMap::new(),
         }

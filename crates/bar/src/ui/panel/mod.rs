@@ -7,7 +7,8 @@
 //! - Trang Night Light: công tắc, thanh trượt nhiệt độ màu, lịch.
 //! - Trang Clipboard: lịch sử clipboard (`clipboard.rs`).
 //! - Trang Display: tỉ lệ, tần số quét, độ phân giải của từng màn hình (`display.rs`).
-//! - Trang Accent color: màu nhấn của theme, chọn trong bảng hay tự gõ mã (`accent.rs`).
+//! - Trang Accent color: màu nhấn của theme, chọn trong bảng hay tự gõ mã; kiểu ba tab chọn desktop
+//!   (`accent.rs`).
 //! - Trang Windows: mọi cửa sổ trên dải tab (của desktop đang xem, rồi của từng màn hình phụ), mở
 //!   bằng bấm phải vào nút ở hai đầu dải tab (`windows.rs`).
 //! - Menu của một tab (bấm phải vào tab, bung ngay dưới tab, hẹp hơn bảng): tên, tiêu đề cửa sổ,
@@ -233,6 +234,8 @@ pub enum PanelHit {
     /// Ô gõ mã màu, nút áp dụng mã đang gõ.
     AccentField,
     AccentApply,
+    /// Một kiểu vẽ ba tab chọn desktop (trang Accent color).
+    DesktopTabs(ipc::DesktopTabs),
 }
 
 /// Một vùng bấm được (pixel logic, gốc là góc trên trái của bảng).
@@ -394,6 +397,8 @@ pub enum Part {
     Swatch { i: usize, x: f32, y: f32, color: Rgb, selected: bool },
     /// Ô gõ mã màu và nút Apply; `input`: mã đang gõ.
     AccentField { y: f32, input: Option<String> },
+    /// Ô chọn một kiểu tab desktop, vẽ sẵn ba tab kiểu đó.
+    TabStyle { style: ipc::DesktopTabs, x: f32, y: f32, selected: bool },
 
     // Windows, menu của tab.
     /// Đầu nhóm cửa sổ của một màn hình phụ.
@@ -530,7 +535,7 @@ pub fn compose(
         Page::NightLight => pages::night_page(&mut c, extra.night),
         Page::Clipboard => clipboard::clipboard_page(&mut c, extra.clip, extra.clip_available, ui, scale),
         Page::Display => display::display_page(&mut c, &mut fonts.regular, scale, extra.outputs, ui),
-        Page::Accent => accent::accent_page(&mut c, ui),
+        Page::Accent => accent::accent_page(&mut c, ui, extra.state.desktop_tabs),
         Page::Windows => windows::windows_page(&mut c, extra.state, extra.names, extra.icons),
         Page::TabMenu => tab_menu::tab_menu(&mut c, extra, ui),
     };
@@ -591,6 +596,7 @@ fn draw_part(fonts: &mut Fonts, p: &mut PanelPainter, part: &Part) {
         Part::Resolution { y, i, res, waiting } => display::resolution_row(p, r, b, *y, *i, res, *waiting),
         Part::Swatch { i, x, y, color, selected } => accent::swatch(p, r, *i, *x, *y, *color, *selected),
         Part::AccentField { y, input } => accent::field(p, r, b, *y, input.as_deref()),
+        Part::TabStyle { style, x, y, selected } => accent::tab_style(p, r, *style, *x, *y, *selected),
         Part::ScreenLabel { y, screen } => windows::screen_label(p, r, *y, screen),
         Part::WindowRow(row) => windows::window_row(p, r, b, row),
         Part::TabHead(h) => tab_menu::head(p, r, b, h),

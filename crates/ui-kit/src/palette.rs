@@ -29,6 +29,8 @@ pub const HOVER: Rgb = [0x38, 0x38, 0x38];
 pub const LINE: Rgb = [0x3a, 0x3a, 0x3a];
 /// Nút thanh tiêu đề đang rê chuột.
 pub const TITLE_HOVER: Rgb = [0x3c, 0x3c, 0x3c];
+/// Tab desktop kiểu chéo đang rê chuột (nền thường của nó là `TILE`, `HOVER` chỉ sáng hơn một chút).
+pub const TAB_HOVER: Rgb = [0x3f, 0x3f, 0x3f];
 /// Rãnh thanh trượt, ô ảnh trống.
 pub const TRACK: Rgb = [0x3d, 0x3d, 0x3d];
 /// Nút thanh tiêu đề đang bấm.

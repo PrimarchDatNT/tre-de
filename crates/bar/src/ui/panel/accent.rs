@@ -1,11 +1,14 @@
 //! Trang Accent color: màu nhấn của theme (desktop đang xem, công tắc đang bật, viền cửa sổ đang
 //! chọn…). Bảng màu chọn sẵn, hoặc tự gõ mã màu. Chọn xong compositor ghi vào cấu hình và báo mọi
-//! phần của TRE.
+//! phần của TRE. Cuối trang là kiểu ba tab chọn desktop trên thanh bar.
 
+use ipc::DesktopTabs;
 use textrender::Renderer;
 use ui_kit::palette::{
-    self, ACCENT_PRESETS, DIM, FG, FIELD, HOVER, LINE, MUTED, SURFACE, accent, on_accent, on_color,
+    self, ACCENT_PRESETS, DIM, FG, FIELD, HOVER, LINE, MUTED, PAGE, SURFACE, accent, on_accent, on_color,
 };
+
+use crate::ui::{bar, desktop_tabs};
 
 use super::*;
 
@@ -16,8 +19,13 @@ const ROW: f32 = 54.0;
 /// Ô nhập mã màu.
 const FIELD_H: f32 = 36.0;
 const APPLY_W: f32 = 72.0;
+/// Ô chọn kiểu tab desktop: hai ô mỗi hàng, trong ô là một khúc thanh bar cỡ thật và tên kiểu.
+const STYLE_GAP: f32 = 8.0;
+const STYLE_W: f32 = (WIDTH - 2.0 * PAD - STYLE_GAP) / 2.0;
+const STYLE_PAD: f32 = 8.0;
+const STYLE_H: f32 = STYLE_PAD + bar::HEIGHT as f32 + 24.0;
 
-pub(super) fn accent_page(c: &mut Nodes, ui: &Ui) -> f32 {
+pub(super) fn accent_page(c: &mut Nodes, ui: &Ui, tabs: DesktopTabs) -> f32 {
     let mut y = header(c, "Accent color", None, None);
     let current = accent();
     let gap = (WIDTH - 2.0 * PAD - COLS as f32 * SWATCH) / (COLS as f32 - 1.0);
@@ -48,7 +56,52 @@ pub(super) fn accent_page(c: &mut Nodes, ui: &Ui) -> f32 {
         None => ("Click the field to type a hex code", DIM),
     };
     text(c, Text::left(hint, 11.0, color, PAD + 2.0, y + 6.0).fit(WIDTH - 2.0 * PAD));
-    y + 16.0 + PAD
+    y += 24.0;
+    line(c, y);
+    y += 14.0;
+    text(c, Text::left("Desktop tabs", 13.0, FG, PAD + 2.0, y + 8.0).bold());
+    y += 24.0;
+    for (i, style) in DesktopTabs::ALL.into_iter().enumerate() {
+        let x = PAD + (i % 2) as f32 * (STYLE_W + STYLE_GAP);
+        let sy = y + (i / 2) as f32 * (STYLE_H + STYLE_GAP);
+        // Viền của ô đang chọn rộng hơn ô 2 px mỗi bên.
+        put(c, x - 2.0, sy - 2.0, STYLE_W + 4.0, STYLE_H + 4.0, Part::TabStyle { style, x, y: sy, selected: style == tabs });
+    }
+    y + 2.0 * STYLE_H + STYLE_GAP + PAD
+}
+
+/// Ô chọn kiểu tab desktop `style` ở (x, y): ba tab như trên thanh bar (đang xem desktop 2), tên kiểu.
+pub(super) fn tab_style(p: &mut PanelPainter, r: &mut Renderer, style: DesktopTabs, x: f32, y: f32, selected: bool) {
+    let hit = PanelHit::DesktopTabs(style);
+    let hovered = p.hovered(hit);
+    // Nền ô khác `TILE`: đó là nền của các tab chéo.
+    if selected {
+        p.round_rect(x - 2.0, y - 2.0, STYLE_W + 4.0, STYLE_H + 4.0, 10.0, accent());
+    } else {
+        p.round_rect(x - 1.0, y - 1.0, STYLE_W + 2.0, STYLE_H + 2.0, 9.0, LINE);
+    }
+    p.round_rect(x, y, STYLE_W, STYLE_H, 8.0, if hovered { HOVER } else { SURFACE });
+    let (bx, by, bw) = (x + STYLE_PAD, y + STYLE_PAD, STYLE_W - 2.0 * STYLE_PAD);
+    let bh = bar::HEIGHT as f32;
+    p.round_rect(bx, by, bw, bh, 0.0, PAGE);
+    p.round_rect(bx, by + bh - 1.0, bw, 1.0, 0.0, LINE);
+    let k = p.scale;
+    let (tabs, _) = desktop_tabs::layout(style, |icon, size| ui_kit::text::measure(r, icon, size, k));
+    for tab in tabs {
+        tab.draw(p, r, (bx, by), tab.d == 2, false);
+    }
+    let (name, color) = (style_name(style), if selected || hovered { FG } else { MUTED });
+    p.centered(r, name, 12.0, x + STYLE_W / 2.0, by + bh + 12.0, color);
+    p.region(x, y, STYLE_W, STYLE_H, hit);
+}
+
+fn style_name(style: DesktopTabs) -> &'static str {
+    match style {
+        DesktopTabs::Classic => "Classic",
+        DesktopTabs::Strip => "Strip",
+        DesktopTabs::Slices => "Slices",
+        DesktopTabs::Edge => "Edge",
+    }
 }
 
 /// Ô màu thứ `i` trong bảng chọn sẵn ở (x, y); `selected`: là màu nhấn đang dùng.

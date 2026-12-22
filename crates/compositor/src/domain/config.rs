@@ -12,6 +12,7 @@
 //! mode.HDMI-A-1 = 2560x1440@75   # riêng một màn hình; "preferred" = đúng chế độ màn hình đề nghị
 //! night-light = 19:00-06:00      # lịch Night Light: "always", "sun" (mặt trời lặn tới mọc) hoặc giờ
 //! accent = 3daee9          # màu nhấn của theme (mã màu, không viết dấu #); đổi được trong trung tâm điều khiển
+//! desktop-tabs = strip     # kiểu ba tab chọn desktop: classic, strip, slices, edge; đổi được ở cùng trang với màu nhấn
 //! ```
 //!
 //! Module này không phụ thuộc Smithay nên test chạy được trên mọi máy (`cargo test -p compositor`).
@@ -48,6 +49,8 @@ pub struct Config {
     pub night_light: Option<String>,
     /// Màu nhấn của theme; `None` = mặc định (xanh lá).
     pub accent: Option<[u8; 3]>,
+    /// Kiểu vẽ ba tab chọn desktop trên thanh bar.
+    pub desktop_tabs: ipc::DesktopTabs,
 }
 
 impl Default for Config {
@@ -63,6 +66,7 @@ impl Default for Config {
             output_mode: HashMap::new(),
             night_light: None,
             accent: None,
+            desktop_tabs: ipc::DesktopTabs::Classic,
         }
     }
 }
@@ -225,6 +229,9 @@ impl Config {
                 "accent" => ui_kit::palette::parse_hex(value)
                     .map(|rgb| c.accent = Some(rgb))
                     .ok_or_else(|| format!("dòng {}: accent phải là mã màu dạng 3daee9 (không viết dấu #)", n + 1)),
+                "desktop-tabs" => ipc::DesktopTabs::from_name(value)
+                    .map(|style| c.desktop_tabs = style)
+                    .ok_or_else(|| format!("dòng {}: desktop-tabs phải là classic, strip, slices hoặc edge", n + 1)),
                 _ => Err(format!("dòng {}: không hiểu khoá '{key}'", n + 1)),
             };
             if let Err(w) = result {
@@ -354,6 +361,16 @@ pub fn save_value_at(path: &std::path::Path, key: &str, value: &str) -> std::io:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_tabs_are_read_by_name() {
+        for style in ipc::DesktopTabs::ALL {
+            let (c, w) = Config::parse(&format!("desktop-tabs = {}  # kiểu tab\n", style.name()));
+            assert_eq!((c.desktop_tabs, w.len()), (style, 0));
+        }
+        let (c, w) = Config::parse("desktop-tabs = round\n");
+        assert_eq!((c.desktop_tabs, w.len()), (ipc::DesktopTabs::Classic, 1));
+    }
 
     #[test]
     fn accent_is_read_and_written_in_place() {

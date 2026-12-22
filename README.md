@@ -607,7 +607,11 @@ nối), không thì là Wi-Fi và vạch sóng.
   công tắc đang bật, thanh trượt, viền cửa sổ đang chọn, vạch chia ô, màn khoá…) trong bảng 10 màu,
   hoặc gõ mã màu vào ô Custom color (gõ chữ số là bắt đầu gõ, Ctrl+V dán mã vừa chép, Enter áp dụng,
   Esc thôi). Đổi là thấy ngay ở mọi phần, TRE nhớ vào file cấu hình (`accent = …`). Chữ, biểu tượng
-  trên nền màu nhấn tự chọn tối hay sáng cho dễ đọc;
+  trên nền màu nhấn tự chọn tối hay sáng cho dễ đọc. Cuối trang, mục Desktop tabs chọn kiểu ba tab
+  desktop ở đầu thanh bar (từ 0.65.0), mỗi ô vẽ sẵn kiểu đó ở cỡ thật: Classic (mặc định, ba nút rời,
+  biểu tượng nét viền), và ba kiểu biểu tượng đặc với mép chéo `/ / /`: Strip (dính thành một dải),
+  Slices (ba mảnh rời), Edge (cao hết thanh bar, sát góc màn hình: đẩy chuột vào góc là trúng Desktop 1).
+  Chỗ bấm nghiêng theo đúng mép vẽ. Chọn là đổi ngay, nhớ vào `desktop-tabs = …`;
 - thanh trượt âm lượng (bấm biểu tượng loa để tắt tiếng) và độ sáng màn hình; tình trạng pin.
   Kéo thanh trượt chỉ vẽ lại đúng thanh đó (mỗi thanh là một thành phần có state riêng, như
   composable của Compose), một lần mỗi loạt sự kiện chuột, không vẽ lại cả bảng: trên máy yếu
@@ -736,6 +740,8 @@ night-light = 19:00-06:00      # lịch Night Light: "always" (luôn bật), "su
 clipboard-history = 50         # số mục lịch sử clipboard giữ (1 tới 2048, mặc định 20; mục ghim không tính)
 accent = 3daee9                # màu nhấn của theme (mã màu, không viết dấu # vì # mở đầu ghi chú);
                                # mặc định 41c77c (xanh lá). Trang Accent của trung tâm điều khiển ghi dòng này
+desktop-tabs = strip           # kiểu ba tab chọn desktop: classic (mặc định), strip, slices, edge; cũng chọn
+                               # được ở trang Accent
 ```
 
 **Màu nhấn** đổi được lúc đang chạy: trang Accent trong trung tâm điều khiển, hoặc từ terminal:

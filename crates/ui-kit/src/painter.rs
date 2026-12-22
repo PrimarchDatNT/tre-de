@@ -89,6 +89,13 @@ impl<'a> Painter<'a> {
         self.canvas.fill_round_rect(x * k, y * k, w * k, h * k, radius * k, color);
     }
 
+    /// Đa giác, mỗi đỉnh `(x, y, bo góc)` (xem [`textrender::Canvas::fill_polygon`]).
+    pub fn polygon(&mut self, corners: &[(f32, f32, f32)], color: Rgb) {
+        let k = self.scale;
+        let px: Vec<_> = corners.iter().map(|&(x, y, bo)| (x * k, y * k, bo * k)).collect();
+        self.canvas.fill_polygon(&px, color);
+    }
+
     /// Cắt bớt chữ cho vừa `max`, thêm "…" (xem [`text::fit`]).
     pub fn fit(&self, r: &mut Renderer, s: &str, size: f32, max: f32) -> String {
         text::fit(r, s, size, max, self.scale)

@@ -474,8 +474,9 @@ impl Comp {
                 unsafe {
                     display.get_mut().dispatch_clients(&mut data.state).expect("xử lý yêu cầu từ client");
                 }
-                // App vẽ khung mới, mở/đóng cửa sổ, đổi tiêu đề, đổi con trỏ…: vẽ lại.
-                data.state.queue_redraw();
+                // Mở/đóng cửa sổ, đổi tiêu đề, đổi con trỏ…, hay chỉ là việc vặt không đổi gì trên màn hình: xét lại
+                // cảnh. App gửi khung mới thì `commit` đã gọi `queue_redraw`.
+                data.state.backend.queue_recheck();
                 Ok(PostAction::Continue)
             })
             .expect("đăng ký display");

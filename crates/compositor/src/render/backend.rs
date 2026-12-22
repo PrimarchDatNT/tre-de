@@ -15,6 +15,9 @@ pub trait Backend: Any {
     /// Có gì đó trên màn hình có thể đã đổi: hẹn vẽ lại mọi màn hình. Backend tự vẽ liên tục
     /// (winit) thì bỏ qua.
     fn queue_redraw(&mut self);
+    /// App vừa gửi yêu cầu, chưa biết có đổi gì trên màn hình không: như `queue_redraw`, nhưng màn hình đang nghỉ
+    /// sau lần vẽ không đổi gì thì để hết nhịp nghỉ mới xét (`domain::pacing::Rest`).
+    fn queue_recheck(&mut self) {}
     /// Vẽ màn hình `output` vào ảnh ẩn rồi đọc điểm ảnh ra (chụp màn hình cho Spectacle): rộng ×
     /// cao pixel thật, mỗi điểm ảnh 4 byte R, G, B, A, dòng trên cùng trước.
     fn capture(&mut self, output: &Output, scene: &Scene<'_>, pointer: Option<&PointerLook<'_>>) -> Result<(i32, i32, Vec<u8>), String>;

@@ -35,6 +35,7 @@ use smithay::wayland::presentation::Refresh;
 
 use super::input_thread::Plane;
 use super::{Allocator, Exporter, Feedback, Udev, udev_of, upload};
+use crate::domain::pacing::{Rest, until_vblank};
 use crate::domain::stats::Pending;
 use crate::render::cursor::{PointerLook, cursor_elements};
 use crate::render::elements::{CLEAR, OutputElement, Scene};
@@ -56,8 +57,10 @@ pub(super) struct Screen {
     /// Người dùng tắt màn hình này (`set_output_enabled`): không vẽ gì lên nó, cắm lại hay đổi chế
     /// độ vẫn giữ tắt cho tới khi bật lại.
     pub(super) off: bool,
-    /// Lần vẽ đã hẹn: ngay, sau vblank, hoặc sau một chu kỳ làm mới khi lần vẽ trước không có gì đổi.
+    /// Lần vẽ đã hẹn: ngay, sau vblank, hoặc sau một chu kỳ làm mới khi lần vẽ trước lỗi.
     scheduled: Option<RegistrationToken>,
+    /// Lần vẽ trước không đổi gì: nghỉ tới vblank ước tính kế tiếp (hẹn giờ của `rest_over`).
+    rest: Option<(RegistrationToken, Rest)>,
     /// Lần màn hình hiện khung gần nhất, và khung đang chờ hiện (số liệu, `domain::stats`).
     last_vblank: Option<Instant>,
     pending_stat: Option<crate::domain::stats::Pending>,
@@ -162,12 +165,20 @@ impl Screen {
             dirty: true,
             off: false,
             scheduled: None,
+            rest: None,
             last_vblank: None,
             pending_stat: None,
             pacing: Default::default(),
             shown: None,
             feedback: None,
             unplugged: None,
+        }
+    }
+
+    /// Huỷ lần vẽ đã hẹn và nhịp nghỉ (màn hình tắt).
+    fn cancel_timers(&mut self, handle: &LoopHandle<'static, crate::state::LoopData>) {
+        for token in self.scheduled.take().into_iter().chain(self.rest.take().map(|(t, _)| t)) {
+            handle.remove(token);
         }
     }
 
@@ -205,15 +216,16 @@ fn presentation_feedback(space: &Space<Window>, output: &Output, states: &Render
 
 impl Udev {
     /// Có gì đó có thể đã đổi: đánh dấu mọi màn hình cần vẽ lại. Màn hình đang rảnh thì vẽ ngay ở
-    /// cuối vòng sự kiện này; đang chờ khung trước hiện xong thì vẽ sau vblank.
-    pub(super) fn mark_all_dirty(&mut self) {
+    /// cuối vòng sự kiện này; đang chờ khung trước hiện xong thì vẽ sau vblank. Đang nghỉ sau lần vẽ không
+    /// đổi gì thì chỉ thay đổi thật (`sure`) được vẽ ngay (`Rest::wake`).
+    pub(super) fn mark_all_dirty(&mut self, sure: bool) {
         let mut idle = Vec::new();
         for (crtc, screen) in self.screens.iter_mut() {
             if screen.off {
                 continue;
             }
             screen.dirty = true;
-            if !screen.frame_pending && screen.scheduled.is_none() {
+            if !screen.frame_pending && screen.scheduled.is_none() && screen.rest.as_ref().is_none_or(|(_, r)| r.wake(sure)) {
                 idle.push(*crtc);
             }
         }
@@ -242,11 +254,8 @@ pub(super) fn power_output(udev: &mut Udev, output: &Output, on: bool) {
         eprintln!("Bật lại màn hình {}.", output.name());
         return;
     }
-    let token = udev.screens.get_mut(&crtc).and_then(|s| s.scheduled.take());
-    if let Some(token) = token {
-        udev.loop_handle.remove(token);
-    }
     let screen = udev.screens.get_mut(&crtc).expect("màn hình vừa tìm thấy");
+    screen.cancel_timers(&udev.loop_handle);
     if let Err(e) = screen.drm.with_compositor(|c| c.clear()) {
         eprintln!("Không tắt được màn hình {}: {e}", output.name());
     }
@@ -263,9 +272,7 @@ impl Udev {
     /// chờ), huỷ lần vẽ đã hẹn, quên cảnh đang hiện để lúc bật lại vẽ khung mới.
     pub(super) fn power_off_screens(&mut self) {
         for screen in self.screens.values_mut() {
-            if let Some(token) = screen.scheduled.take() {
-                self.loop_handle.remove(token);
-            }
+            screen.cancel_timers(&self.loop_handle);
             if let Err(e) = screen.drm.with_compositor(|c| c.clear()) {
                 eprintln!("Không tắt được màn hình {}: {e}", screen.output.name());
             }
@@ -298,6 +305,39 @@ impl Udev {
             None => self.loop_handle.remove(token),
         }
     }
+
+    /// Lần vẽ vừa rồi của `crtc` (mất `busy`) không đổi gì trên màn hình: nghỉ tới vblank ước tính kế tiếp. Đang nghỉ (lần vẽ
+    /// sớm cũng không đổi gì) thì giữ nguyên giờ hết nghỉ, không thì app commit liên tục đẩy lùi nó mãi.
+    fn start_rest(&mut self, crtc: crtc::Handle, busy: Duration) {
+        let Some(screen) = self.screens.get_mut(&crtc) else { return };
+        if let Some((_, rest)) = &mut screen.rest {
+            rest.spend(busy);
+            return;
+        }
+        let after = until_vblank(screen.last_vblank.map(|t| t.elapsed()), screen.frame_time());
+        let res = self.loop_handle.insert_source(Timer::from_duration(after), move |_, _, data| {
+            rest_over(&mut data.state, crtc);
+            TimeoutAction::Drop
+        });
+        match res {
+            Ok(token) => {
+                let mut rest = Rest::default();
+                rest.spend(busy);
+                screen.rest = Some((token, rest));
+            }
+            Err(e) => eprintln!("Không hẹn được nhịp nghỉ: {e}"),
+        }
+    }
+}
+
+/// Hết nhịp nghỉ: báo vẽ cho app (lần vẽ không đổi gì chưa báo, để app không vẽ dồn hơn một lần mỗi vblank), rồi
+/// xét những gì đổi trong lúc nghỉ. Báo trước khi vẽ: lần vẽ này có thể lại không đổi gì.
+fn rest_over(state: &mut Comp, crtc: crtc::Handle) {
+    let Some(screen) = udev_of(&mut state.backend).and_then(|u| u.screens.get_mut(&crtc)) else { return };
+    screen.rest = None;
+    let output = screen.output.clone();
+    state.send_frames(&output);
+    render_screen(state, crtc);
 }
 
 /// Màn hình đã hiện khung hình vừa đưa lên. Còn thay đổi chưa vẽ thì hẹn vẽ sau một lúc, để app
@@ -380,8 +420,9 @@ fn watch_gpu(handle: &LoopHandle<'static, crate::state::LoopData>, crtc: crtc::H
 }
 
 /// Vẽ một màn hình nếu có thay đổi chưa vẽ. Vẽ xong mà khung hình không khác gì khung đang
-/// hiện (hoặc lỗi) thì chờ một chu kỳ làm mới rồi mới vẽ tiếp, để app vẽ liên tục mà không đổi
-/// gì trên màn hình (cửa sổ bị che…) không kéo compositor chạy vòng vẽ không nghỉ.
+/// hiện thì nghỉ tới vblank kế tiếp (`start_rest`), để app vẽ liên tục mà không đổi gì trên màn hình (cửa sổ
+/// bị che…) không kéo compositor chạy vòng vẽ không nghỉ; khung thật tới trong lúc đó vẫn được vẽ ngay. Lỗi
+/// thì chờ một chu kỳ làm mới rồi vẽ lại.
 pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     // Màn hình đang tắt: bật lại thì `set_screens_power` vẽ lại cả.
     if state.screens_off {
@@ -449,10 +490,9 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     let unchanged = screen.shown.as_ref() == Some(&keys);
     // Đưa thẳng ảnh của app lên mặt phẳng chính kể cả khi định dạng khác bộ đệm của màn hình (như niri).
     let flags = FrameFlags::DEFAULT | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY;
-    // Không đưa được khung lên (khung không đổi gì, hoặc lỗi): chờ một chu kỳ rồi mới vẽ tiếp.
-    let wait = if unchanged {
+    let mut failed = false;
+    if unchanged {
         shown_locked = locking;
-        true
     } else {
         match screen.drm.render_frame(renderer, &elements, CLEAR, flags) {
             Ok(result) if !result.is_empty => {
@@ -474,13 +514,15 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
                         screen.shown = Some(keys);
                         // Khung che kín chỉ tính là đã hiện khi màn hình làm mới xong (frame_finish).
                         screen.lock_frame_pending = locking;
-                        false
+                        if let Some((token, _)) = screen.rest.take() {
+                            loop_handle.remove(token);
+                        }
                     }
                     Err(e) => {
                         eprintln!("Không đưa được khung hình lên màn hình: {e:?}");
                         screen.dirty = true;
                         screen.shown = None;
-                        true
+                        failed = true;
                     }
                 }
             }
@@ -488,16 +530,15 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
                 // Không có gì đổi so với khung đang hiện: nếu đang khoá thì màn hình đã che kín.
                 shown_locked = locking;
                 screen.shown = Some(keys);
-                true
             }
             Err(e) => {
                 eprintln!("Lỗi khi vẽ: {e:?}");
                 screen.dirty = true;
                 screen.shown = None;
-                true
+                failed = true;
             }
         }
-    };
+    }
 
     if queued {
         // Màn hình xoay thì vị trí mặt phẳng còn phải đổi theo chiều xoay: để luồng chính tự lo.
@@ -538,11 +579,17 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
         }
     }
 
-    state.send_frames(&output);
+    // Lần vẽ không đổi gì thì để hết nhịp nghỉ mới báo (`rest_over`).
+    if queued || failed {
+        state.send_frames(&output);
+    }
     if shown_locked {
         state.lock_frame_shown(&output);
     }
-    if let (true, Some(udev)) = (wait, udev_of(&mut state.backend)) {
+    let Some(udev) = udev_of(&mut state.backend) else { return };
+    if failed {
         udev.schedule_render(crtc, frame_time);
+    } else if !queued {
+        udev.start_rest(crtc, done.saturating_duration_since(started));
     }
 }

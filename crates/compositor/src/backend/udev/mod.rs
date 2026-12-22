@@ -99,7 +99,11 @@ impl Backend for Udev {
     /// Compositor chỉ vẽ khi được gọi hàm này (app gửi yêu cầu, bàn phím/chuột, thanh bar ra lệnh,
     /// xếp lại cửa sổ…), nên lúc không ai làm gì thì không tốn CPU.
     fn queue_redraw(&mut self) {
-        self.mark_all_dirty();
+        self.mark_all_dirty(true);
+    }
+
+    fn queue_recheck(&mut self) {
+        self.mark_all_dirty(false);
     }
 
     fn capture(&mut self, output: &Output, scene: &Scene<'_>, pointer: Option<&PointerLook<'_>>) -> Result<(i32, i32, Vec<u8>), String> {
@@ -154,7 +158,7 @@ impl Backend for Udev {
             for crtc in crtcs {
                 self.reapply_gamma(crtc);
             }
-            self.mark_all_dirty();
+            self.mark_all_dirty(true);
         } else {
             self.cursor_share.forget_planes();
             self.power_off_screens();
@@ -190,7 +194,7 @@ impl Backend for Udev {
         screen.forget_shown();
         // Đặt lại chế độ có thể trả bảng gamma về mặc định: đặt lại màu Night Light.
         self.reapply_gamma(crtc);
-        self.mark_all_dirty();
+        self.mark_all_dirty(true);
         Ok(wl)
     }
 }

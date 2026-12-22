@@ -122,6 +122,42 @@ impl Pacing {
     }
 }
 
+/// Trong một nhịp nghỉ ([`Rest`]), các lần vẽ không đổi gì đã tốn chừng này thì thôi vẽ sớm. Bình thường mỗi lần
+/// 0,06–0,17 ms và mỗi nhịp có 1–4 cụm commit (7 trace phiên thật, 12-2026) nên không chạm tới. Phải có mức trần:
+/// app bị che kín mà vẽ không chờ báo vẽ commit liên tục, lần nào cũng ra cảnh không đổi. Tính theo thời gian chứ
+/// không theo số lần: app đó vẽ bằng CPU thì mỗi lần còn chép ảnh cả cửa sổ (4K: 4–6 ms).
+const EARLY_BUDGET: Duration = Duration::from_millis(1);
+
+/// Nghỉ tới vblank ước tính kế tiếp ([`until_vblank`]) sau một lần vẽ không đổi gì trên màn hình.
+///
+/// App gửi yêu cầu nào compositor cũng xét lại cảnh, phần lớn là việc vặt (huỷ frame callback, nhận
+/// presentation-time…) nên không có gì đổi. Trước 0.64.10 lần vẽ kế tiếp luôn chờ trọn một chu kỳ, khung thật app
+/// gửi trong lúc đó chờ theo và hiện trễ một nhịp: 38–49% số khung khi Brave vẽ liên tục (trace 22-12-2026).
+#[derive(Debug, Default)]
+pub struct Rest {
+    spent: Duration,
+}
+
+impl Rest {
+    /// Một lần vẽ không đổi gì (lần mở đầu nhịp nghỉ, hay lần vẽ sớm) mất `busy`, gồm chép ảnh.
+    pub fn spend(&mut self, busy: Duration) {
+        self.spent += busy;
+    }
+
+    /// Có thay đổi trong lúc nghỉ: có vẽ ngay không, hay để hết nhịp nghỉ. `sure`: thay đổi thật (app gửi khung mới,
+    /// phím, chuột, xếp lại cửa sổ), không phải yêu cầu vặt của app.
+    pub fn wake(&self, sure: bool) -> bool {
+        sure && self.spent < EARLY_BUDGET
+    }
+}
+
+/// Còn bao lâu tới vblank kế tiếp, tính từ lần hiện khung cách đây `since`, chu kỳ `frame`. Chưa hiện khung nào thì
+/// trọn một chu kỳ.
+pub fn until_vblank(since: Option<Duration>, frame: Duration) -> Duration {
+    let Some(since) = since.filter(|_| !frame.is_zero()) else { return frame };
+    frame - Duration::from_nanos((since.as_nanos() % frame.as_nanos()) as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +220,39 @@ mod tests {
         assert!((ms(q.delay(HZ60, t0)) - 4.67).abs() < 0.01);
         let t2 = t0 + GPU_HOLD + Duration::from_secs(3);
         assert!(ms(q.delay(HZ60, t2)) > 8.0, "hết lúc giữ vài giây thì gần như về mức thường");
+    }
+
+    #[test]
+    fn a_real_frame_does_not_wait_out_the_rest() {
+        let mut r = Rest::default();
+        // Lần xét cảnh thường, rồi 4 cụm commit không đổi gì (nhiều nhất từng thấy trong một nhịp).
+        for _ in 0..5 {
+            r.spend(Duration::from_micros(170));
+            assert!(!r.wake(false), "yêu cầu vặt của app: chờ hết nhịp nghỉ");
+            assert!(r.wake(true), "app gửi khung mới: vẽ ngay");
+        }
+        // App bị che kín vẽ không nghỉ: có mức trần.
+        r.spend(Duration::from_micros(170));
+        assert!(!r.wake(true));
+    }
+
+    #[test]
+    fn a_covered_app_uploading_whole_windows_gets_one_render_per_rest() {
+        // Lần vẽ mở đầu nhịp nghỉ đã chép ảnh 4K 5 ms mà không đổi gì: không chép thêm lần nào trong nhịp đó.
+        let mut r = Rest::default();
+        r.spend(Duration::from_millis(5));
+        assert!(!r.wake(true));
+    }
+
+    #[test]
+    fn the_rest_ends_at_the_next_vblank() {
+        let after = |us| ms(until_vblank(Some(Duration::from_micros(us)), HZ60));
+        assert!((after(1_700) - 14.97).abs() < 0.01);
+        // Màn hình đứng yên đã lâu: vẫn theo nhịp vblank, không quá một chu kỳ và không bao giờ bằng 0.
+        assert!((after(16_667 * 10 + 6_000) - 10.66).abs() < 0.01, "{}", after(16_667 * 10 + 6_000));
+        assert_eq!(until_vblank(Some(HZ100 * 3), HZ100), HZ100);
+        assert_eq!(until_vblank(None, HZ60), HZ60, "chưa hiện khung nào");
+        assert_eq!(until_vblank(Some(HZ60), Duration::ZERO), Duration::ZERO, "không chia cho 0");
     }
 
     #[test]

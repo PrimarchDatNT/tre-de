@@ -269,7 +269,11 @@ gửi ~90 lần/giây, không theo nhịp màn hình; trước đây lần nào 
 được hiện), và thời gian chép tính vào thời gian dựng cảnh. Cửa sổ ở desktop khác không chép tới khi
 hiện. Cảnh y hệt khung đang hiện (app chỉ gửi tin không đổi gì trên
 màn hình, như trả lời frame callback) thì không vẽ lại: trước đây mỗi khung video bị đưa lên hai lần
-(video 24 khung/giây thành 48 lần/giây). Compositor báo cho từng app định dạng ảnh nào màn hình hiện
+(video 24 khung/giây thành 48 lần/giây). Sau một lần xét cảnh không có gì đổi, compositor nghỉ tới lần làm mới
+kế tiếp rồi mới báo app vẽ tiếp, để app vẽ mà không đổi gì trên màn hình (cửa sổ bị che) không làm nó xét
+cảnh liên tục; app gửi khung mới, hay có phím, chuột trong lúc nghỉ thì vẽ ngay, trừ khi các lần xét trong nhịp đó đã tốn 1 ms
+(0.64.10; trước đó khung mới phải chờ trọn một chu kỳ, 38–49% số khung hiện trễ một nhịp khi Brave vẽ liên
+tục). Compositor báo cho từng app định dạng ảnh nào màn hình hiện
 thẳng được (linux-dmabuf feedback, khi phần tử của app được hoặc suýt được đưa thẳng lên màn hình):
 video, game toàn màn hình đổi sang định dạng đó và lên thẳng màn hình (direct scanout), không qua bước
 dựng cảnh. App gửi buffer GPU mà GPU chưa vẽ xong thì compositor chưa nhận khung đó, chờ vẽ xong

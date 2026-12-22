@@ -80,7 +80,8 @@ impl CompositorHandler for Comp {
         }
         self.handle_xdg_commit(surface);
         self.handle_layer_commit(surface);
-        // Commit không chỉ tới lúc xử lý tin của app (sau đó vòng sự kiện tự hẹn vẽ lại): commit bị chốt
+        // Khung thật: màn hình đang nghỉ sau lần vẽ không đổi gì vẫn vẽ ngay (vòng sự kiện xử lý tin của app chỉ gọi
+        // `queue_recheck`, phải chờ hết nhịp nghỉ). Commit cũng không chỉ tới lúc xử lý tin của app: commit bị chốt
         // chờ GPU của app (`new_surface`) được áp dụng sau, từ nguồn sự kiện của chốt. Không hẹn vẽ ở
         // đây thì khung đó nằm chờ tới khi có gì khác đổi (rê chuột): video Brave đứng hình cả giây.
         self.queue_redraw();

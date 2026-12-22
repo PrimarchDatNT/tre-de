@@ -105,7 +105,7 @@ impl Comp {
         }
         if let Some(timer) = self.low_memory.take() {
             self.loop_handle.remove(timer);
-            // Cửa sổ bị che có thể đang chờ báo vẽ: vẽ lại để `send_frames` báo ngay.
+            // Cửa sổ bị che có thể đang chờ báo vẽ: vẽ lại để `send_frames` báo, chậm nhất ở vblank kế tiếp.
             self.queue_redraw();
             eprintln!("Hết thiếu RAM (áp lực {avg10:.0}%): báo vẽ như thường");
             return;

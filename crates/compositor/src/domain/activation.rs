@@ -7,8 +7,11 @@
 //!   `TrayClicked`): app hiện cửa sổ khi được báo, thường không kèm cú bấm nào (Slack);
 //! - mã mang một cú bấm / phím không cũ hơn lần bàn phím chuyển sang cửa sổ đang giữ nó (app xin
 //!   trong lúc nó đang được dùng, hay app đang được dùng mở link bằng app khác);
-//! - mã mang một cú bấm không cũ hơn lần bấm gần nhất vào thanh bar hay thông báo: bấm thông báo thì
-//!   mako xin mã bằng chính cú bấm đó rồi đưa cho app, kể cả lúc không cửa sổ nào giữ bàn phím.
+//! - mã mang đúng cú bấm gần nhất vào thanh bar hay thông báo: bấm thông báo thì mako xin mã bằng
+//!   chính cú bấm đó rồi đưa cho app, kể cả lúc không cửa sổ nào giữ bàn phím. Phải là đúng cú bấm
+//!   đó, không phải "từ cú bấm đó trở đi": tới 0.64.6 mọi thao tác sau lần bấm thanh bar gần nhất
+//!   đều qua luật này, nên app đã rời (Alt+Tab, đổi desktop) vẫn kéo được màn hình về nó bằng lần
+//!   bấm hay gõ cũ của nó.
 //!
 //! Bấm vào thanh bar (đổi tab, đổi desktop) không cho app nào quyền gì trong mấy giây sau đó: chỉ mã
 //! mang chính cú bấm đó mới được dùng, mà cú bấm chỉ đến bar. Trước 0.64.5 mọi cú bấm vào thanh bar
@@ -34,8 +37,10 @@ pub struct Request {
     pub since_tray_click: Option<Duration>,
     /// Mã mang một cú bấm / phím không cũ hơn lần bàn phím chuyển sang cửa sổ đang giữ nó.
     pub newer_than_keyboard_enter: bool,
-    /// Mã mang một cú bấm không cũ hơn lần bấm gần nhất vào thanh bar hay thông báo.
-    pub newer_than_layer_click: bool,
+    /// Serial của cú bấm / phím mã mang theo (app tự chọn).
+    pub serial: Option<u32>,
+    /// Serial của cú bấm gần nhất vào thanh bar hay thông báo.
+    pub layer_press: Option<u32>,
 }
 
 /// Vì sao được cho.
@@ -72,7 +77,7 @@ pub fn decide(r: &Request) -> Option<Allow> {
     if r.newer_than_keyboard_enter {
         return Some(Allow::Keyboard);
     }
-    if r.newer_than_layer_click {
+    if r.serial.is_some() && r.serial == r.layer_press {
         return Some(Allow::LayerClick);
     }
     None
@@ -110,9 +115,18 @@ mod tests {
     fn user_input_after_focus_or_on_a_notification_is_allowed() {
         let typing = Request { token_age: NOW, newer_than_keyboard_enter: true, ..Default::default() };
         assert_eq!(decide(&typing), Some(Allow::Keyboard));
-        let notification = Request { newer_than_layer_click: true, ..Default::default() };
+        let notification = Request { serial: Some(100), layer_press: Some(100), ..Default::default() };
         assert_eq!(decide(&notification), Some(Allow::LayerClick));
         let stale = Request { token_age: Duration::from_secs(30), newer_than_keyboard_enter: true, ..Default::default() };
         assert_eq!(decide(&stale), None);
+    }
+
+    #[test]
+    fn input_after_a_bar_click_is_not_that_click() {
+        // Bấm thanh bar (100), bấm và gõ trong A (150), Alt+Tab sang B: A xin ra trước bằng 150.
+        let left = Request { serial: Some(150), layer_press: Some(100), ..Default::default() };
+        assert_eq!(decide(&left), None);
+        let before = Request { serial: Some(90), layer_press: Some(100), ..Default::default() };
+        assert_eq!(decide(&before), None);
     }
 }

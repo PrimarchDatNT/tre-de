@@ -45,9 +45,8 @@ impl Comp {
             newer_than_keyboard_enter: serial
                 .as_ref()
                 .is_some_and(|(s, k)| k.last_enter().is_some_and(|last| s.is_no_older_than(&last))),
-            newer_than_layer_click: serial
-                .as_ref()
-                .is_some_and(|(s, _)| self.layer_press.is_some_and(|press| s.is_no_older_than(&press))),
+            serial: serial.map(|(s, _)| s.into()),
+            layer_press: self.layer_press.map(Into::into),
         };
         activation::decide(&request)
     }

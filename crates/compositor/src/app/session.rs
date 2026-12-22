@@ -100,17 +100,27 @@ const MAKO_CONFIG: &str = "/usr/share/tre/mako.conf";
 /// Mở trình hiện thông báo mako (nếu máy có). Thiếu trình hiện thông báo, app hiện thông báo qua
 /// D-Bus (Slack khi có tin nhắn mới…) phải chờ 25 giây rồi mới bỏ cuộc, vì file dịch vụ của Plasma
 /// chờ plasmashell, mà ngoài Plasma thì không có plasmashell; trong lúc chờ app đứng hình.
+///
+/// `mako.service` (người dùng bật cho sway, niri; hay D-Bus vừa mở vì có app báo sớm) giữ tên D-Bus
+/// với cấu hình mặc định của mako thì mako của TRE không mở được: tắt nó trước. Người dùng có cấu
+/// hình riêng thì hai bản như nhau, không đụng tới.
 fn start_notifications(launcher: &mut dyn ProcessLauncher) {
     if platform::path::find_in_path("mako").is_none() {
         eprintln!("Không có mako: app hiện thông báo sẽ bị treo 25 giây mỗi lần (cài: sudo pacman -S mako).");
         return;
     }
     let own = platform::xdg::config_home().is_some_and(|c| c.join("mako/config").is_file());
-    let mut args: Vec<&str> = Vec::new();
-    if !own && std::path::Path::new(MAKO_CONFIG).is_file() {
-        args.extend(["--config", MAKO_CONFIG]);
+    let tre_config = !own && std::path::Path::new(MAKO_CONFIG).is_file();
+    spawn(launcher, std::path::Path::new("sh"), &["-c", &mako_command(tre_config)]);
+}
+
+/// Lệnh mở mako (xem `start_notifications`).
+fn mako_command(tre_config: bool) -> String {
+    if tre_config {
+        format!("systemctl --user stop mako.service 2>/dev/null; exec mako --config {MAKO_CONFIG}")
+    } else {
+        "exec mako".into()
     }
-    spawn(launcher, std::path::Path::new("mako"), &args);
 }
 
 /// Quyết định thiết lập chữ của phiên (xem `domain::font_settings`): của KDE, KDE chưa đặt thì theo
@@ -192,5 +202,12 @@ mod tests {
     fn fcitx_stays_off_x_until_xwayland_runs() {
         assert_eq!(fcitx_command(false), "fcitx5-remote -e >/dev/null 2>&1; sleep 0.5; exec fcitx5 -d -r");
         assert!(fcitx_command(true).ends_with("exec env -u DISPLAY fcitx5 -d -r"));
+    }
+
+    #[test]
+    fn mako_service_yields_only_to_the_tre_config() {
+        assert_eq!(mako_command(false), "exec mako", "cấu hình riêng của người dùng: để nguyên mako.service");
+        assert!(mako_command(true).starts_with("systemctl --user stop mako.service"));
+        assert!(mako_command(true).ends_with(MAKO_CONFIG));
     }
 }

@@ -325,7 +325,8 @@ KDE mở app sau khi panel đã lên; session.log ghi thanh bar hiện sau bao n
   nhật của CachyOS hay KDE Connect. Mục dành riêng cho desktop khác (`OnlyShowIn=KDE`…) thì bỏ qua;
   tắt một mục bằng file cùng tên có `Hidden=true` trong `~/.config/autostart`.
 - Trình hiện thông báo `mako`, nếu máy có: cùng màu với thanh bar (cấu hình kèm theo ở
-  `/usr/share/tre/mako.conf`; có `~/.config/mako/config` thì dùng file đó). Bấm thông báo để
+  `/usr/share/tre/mako.conf`; có `~/.config/mako/config` thì dùng file đó); `mako.service` đang
+  chạy với cấu hình mặc định thì TRE tắt nó để mở bản của mình. Bấm thông báo để
   mở đúng chỗ trong app, bấm phải để ẩn.
 - Trình hỏi mật khẩu polkit (bản KDE `polkit-kde-agent` nếu có, không thì bản GNOME, MATE, LXQt), để
   pkexec, Pamac, System Settings hỏi được mật khẩu: mục tự khởi động của nó chỉ dành cho KDE
@@ -398,9 +399,11 @@ Dịch vụ systemd của người dùng gắn với phiên đồ hoạ (`Wanted
 tự viết chèn font cho Slack) chạy trong phiên TRE như trong Plasma (0.64.6): chuyển biến môi trường
 cho systemd xong, compositor bật `tre-session.target` (`/usr/lib/systemd/user`), target này kéo theo
 `graphical-session.target`; thoát phiên thì tắt nó, dịch vụ `PartOf=graphical-session.target` (portal…)
-dừng theo. Phiên trước bị sập thì `tre-session` tắt target cũ trước khi mở compositor. Trước 0.64.6
-không có target này nên những dịch vụ đó không bao giờ chạy trong phiên TRE. TRE không bật
-`xdg-desktop-autostart.target`: app tự khởi động vẫn do compositor mở (không mở hai lần).
+dừng theo. Phiên trước bị sập thì `tre-session` tắt target cũ trước khi mở compositor, compositor chờ
+dịch vụ cũ dừng hết rồi mới bật lại. Đăng nhập TRE ở hai TTY thì target là chung: phiên thoát sau cùng
+mới tắt nó (khoá `$XDG_RUNTIME_DIR/tre-session.lock`). Trước 0.64.6 không có target này nên những dịch
+vụ đó không bao giờ chạy trong phiên TRE. TRE không bật `xdg-desktop-autostart.target`: app tự khởi
+động vẫn do compositor mở (không mở hai lần).
 
 App GTK và app Wayland khác gõ tiếng Việt qua giao thức text-input v3. Chromium và app Electron
 (Slack, VS Code, Discord…) chạy Wayland với `--enable-wayland-ime` mặc định dùng text-input v1

@@ -11,6 +11,7 @@ pub mod output_cli;
 pub mod preview;
 #[cfg(target_os = "linux")]
 mod session;
+mod session_target;
 pub mod stats_cli;
 
 #[cfg(target_os = "linux")]
@@ -60,6 +61,7 @@ pub fn run() -> Result<(), Error> {
     let mut event_loop: EventLoop<'static, LoopData> = EventLoop::try_new()?;
     let (mut data, ipc_path) = new_comp(&mut event_loop, mod_key, config, lock_command, normal)?;
     start_backend(&mut event_loop, &mut data, hardware, normal)?;
+    let session_lock = if hardware && normal { session_target::SessionLock::take() } else { None };
     if normal {
         start_session(&mut data.state, hardware);
     }
@@ -99,7 +101,7 @@ pub fn run() -> Result<(), Error> {
         let _ = std::fs::remove_file(path);
     }
     if hardware && normal {
-        stop_session_target();
+        session_target::stop(session_lock);
     }
     if let Some(exited) = greeter_exit {
         let code = greeter_exit_code(exited.get());
@@ -272,15 +274,8 @@ fn start_session(state: &mut Comp, hardware: bool) {
     crate::services::tray_watcher::start();
 }
 
-/// Target systemd --user của phiên (`packaging/tre-session.target`): kéo theo
-/// `graphical-session.target` như Plasma, sway, niri. Thiếu nó thì dịch vụ người dùng
-/// `WantedBy=graphical-session.target` (vd dịch vụ chèn font cho Slack) không chạy trong phiên TRE.
-#[cfg(target_os = "linux")]
-const SESSION_TARGET: &str = "tre-session.target";
-
 /// Cho các dịch vụ dbus/systemd (portal, thông báo…) biết phiên Wayland mới, rồi bật target của phiên
-/// (`SESSION_TARGET`): dịch vụ gắn với `graphical-session.target` chạy khi systemd đã có biến mới,
-/// nên app chúng mở ra hiện trong đúng phiên này.
+/// (`session_target`).
 #[cfg(target_os = "linux")]
 fn update_activation_environment(state: &mut Comp) {
     let Some(bin) = platform::path::find_in_path("dbus-update-activation-environment") else { return };
@@ -299,23 +294,9 @@ fn update_activation_environment(state: &mut Comp) {
         crate::domain::font_settings::FREETYPE_ENV,
         ipc::ENV,
     ];
-    let script = format!("\"$0\" --systemd \"$@\" && exec systemctl --user start --no-block {SESSION_TARGET}");
+    let script = session_target::start_script();
     let args: Vec<&str> = ["-c", script.as_str(), bin.as_str()].into_iter().chain(vars).collect();
     session::spawn(&mut *state.launcher, Path::new("sh"), &args);
-}
-
-/// Phiên kết thúc: tắt target của phiên; `graphical-session.target` và dịch vụ gắn với nó (portal,
-/// dịch vụ của người dùng) dừng theo. `--no-block`: chỉ xếp việc cho systemd, đăng xuất không chờ
-/// dịch vụ dừng. Phiên sập thì `tre-session` tắt target cũ ở lần vào sau.
-#[cfg(target_os = "linux")]
-fn stop_session_target() {
-    let stopped = std::process::Command::new("systemctl")
-        .args(["--user", "stop", "--no-block", SESSION_TARGET])
-        .stdin(std::process::Stdio::null())
-        .status();
-    if let Err(e) = stopped {
-        eprintln!("Không tắt được {SESSION_TARGET}: {e}");
-    }
 }
 
 /// Mỗi giây: xem thanh bar (sập thì mở lại), Xwayland, dọn chương trình con đã thoát, báo vẽ cho cửa

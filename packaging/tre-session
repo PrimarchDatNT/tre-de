@@ -48,8 +48,10 @@ for base in "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_STATE_HOME:-$HOME/.local/
 done
 
 # Phiên TRE trước bị sập thì tre-session.target (và graphical-session.target) còn bật với biến môi
-# trường cũ: tắt đi, compositor bật lại khi đã chuyển biến mới cho systemd.
-systemctl --user stop tre-session.target >/dev/null 2>&1
+# trường cũ: tắt đi, compositor bật lại khi đã chuyển biến mới cho systemd. Phiên TRE khác của cùng
+# người dùng đang chạy (TTY khác) thì target là của nó, để nguyên: mỗi compositor giữ khoá này tới lúc
+# thoát (crates/compositor/src/app/session_target.rs).
+flock -n "$XDG_RUNTIME_DIR/tre-session.lock" systemctl --user stop tre-session.target >/dev/null 2>&1
 
 log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/tre"
 mkdir -p "$log_dir"

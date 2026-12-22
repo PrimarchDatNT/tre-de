@@ -14,6 +14,9 @@
 //! bar --preview bar.png [--desktop-tabs strip|slices|edge]   # kiểu ba tab chọn desktop
 //! bar --preview-osd muc.png [--scale 2]   # xem trước bảng mức âm lượng / độ sáng
 //! bar --preview-launcher menu.png [--scale 2]   # xem trước menu ứng dụng
+//! bar --preview-hub bang.png [--page hub|hub-calendar|display…] [--screen 1366x768] [--keyboard] [--scale 2]
+//!                                  # xem trước bảng gộp khi không có thanh bar (--keyboard: bàn phím đang
+//!                                  # ở nút đầu tiên của cột bên phải)
 //! ```
 
 // Tầng (ai được dùng ai: xem README, mục Cấu trúc):
@@ -82,7 +85,7 @@ fn preview_panel(path: &str, scale: f32, page: &str) {
     let today = chrono::Local::now().date_naive();
     let composed = sample.compose(&mut fonts, today, scale);
     let height = composed.height;
-    let frame = ui::panel::draw_frame(&mut fonts, composed, scale, sample.ui.hover);
+    let frame = ui::panel::draw_frame(&mut fonts, composed, scale, sample.ui.pointer());
     let argb = ui::popup_argb(&frame.canvas, scale, ui::panel::RADIUS);
     let m = (16.0 * scale) as u32;
     let mut out = textrender::Canvas::new(frame.canvas.width + 2 * m, frame.canvas.height + 2 * m, ui_kit::palette::WALLPAPER);
@@ -110,6 +113,7 @@ fn preview_osd(path: &str, scale: f32) {
         ui::osd::Osd::Media { icon: ui::glyphs::I_NEXT, title: "mpv".into(), subtitle: String::new() },
         ui::osd::Osd::no_player(),
         ui::osd::Osd::no_backlight(),
+        ui::osd::Osd::Desk(2),
     ];
     let m = (16.0 * scale) as u32;
     let (w, h) = ((ui::osd::WIDTH * scale).round() as u32, (ui::osd::HEIGHT * scale).round() as u32);
@@ -135,7 +139,7 @@ fn preview_launcher(path: &str, scale: f32) {
     // Một biểu tượng mẫu (dải màu) cho Konsole, các app khác hiện chữ cái đầu.
     let size = 64u32;
     let rgba = (0..size * size).flat_map(|i| [0x41, 0xc7 - (i / size) as u8, 0x7c, 255]).collect();
-    let icons = std::collections::HashMap::from([("utilities-terminal".to_string(), Some(ui_kit::Icon { w: size, h: size, rgba }))]);
+    let icons = std::collections::HashMap::from([("utilities-terminal".to_string(), Some(std::sync::Arc::new(ui_kit::Icon { w: size, h: size, rgba })))]);
     let mut states = Vec::new();
     let mut l = ui::launcher::Launcher::default();
     l.refresh(&apps, &counts);
@@ -149,10 +153,51 @@ fn preview_launcher(path: &str, scale: f32) {
     let (w, h) = ((ui::launcher::WIDTH * scale).round() as u32, (ui::launcher::HEIGHT * scale).round() as u32);
     let mut out = textrender::Canvas::new(w + 2 * m, (h + m) * states.len() as u32 + m, ui_kit::palette::WALLPAPER);
     for (i, l) in states.iter().enumerate() {
-        let canvas = ui::launcher::draw(&mut fonts, &apps, l, &icons, scale);
+        let canvas = ui::launcher::draw(&mut fonts, &apps, l, &icons, ui::launcher::WIDTH, true, scale).canvas;
         let argb = ui::popup_argb(&canvas, scale, ui::launcher::RADIUS);
         ui_kit::shape::blend_premultiplied(&mut out, &argb, canvas.width, m, m + i as u32 * (h + m));
     }
+    ui_kit::png::save(path, &out);
+    println!("{path}");
+}
+
+/// Ảnh xem trước bảng gộp, trên màn hình cỡ `screen`; `keyboard`: bàn phím đang ở cột bên phải.
+fn preview_hub(path: &str, scale: f32, page: &str, screen: Option<(f32, f32)>, desk: u8, keyboard: bool) {
+    let Some(mut fonts) = ui::bar::Fonts::load() else {
+        eprintln!("Không tìm thấy font để vẽ.");
+        std::process::exit(1);
+    };
+    let mut hub = ui::hub::Hub::new(ui::hub::Layout::fit(screen));
+    let mut sample = ui::panel::sample::Sample::new(if page == "main" { "hub" } else { page });
+    sample.body = Some(hub.layout.body());
+    let today = chrono::Local::now().date_naive();
+    if keyboard {
+        sample.ui.hover = None;
+        let composed = sample.compose(&mut fonts, today, scale);
+        sample.ui.focus = ui::focus::first(&ui::panel::draw_frame(&mut fonts, composed, scale, sample.ui.pointer()).regions());
+    }
+    let composed = sample.compose(&mut fonts, today, scale);
+    hub.column = Some(ui::panel::draw_frame(&mut fonts, composed, scale, sample.ui.pointer()));
+    let apps: Vec<_> = model::apps::sample_apps().into_iter().chain(model::apps::sample_apps()).collect();
+    let mut menu = ui::launcher::Launcher { rows: hub.layout.rows, ..Default::default() };
+    menu.refresh(&apps, &std::collections::HashMap::new());
+    let view = ui::hub::View {
+        desk,
+        clock: &platform::time::clock(),
+        today,
+        battery: sample.sys.battery,
+        calendar: sample.ui.page == ui::panel::Page::Calendar,
+        head: None.into(),
+        apps: &apps,
+        menu: &menu,
+        icons: &std::collections::HashMap::new(),
+        apps_active: !keyboard,
+    };
+    hub.render(&mut fonts, &view, ui_kit::retained::Damage::Full, scale);
+    let m = (16.0 * scale) as u32;
+    let (w, h) = hub.size();
+    let mut out = textrender::Canvas::new(w + 2 * m, h + 2 * m, ui_kit::palette::WALLPAPER);
+    ui_kit::shape::blend_premultiplied(&mut out, &hub.argb, w, m, m);
     ui_kit::png::save(path, &out);
     println!("{path}");
 }
@@ -163,6 +208,8 @@ fn main() {
     let mut panel_path = None;
     let mut osd_path = None;
     let mut launcher_path = None;
+    let mut hub_path = None;
+    let (mut screen, mut keyboard) = (None, false);
     let mut page = String::from("main");
     let (mut width, mut scale, mut desk, mut extra_windows) = (1280u32, 1.0f32, 2u8, 0usize);
     let (mut loading, mut focus) = (None, None);
@@ -173,6 +220,12 @@ fn main() {
             "--preview-panel" => panel_path = args.next(),
             "--preview-osd" => osd_path = args.next(),
             "--preview-launcher" => launcher_path = args.next(),
+            "--preview-hub" => hub_path = args.next(),
+            "--keyboard" => keyboard = true,
+            "--screen" => {
+                let size = args.next().and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
+                screen = Some(size.expect("--screen cần cỡ, ví dụ 1366x768"));
+            }
             "--page" => page = args.next().unwrap_or_default(),
             "--width" => width = args.next().and_then(|v| v.parse().ok()).expect("--width cần một số"),
             "--scale" => scale = args.next().and_then(|v| v.parse().ok()).expect("--scale cần một số"),
@@ -217,6 +270,10 @@ fn main() {
     }
     if let Some(path) = launcher_path {
         preview_launcher(&path, scale);
+        return;
+    }
+    if let Some(path) = hub_path {
+        preview_hub(&path, scale, &page, screen, desk, keyboard);
         return;
     }
     run();

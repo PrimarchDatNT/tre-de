@@ -202,10 +202,11 @@ thường bật sẵn; kiểm tra bằng `cat /sys/module/nvidia_drm/parameters/
 
 | Phím | Việc |
 |---|---|
-| `Super` (bấm rồi thả, không kèm phím nào) | Mở / đóng menu ứng dụng (như nút `+` trên thanh bar) |
+| `Super` (bấm rồi thả, không kèm phím nào) | Mở / đóng menu ứng dụng (như nút `+` trên thanh bar). Khi thanh bar đang ẩn: mở / đóng bảng gộp giữa màn hình |
+| `Super+Shift+F` | Ẩn / hiện thanh bar ở cả ba desktop (chế độ không thanh bar, xem bên dưới) |
 | `Super+Space` | Không dùng: để cho bộ gõ (fcitx5 đổi tiếng Việt / tiếng Anh, như bên KDE) |
 | `Super+Enter` hoặc `Ctrl+Alt+T` | Mở terminal: tre-term (mục Terminal bên dưới); không mở được thì konsole (`terminal =` trong cấu hình để chọn khác) |
-| `Super+1` / `Super+2` / `Super+3` | Desktop 1 / 2 / 3 |
+| `Super+1` / `Super+2` / `Super+3` | Desktop 1 / 2 / 3; một viên nhỏ ghi desktop vừa sang hiện một giây |
 | `Super+Shift+1` / `2` / `3` | Chuyển cửa sổ đang chọn sang Desktop 1 / 2 / 3 |
 | `Super+M` | Chuyển cửa sổ sang desktop kế tiếp (1 → 2 → 3 → 1) |
 | `Super+W` | Đóng cửa sổ |
@@ -494,6 +495,29 @@ Menu mở ngay, không đọc đĩa lúc bấm: danh sách app đọc ở luồn
 thì tạm hiện chữ cái đầu). Trên ổ cứng quay, lần bấm Super đầu tiên sau khi vào phiên trước đây phải
 đợi vài giây.
 
+**Chế độ không thanh bar** (từ 0.66.0). `Super+Shift+F` ẩn thanh bar ở cả ba desktop, cửa sổ dùng trọn
+màn hình; bấm lần nữa để hiện lại. TRE nhớ vào `bar = hidden`. Lúc này phím Super mở một **bảng gộp**
+giữa màn hình thay cho menu ứng dụng: hàng trên cùng chọn desktop, ghi pin và ngày giờ (bấm vào để xem
+lịch), bên trái là menu ứng dụng, bên phải là trung tâm điều khiển. `Super+V` mở nó ở lịch sử
+clipboard. Khi một cửa sổ tự toàn màn hình (phim, F11) che thanh bar, phím Super cũng mở bảng này. Màn
+hình nhỏ thì bảng bớt dòng app, trang dài hơn khung thì cuộn.
+
+Bảng làm cho bàn phím là chính (chuột vẫn dùng được như thường):
+
+| Phím | Việc |
+|---|---|
+| gõ chữ | Tìm app, bàn phím đang ở đâu cũng được (trừ khi trang bên phải đang có ô chữ: mật khẩu Wi-Fi, tìm clipboard, mã màu) |
+| `Tab` / `Shift+Tab` | Đi từng khối: danh sách app → các ô → thanh trượt → nhạc → app chạy nền → nút nguồn → desktop → ngày giờ |
+| mũi tên | Đi từng nút; tới mép thì sang khung bên cạnh (`→` từ danh sách app vào nút ngang tầm dòng đang chọn, `↑` ở dòng đầu lên hàng desktop) |
+| `Enter` | Bấm nút đang chọn: mở app, mở trang, sang desktop |
+| `Space` | Bật / tắt ngay tại chỗ, không mở trang: Wi-Fi, Bluetooth, Night Light, tắt tiếng |
+| `←` / `→` trên thanh trượt | Tăng giảm 5% (giữ `Shift`: 1%) |
+| `PageUp` / `PageDown` khi đang mở lịch | Tháng trước / sau |
+| `Esc` | Lùi một trang, về đúng ô vừa mở; ở trang ngoài thì đóng |
+
+Các phím này dùng được cả trong trung tâm điều khiển mở từ thanh bar. Giữ `Enter` trên nút tắt máy không
+tính là bấm hai lần.
+
 **Đọc trước lúc vào phiên** (`tre-prefetch`, dịch vụ `tre-prefetch.service`, bật sẵn). Máy có ổ cứng
 quay vào phiên lần đầu sau khi bật chậm vì đĩa còn nguội: compositor, thanh bar, app tự khởi động, font…
 mỗi thứ đọc vài chục file rải khắp đĩa, mỗi lần nhảy đầu đọc mất 10–20 ms. Còn lúc màn đăng nhập chờ
@@ -620,7 +644,8 @@ nối), không thì là Wi-Fi và vạch sóng.
   bài sau (trình phát nào thì xem mục Phím phát nhạc bên dưới);
 - lịch tháng (‹ › để xem tháng khác, bấm tên tháng để về tháng này);
 - khoá, đăng xuất, ngủ, khởi động lại, tắt máy (ba nút sau phải bấm hai lần);
-- `Esc` để lùi một trang hay đóng bảng, bấm ra ngoài bảng cũng đóng.
+- `Esc` để lùi một trang hay đóng bảng, bấm ra ngoài bảng cũng đóng;
+- đi bằng bàn phím: `Tab`, mũi tên, `Enter`, `Space` (bảng phím ở mục "Chế độ không thanh bar").
 
 Bảng dùng công cụ có sẵn trên CachyOS: `nmcli` (NetworkManager), `bluetoothctl` (bluez-utils),
 `wpctl` (wireplumber), logind. Máy thiếu thứ gì thì ô đó ghi "Unavailable".
@@ -691,7 +716,7 @@ tiếp không nhảy liền nhiều bài. Ảnh bìa: ảnh trong máy (`file://
 - giữ đủ các định dạng app đưa ra lúc chép (như Klipper): HTML (dán vẫn còn chữ đậm, link), danh sách
   tệp (chép tệp trong Dolphin, chọn lại trong lịch sử rồi dán vào Dolphin vẫn ra tệp; mục hiện tên tệp
   và thư mục), RTF, JSON, XML…, mỗi định dạng tối đa 1 MB;
-- rê chuột lên một mục (hay chọn bằng phím) hiện các nút: ☆ ghim (mục đã ghim có sao vàng, không bị
+- rê chuột lên một mục (hay chọn bằng phím, rồi `→` để vào các nút) hiện các nút: ☆ ghim (mục đã ghim có sao vàng, không bị
   đẩy ra khi lịch sử đầy và không tính vào số mục, "Clear history" không xoá; có lọc All / Starred
   khi có mục đã ghim), mã QR (mục chữ: quét bằng điện thoại để chuyển chữ, link sang máy khác; nút
   "Copy as image" hoặc `Ctrl+C` chép mã ra ảnh), ✎ sửa chữ của mục (`Enter` hoặc `Ctrl+S` lưu,
@@ -742,6 +767,7 @@ accent = 3daee9                # màu nhấn của theme (mã màu, không viế
                                # mặc định 41c77c (xanh lá). Trang Accent của trung tâm điều khiển ghi dòng này
 desktop-tabs = strip           # kiểu ba tab chọn desktop: classic (mặc định), strip, slices, edge; cũng chọn
                                # được ở trang Accent
+bar = hidden                   # chế độ không thanh bar; shown (mặc định) = có. Super+Shift+F ghi dòng này
 ```
 
 **Màu nhấn** đổi được lúc đang chạy: trang Accent trong trung tâm điều khiển, hoặc từ terminal:
@@ -894,7 +920,7 @@ code của niri.
   qua fractional-scale (tỉ lệ lẻ) và preferred_buffer_scale (tỉ lệ nguyên); con trỏ và vạch trên
   khe vẽ đúng cỡ ở mọi tỉ lệ.
 - Toàn màn hình (xdg-shell fullscreen: video, F11 trong trình duyệt, lớp phủ chọn vùng của
-  Spectacle): cửa sổ phủ cả màn hình, che thanh bar (menu ứng dụng, bảng âm lượng vẫn hiện), các
+  Spectacle): cửa sổ phủ cả màn hình, che thanh bar (phím Super mở bảng gộp, bảng âm lượng vẫn hiện), các
   cửa sổ khác của desktop đó tạm ẩn mà không bị đổi cỡ, bàn phím vào cửa sổ đó.
 - Cửa sổ mới chỉ được xếp vào chỗ ở lần commit đầu, khi đã biết nó là hộp thoại, cửa sổ cỡ cố
   định hay xin toàn màn hình: các ô khác ở Desktop 2 không co lại rồi giãn ra.

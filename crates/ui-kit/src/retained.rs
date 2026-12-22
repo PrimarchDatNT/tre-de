@@ -3,8 +3,9 @@
 //! được sau mỗi loạt sự kiện. [`Frame::update`] so danh sách mới với lần vẽ trước theo vị trí và chỉ vẽ
 //! lại node đổi:
 //!
-//! - node đổi khi props hay vùng khác, hoặc khi chỗ rê chuột đổi câu trả lời của
-//!   [`NodePainter::hovered`] cho một hit node đã hỏi lúc vẽ;
+//! - node đổi khi props hay vùng khác, khi chỗ rê chuột đổi câu trả lời của
+//!   [`NodePainter::hovered`] cho một hit node đã hỏi lúc vẽ, hoặc khi chỗ đang chọn bằng bàn phím
+//!   ([`Pointer::focus`]) vào hay ra khỏi một vùng bấm của nó;
 //! - số node, cỡ ảnh, tỉ lệ hay màu nhấn khác thì vẽ lại cả.
 //!
 //! Vẽ lại một phần ra đúng từng điểm ảnh như vẽ cả, miễn là mỗi node chỉ vẽ trong vùng của nó và chỉ
@@ -77,18 +78,65 @@ pub struct Node<P> {
     pub props: P,
 }
 
+/// Người dùng đang trỏ vào đâu: bằng chuột, và bằng bàn phím (mũi tên, Tab).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pointer<H> {
+    pub hover: Option<H>,
+    pub focus: Option<H>,
+}
+
+/// Bề mặt không đi bằng bàn phím: chỉ có chỗ rê chuột.
+impl<H> From<Option<H>> for Pointer<H> {
+    fn from(hover: Option<H>) -> Self {
+        Self { hover, focus: None }
+    }
+}
+
+/// Khung quanh chỗ đang chọn bằng bàn phím: hình, bo góc, màu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ring {
+    rect: Rect,
+    radius: f32,
+    color: Rgb,
+}
+
+/// Độ dày của khung, và bo góc khi node không tự khai ([`NodePainter::ring`]).
+const RING: f32 = 2.0;
+const RING_RADIUS: f32 = 10.0;
+
 /// Bút vẽ của một node: vẽ như [`Painter`], ghi vùng bấm, trả lời chuột có đang ở một hit không và
-/// nhớ các hit đã được hỏi.
+/// nhớ các hit đã được hỏi. Khung quanh chỗ đang chọn bằng bàn phím do [`Frame`] vẽ, sau khi node vẽ
+/// xong: node không phải hỏi, chỉ khai hình của khung khi nó khác vùng bấm.
 pub struct NodePainter<'a, H> {
     p: Painter<'a>,
     hover: Option<H>,
     regions: Vec<Region<H>>,
     asked: Vec<H>,
+    rings: Vec<(H, Ring)>,
 }
 
 impl<'a, H: Copy + PartialEq> NodePainter<'a, H> {
     pub fn new(canvas: &'a mut Canvas, scale: f32, hover: Option<H>) -> Self {
-        Self { p: Painter::new(canvas, scale), hover, regions: Vec::new(), asked: Vec::new() }
+        Self { p: Painter::new(canvas, scale), hover, regions: Vec::new(), asked: Vec::new(), rings: Vec::new() }
+    }
+
+    /// Vùng bấm bo góc `radius` (hình nút vẽ ở đó); chọn bằng bàn phím thì viền theo hình này.
+    pub fn button(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, hit: H) {
+        self.button_on(false, x, y, w, h, radius, hit);
+    }
+
+    /// Như [`Self::button`]; `filled`: nút đang tô màu nhấn, viền phải khác màu đó mới thấy.
+    #[allow(clippy::too_many_arguments)]
+    pub fn button_on(&mut self, filled: bool, x: f32, y: f32, w: f32, h: f32, radius: f32, hit: H) {
+        self.region(x, y, w, h, hit);
+        self.ring(hit, x, y, w, h, radius, if filled { palette::FG } else { palette::accent() });
+    }
+
+    /// Hình khung của `hit` khi được chọn bằng bàn phím (không khai: vùng bấm của nó, bo góc vừa, màu
+    /// nhấn). Khung nằm trong mép hình này; `color` khác màu nhấn khi hình tô bằng màu nhấn.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ring(&mut self, hit: H, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Rgb) {
+        self.rings.push((hit, Ring { rect: Rect::new(x, y, w, h), radius, color }));
     }
 
     pub fn region(&mut self, x: f32, y: f32, w: f32, h: f32, hit: H) {
@@ -106,6 +154,18 @@ impl<'a, H: Copy + PartialEq> NodePainter<'a, H> {
             self.asked.push(hit);
         }
         self.hover == Some(hit)
+    }
+
+    /// Khung của `hit`, nếu nó là một vùng bấm của node: hình node khai, không thì phần vùng bấm nằm trong
+    /// vùng vẽ `rect` của node (vùng bấm được phép rộng hơn chỗ node vẽ).
+    fn ring_of(&self, hit: H, rect: Rect) -> Option<Ring> {
+        let region = self.regions.iter().find(|r| r.hit == hit)?;
+        if let Some((_, ring)) = self.rings.iter().find(|(h, _)| *h == hit) {
+            return Some(*ring);
+        }
+        let (x0, y0) = (region.x0.max(rect.x), region.y0.max(rect.y));
+        let (x1, y1) = (region.x1.min(rect.x + rect.w), region.y1.min(rect.y + rect.h));
+        (x1 > x0 && y1 > y0).then(|| Ring { rect: Rect::new(x0, y0, x1 - x0, y1 - y0), radius: RING_RADIUS, color: palette::accent() })
     }
 
     /// Vùng bấm đã ghi.
@@ -142,6 +202,20 @@ struct Shown<P, H> {
     /// Các hit node đã hỏi `hovered`, và hit trong số đó chuột đang ở lúc vẽ.
     asked: Vec<H>,
     seen: Option<H>,
+    /// Vùng bấm của node đang được chọn bằng bàn phím lúc vẽ.
+    focused: Option<H>,
+}
+
+impl<P: PartialEq, H: Copy + PartialEq> Shown<P, H> {
+    fn paint(canvas: &mut Canvas, scale: f32, at: Pointer<H>, node: Node<P>, draw: &mut impl FnMut(&mut NodePainter<H>, &P)) -> Self {
+        let px = PixelRect::cover(node.rect, scale, canvas.width, canvas.height);
+        let (regions, asked) = paint(canvas, scale, at, &node, draw);
+        Self { seen: seen(at.hover, &asked), focused: focused(at.focus, &regions), node, px, regions, asked }
+    }
+
+    fn changed(&self, node: &Node<P>, at: Pointer<H>) -> bool {
+        self.node != *node || seen(at.hover, &self.asked) != self.seen || focused(at.focus, &self.regions) != self.focused
+    }
 }
 
 /// Ảnh đang hiện của một bề mặt và các node đã vẽ lên nó.
@@ -162,6 +236,24 @@ pub enum Damage {
     Rects(Vec<PixelRect>),
 }
 
+impl Damage {
+    /// Phần vẽ lại của hai lần `update` liền nhau.
+    pub fn and(self, later: Damage) -> Damage {
+        match (self, later) {
+            (Damage::Full, _) | (_, Damage::Full) => Damage::Full,
+            (Damage::None, d) | (d, Damage::None) => d,
+            (Damage::Rects(mut a), Damage::Rects(b)) => {
+                for r in b {
+                    if !a.contains(&r) {
+                        a.push(r);
+                    }
+                }
+                Damage::Rects(a)
+            }
+        }
+    }
+}
+
 impl<P: PartialEq, H: Copy + PartialEq> Frame<P, H> {
     /// Vẽ cả: ảnh `width` × `height` pixel nền `bg`, rồi các node theo thứ tự.
     pub fn new(
@@ -169,18 +261,12 @@ impl<P: PartialEq, H: Copy + PartialEq> Frame<P, H> {
         (width, height): (u32, u32),
         scale: f32,
         bg: Rgb,
-        hover: Option<H>,
+        at: impl Into<Pointer<H>>,
         mut draw: impl FnMut(&mut NodePainter<H>, &P),
     ) -> Self {
+        let at = at.into();
         let mut canvas = Canvas::new(width, height, bg);
-        let shown = nodes
-            .into_iter()
-            .map(|node| {
-                let (regions, asked) = paint(&mut canvas, scale, hover, &node.props, &mut draw);
-                let px = PixelRect::cover(node.rect, scale, width, height);
-                Shown { seen: seen(hover, &asked), node, px, regions, asked }
-            })
-            .collect();
+        let shown = nodes.into_iter().map(|node| Shown::paint(&mut canvas, scale, at, node, &mut draw)).collect();
         Self { canvas, scale, bg, accent: palette::accent(), shown }
     }
 
@@ -190,19 +276,19 @@ impl<P: PartialEq, H: Copy + PartialEq> Frame<P, H> {
         nodes: Vec<Node<P>>,
         size: (u32, u32),
         scale: f32,
-        hover: Option<H>,
+        at: impl Into<Pointer<H>>,
         mut draw: impl FnMut(&mut NodePainter<H>, &P),
     ) -> Damage {
+        let at = at.into();
         if nodes.len() != self.shown.len()
             || size != (self.canvas.width, self.canvas.height)
             || scale != self.scale
             || palette::accent() != self.accent
         {
-            *self = Self::new(nodes, size, scale, self.bg, hover, draw);
+            *self = Self::new(nodes, size, scale, self.bg, at, draw);
             return Damage::Full;
         }
-        let changed: Vec<bool> =
-            self.shown.iter().zip(&nodes).map(|(s, n)| s.node != *n || seen(hover, &s.asked) != s.seen).collect();
+        let changed: Vec<bool> = self.shown.iter().zip(&nodes).map(|(s, n)| s.changed(n, at)).collect();
         if !changed.contains(&true) {
             return Damage::None;
         }
@@ -220,13 +306,11 @@ impl<P: PartialEq, H: Copy + PartialEq> Frame<P, H> {
         }
         for ((s, node), changed) in self.shown.iter_mut().zip(nodes).zip(changed) {
             if changed {
-                let (regions, asked) = paint(&mut self.canvas, scale, hover, &node.props, &mut draw);
-                let px = PixelRect::cover(node.rect, scale, size.0, size.1);
-                *s = Shown { seen: seen(hover, &asked), node, px, regions, asked };
+                *s = Shown::paint(&mut self.canvas, scale, at, node, &mut draw);
             } else if damage.iter().any(|d| d.intersects(&s.px)) {
                 // Node không đổi chồng lên vùng vẽ lại: vẽ lại nó, rồi trả phần ngoài vùng đó như cũ.
                 let before = copy_rect(&self.canvas, s.px);
-                paint(&mut self.canvas, scale, hover, &s.node.props, &mut draw);
+                paint(&mut self.canvas, scale, at, &s.node, &mut draw);
                 restore_outside(&mut self.canvas, s.px, &before, &damage);
             }
         }
@@ -239,17 +323,26 @@ impl<P: PartialEq, H: Copy + PartialEq> Frame<P, H> {
     }
 }
 
-/// Vẽ một node; trả về vùng bấm nó ghi và các hit nó đã hỏi.
+/// Vẽ một node, rồi khung quanh chỗ đang chọn bằng bàn phím nếu nó thuộc node; trả về vùng bấm node ghi
+/// và các hit nó đã hỏi.
 fn paint<P, H: Copy + PartialEq>(
     canvas: &mut Canvas,
     scale: f32,
-    hover: Option<H>,
-    props: &P,
+    at: Pointer<H>,
+    node: &Node<P>,
     draw: &mut impl FnMut(&mut NodePainter<H>, &P),
 ) -> (Vec<Region<H>>, Vec<H>) {
-    let mut p = NodePainter::new(canvas, scale, hover);
-    draw(&mut p, props);
+    let mut p = NodePainter::new(canvas, scale, at.hover);
+    draw(&mut p, &node.props);
+    if let Some(ring) = at.focus.and_then(|f| p.ring_of(f, node.rect)) {
+        let Rect { x, y, w, h } = ring.rect;
+        p.round_stroke(x, y, w, h, ring.radius, RING, ring.color);
+    }
     (p.regions, p.asked)
+}
+
+fn focused<H: Copy + PartialEq>(focus: Option<H>, regions: &[Region<H>]) -> Option<H> {
+    focus.filter(|f| regions.iter().any(|r| r.hit == *f))
 }
 
 fn seen<H: Copy + PartialEq>(hover: Option<H>, asked: &[H]) -> Option<H> {
@@ -327,6 +420,43 @@ mod tests {
                 let full = Frame::new(nodes(blocks), size, scale, [30, 30, 30], *hover, draw);
                 assert!(frame.canvas.pixels == full.canvas.pixels, "tỉ lệ {scale}, {blocks:?}, chuột ở {hover:?}");
                 assert_eq!(frame.regions(), full.regions());
+            }
+        }
+    }
+
+    /// Đi bằng bàn phím: khung chỉ làm vẽ lại node vừa rời và node vừa tới, ra đúng như vẽ cả; vùng bấm
+    /// rộng hơn vùng vẽ thì khung vẫn nằm trong vùng vẽ.
+    #[test]
+    fn focus_ring_redraws_only_its_nodes() {
+        let rects = [Rect::new(2.0, 2.0, 24.0, 12.0), Rect::new(30.0, 2.0, 24.0, 12.0), Rect::new(2.0, 18.0, 52.0, 12.0)];
+        let nodes = || rects.iter().enumerate().map(|(i, r)| Node { rect: *r, props: i }).collect::<Vec<_>>();
+        let draw = |p: &mut NodePainter<usize>, i: &usize| {
+            let r = rects[*i];
+            p.round_rect(r.x, r.y, r.w, r.h, 4.0, [60, 60, 60]);
+            p.region(r.x - 5.0, r.y - 5.0, r.w + 10.0, r.h + 10.0, *i);
+            if *i == 1 {
+                p.ring(1, r.x, r.y, r.w, r.h, 4.0, [255, 255, 255]);
+            }
+        };
+        let at = |focus| Pointer { hover: None, focus };
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let size = ((56.0 * scale) as u32, (32.0 * scale) as u32);
+            let bare = Frame::new(nodes(), size, scale, [0, 0, 0], at(None), draw);
+            let mut frame = bare.clone();
+            for (from, to) in [(None, Some(0)), (Some(0), Some(1)), (Some(1), Some(2)), (Some(2), Some(9)), (Some(9), None)] {
+                let damage = frame.update(nodes(), size, scale, at(to), draw);
+                let moved = [from, to].into_iter().flatten().filter(|i| *i < 3).count();
+                match &damage {
+                    Damage::Rects(r) => assert_eq!(r.len(), moved, "{from:?} → {to:?}"),
+                    other => assert!(moved == 0 && *other == Damage::None, "{from:?} → {to:?}: {other:?}"),
+                }
+                let full = Frame::new(nodes(), size, scale, [0, 0, 0], at(to), draw);
+                assert!(frame.canvas.pixels == full.canvas.pixels, "tỉ lệ {scale}, {from:?} → {to:?}");
+                assert_eq!(frame.canvas.pixels != bare.canvas.pixels, to.is_some_and(|i| i < 3), "có khung khi và chỉ khi chọn một node");
+                for (i, r) in rects.iter().enumerate().filter(|(i, _)| Some(*i) != to) {
+                    let px = PixelRect::cover(*r, scale, size.0, size.1);
+                    assert!(copy_rect(&frame.canvas, px) == copy_rect(&bare.canvas, px), "khung của {to:?} lấn sang node {i}");
+                }
             }
         }
     }

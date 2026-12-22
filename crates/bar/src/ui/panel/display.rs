@@ -66,7 +66,7 @@ pub(super) fn mode_chips(p: &mut PanelPainter, b: &mut Renderer, y: f32, current
         p.round_rect(x, y, w, chip_h, chip_h / 2.0, bg);
         p.centered(b, mode.label(), 12.0, x + w / 2.0, y + chip_h / 2.0, fg);
         if !active {
-            p.region(x, y, w, chip_h, hit);
+            p.button(x, y, w, chip_h, chip_h / 2.0, hit);
         }
     }
 }
@@ -85,10 +85,10 @@ pub(super) fn confirm_box(p: &mut PanelPainter, r: &mut Renderer, b: &mut Render
     let revert_bg = if p.hovered(PanelHit::DisplayRevert) { HOVER } else { LINE };
     p.round_rect(revert_x, by, bw, 30.0, 8.0, revert_bg);
     p.centered(b, "Revert", 12.0, revert_x + bw / 2.0, by + 15.0, FG);
-    p.region(revert_x, by, bw, 30.0, PanelHit::DisplayRevert);
+    p.button(revert_x, by, bw, 30.0, 8.0, PanelHit::DisplayRevert);
     p.round_rect(keep_x, by, bw, 30.0, 8.0, accent());
     p.centered(b, "Keep", 12.0, keep_x + bw / 2.0, by + 15.0, on_accent());
-    p.region(keep_x, by, bw, 30.0, PanelHit::DisplayKeep);
+    p.button_on(true, keep_x, by, bw, 30.0, 8.0, PanelHit::DisplayKeep);
 }
 
 /// Nút tròn nhỏ: ngôi sao chọn màn hình chính, nút nguồn bật / tắt màn hình.
@@ -105,7 +105,7 @@ fn round_button(p: &mut PanelPainter, r: &mut Renderer, hit: PanelHit, icon: &st
     };
     p.round_rect(x, y, d, d, d / 2.0, bg);
     p.centered(r, icon, 14.0, x + d / 2.0, cy, fg);
-    p.region(x, y, d, d, hit);
+    p.button_on(active, x, y, d, d, d / 2.0, hit);
 }
 
 /// Đầu nhóm của màn hình thứ `i`: tên, cổng, nút ngôi sao (màn hình chính), nút nguồn.
@@ -202,7 +202,7 @@ pub(super) fn scale_row(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer
         p.round_rect(x, cy - d / 2.0, d, d, d / 2.0, bg);
         p.centered(r, icon, 14.0, x + d / 2.0, cy, if enabled { FG } else { DIM });
         if enabled {
-            p.region(x, cy - d / 2.0, d, d, hit);
+            p.button(x, cy - d / 2.0, d, d, d / 2.0, hit);
         }
     }
     p.centered(b, &display::scale_label(scale), 13.0, minus_x + d + label_w / 2.0, cy, FG);
@@ -235,7 +235,7 @@ pub(super) fn rate_chip(p: &mut PanelPainter, r: &mut Renderer, chip: &Chip) {
     p.round_rect(x, y, w, RATE_H, RATE_H / 2.0, bg);
     p.centered(r, label, 12.0, x + w / 2.0, y + RATE_H / 2.0, fg);
     if !current && !waiting {
-        p.region(x, y, w, RATE_H, hit);
+        p.button(x, y, w, RATE_H, RATE_H / 2.0, hit);
     }
 }
 
@@ -266,6 +266,6 @@ pub(super) fn resolution_row(p: &mut PanelPainter, r: &mut Renderer, b: &mut Ren
     }
     p.right(r, &note, 11.0, right, cy, DIM);
     if !res.current && !waiting {
-        p.region(PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, ROW_H, hit);
+        p.button(PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, ROW_H, 8.0, hit);
     }
 }

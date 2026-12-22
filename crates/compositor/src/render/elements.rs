@@ -178,10 +178,15 @@ fn physical(rect: Rectangle<i32, Logical>, scale: f64) -> Rectangle<i32, Physica
     )
 }
 
-/// Bề mặt layer-shell bị ẩn: thanh bar (namespace `bar`) khi có cửa sổ toàn màn hình
-/// (`hide_bar`). Menu ứng dụng, trung tâm điều khiển, bảng âm lượng (lớp Overlay) vẫn hiện.
+/// Bề mặt layer-shell bị ẩn: thanh bar khi `hide_bar` (`Comp::bar_hidden`). Menu ứng dụng, trung tâm
+/// điều khiển, bảng âm lượng (lớp Overlay) vẫn hiện.
 pub fn hidden_layer(layer: &LayerSurface, hide_bar: bool) -> bool {
-    hide_bar && layer.namespace() == "bar"
+    hide_bar && is_bar(layer)
+}
+
+/// Bề mặt của thanh bar (menu, bảng, bảng mức của nó là bề mặt riêng, tên khác).
+pub fn is_bar(layer: &LayerSurface) -> bool {
+    layer.namespace() == "bar"
 }
 
 /// Viền màu nhấn mảnh quanh ô đang chọn ở Desktop 2.

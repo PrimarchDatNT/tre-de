@@ -68,7 +68,7 @@ pub(super) fn clipboard_page(c: &mut Nodes, clip: &History, available: bool, ui:
     }
 }
 
-/// Bề rộng lớn nhất của nút xoá hết ("Click again to clear" cỡ 12 px và lề).
+/// Bề rộng lớn nhất của nút xoá hết ("Press again to clear" cỡ 12 px và lề).
 const CLEAR_W: f32 = 180.0;
 
 fn list_page(c: &mut Nodes, clip: &History, available: bool, ui: &Ui) -> f32 {
@@ -127,7 +127,7 @@ fn list_page(c: &mut Nodes, clip: &History, available: bool, ui: &Ui) -> f32 {
 /// Nút xoá hết lịch sử (giữ mục đã ghim); `confirm`: đang chờ bấm lần hai.
 pub(super) fn clear_button(p: &mut PanelPainter, r: &mut Renderer, confirm: bool) {
     let (label, bg, fg) = if confirm {
-        ("Click again to clear", RED, FG)
+        ("Press again to clear", RED, FG)
     } else if p.hovered(PanelHit::ClipClear) {
         ("Clear history", HOVER, FG)
     } else {
@@ -137,7 +137,7 @@ pub(super) fn clear_button(p: &mut PanelPainter, r: &mut Renderer, confirm: bool
     let (x, y) = (WIDTH - PAD - w, PAD + 1.0);
     p.round_rect(x, y, w, 26.0, 13.0, bg);
     p.centered(r, label, 12.0, x + w / 2.0, y + 13.0, fg);
-    p.region(x, y, w, 26.0, PanelHit::ClipClear);
+    p.button_on(confirm, x, y, w, 26.0, 13.0, PanelHit::ClipClear);
 }
 
 /// Ô tìm, chữ đang gõ và con trỏ.
@@ -169,7 +169,7 @@ pub(super) fn filter_chips(p: &mut PanelPainter, r: &mut Renderer, y: f32, starr
         };
         p.round_rect(x, y, w, 26.0, 13.0, bg);
         p.centered(r, label, 12.0, x + w / 2.0, y + 13.0, fg);
-        p.region(x, y, w, 26.0, hit);
+        p.button_on(on, x, y, w, 26.0, 13.0, hit);
         x += w + 6.0;
     }
 }
@@ -183,7 +183,7 @@ fn row_button(p: &mut PanelPainter, r: &mut Renderer, x: f32, cy: f32, icon: &st
     }
     let color = if on { YELLOW } else if hovered { FG } else { MUTED };
     p.centered(r, icon, 13.0, x + d / 2.0, cy, color);
-    p.region(x, cy - d / 2.0, d, d, hit);
+    p.button(x, cy - d / 2.0, d, d, d / 2.0, hit);
 }
 
 /// Một mục (thứ `i` trong lịch sử) ở hàng `y`: chữ (hai dòng đầu), tệp đã chép (tên, thư mục) hoặc
@@ -341,7 +341,7 @@ pub(super) fn qr_copy(p: &mut PanelPainter, b: &mut Renderer, y: f32) {
     let bg = if p.hovered(PanelHit::ClipQrCopy) { HOVER } else { TILE };
     p.round_rect(bx, y, w, 30.0, 8.0, bg);
     p.centered(b, label, 12.0, bx + w / 2.0, y + 15.0, FG);
-    p.region(bx, y, w, 30.0, PanelHit::ClipQrCopy);
+    p.button(bx, y, w, 30.0, 8.0, PanelHit::ClipQrCopy);
 }
 
 /// Trang sửa chữ: ô nhiều dòng (ngắt theo bề rộng), con trỏ, nút Cancel / Save.
@@ -386,10 +386,10 @@ pub(super) fn edit_buttons(p: &mut PanelPainter, b: &mut Renderer, y: f32) {
     let cancel_bg = if p.hovered(PanelHit::ClipEditCancel) { HOVER } else { LINE };
     p.round_rect(cancel_x, y, bw, 30.0, 8.0, cancel_bg);
     p.centered(b, "Cancel", 12.0, cancel_x + bw / 2.0, y + 15.0, FG);
-    p.region(cancel_x, y, bw, 30.0, PanelHit::ClipEditCancel);
+    p.button(cancel_x, y, bw, 30.0, 8.0, PanelHit::ClipEditCancel);
     p.round_rect(save_x, y, bw, 30.0, 8.0, accent());
     p.centered(b, "Save", 12.0, save_x + bw / 2.0, y + 15.0, on_accent());
-    p.region(save_x, y, bw, 30.0, PanelHit::ClipEditSave);
+    p.button_on(true, save_x, y, bw, 30.0, 8.0, PanelHit::ClipEditSave);
 }
 
 #[cfg(test)]

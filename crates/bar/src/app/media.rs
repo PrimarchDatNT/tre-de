@@ -106,6 +106,15 @@ impl Bar {
             self.player_key(press.key);
             return;
         }
+        if let Some(shown) = self.level_key(press) {
+            self.show_osd(shown);
+        }
+    }
+
+    /// Đổi âm lượng / độ sáng / micro theo phím `press`; trả về bảng mức để hiện. Mũi tên trên thanh trượt
+    /// của trung tâm điều khiển cũng đi qua đây (không hiện bảng mức).
+    pub(super) fn level_key(&mut self, press: ipc::KeyPress) -> Option<Osd> {
+        use ipc::MediaKey;
         let sys = &mut self.system;
         let shown = match press.key {
             MediaKey::VolumeUp | MediaKey::VolumeDown | MediaKey::Mute => match sys.audio.as_mut() {
@@ -144,7 +153,7 @@ impl Bar {
             | MediaKey::Next
             | MediaKey::Previous
             | MediaKey::SeekForward
-            | MediaKey::SeekBackward => return,
+            | MediaKey::SeekBackward => return None,
             MediaKey::BrightnessUp | MediaKey::BrightnessDown => match sys.brightness {
                 None => Osd::no_backlight(),
                 Some(b) => {
@@ -158,6 +167,6 @@ impl Bar {
             },
         };
         self.media_hold = Some(Instant::now() + MEDIA_HOLD);
-        self.show_osd(shown);
+        Some(shown)
     }
 }

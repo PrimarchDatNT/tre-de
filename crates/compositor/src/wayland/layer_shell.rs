@@ -93,7 +93,7 @@ impl Comp {
                     layer.layer_surface().send_configure();
                 }
             }
-            (changed, layer.is_some_and(|l| l.namespace() == "bar"))
+            (changed, layer.is_some_and(crate::render::elements::is_bar))
         };
         // Thanh bar vừa có khung đầu tiên: tới lượt các app tự khởi động.
         if is_bar && self.pending_autostart.is_some() && with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false) {

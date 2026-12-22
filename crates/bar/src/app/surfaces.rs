@@ -1,4 +1,4 @@
-//! Các bề mặt của thanh bar: bar, trung tâm điều khiển, menu ứng dụng, bảng mức (OSD). Mở, đóng,
+//! Các bề mặt của thanh bar: bar, trung tâm điều khiển (hay bảng gộp), menu ứng dụng, bảng mức (OSD). Mở, đóng,
 //! vẽ rồi gắn ảnh vào bề mặt (wl_shm, tỉ lệ lẻ qua viewport).
 
 use std::collections::HashSet;
@@ -24,9 +24,7 @@ use crate::model::apps;
 use crate::services::apps as app_files;
 use crate::ui::bar::{self as bar_ui, Frame, HEIGHT};
 use crate::services::icons::{self, IconFinder};
-use crate::ui::launcher::{self, Launcher};
 use crate::ui::osd::{self, Osd};
-use crate::ui::panel::{self};
 use ui_kit::retained::Damage;
 use crate::ui::picker;
 
@@ -122,19 +120,22 @@ impl Bar {
         self.tab_icon_finder = None;
     }
 
-    /// Compositor báo tỉ lệ lẻ mới cho thanh bar. Bar, bảng, bảng mức tự vẽ lại cả theo tỉ lệ mới;
-    /// menu ứng dụng vẽ lại ở đây.
+    /// Compositor báo tỉ lệ lẻ mới cho thanh bar: lần dựng sau vẽ lại cả theo tỉ lệ mới.
     pub(super) fn scale_changed(&mut self, _: &WpFractionalScaleV1, scale: f32) {
-        if scale != self.scale {
-            self.scale = scale;
-            self.draw_launcher();
-        }
+        self.scale = scale;
+    }
+
+    /// Cỡ logic của màn hình đang có thanh bar (màn hình rộng đúng bằng nó), không rõ thì màn hình đầu tiên.
+    pub(super) fn screen(&self) -> Option<(i32, i32)> {
+        let sizes: Vec<(i32, i32)> = self.output_state.outputs().filter_map(|o| self.output_state.info(&o)?.logical_size).collect();
+        sizes.iter().find(|(w, _)| *w == self.width as i32).or(sizes.first()).copied()
     }
 
     /// Dựng lại thanh bar từ state hiện tại và chỉ vẽ lại phần đổi (như `render_panel`): gọi sau mỗi
     /// loạt sự kiện, handler không cần báo gì.
     pub(super) fn render_bar(&mut self) {
-        if !self.configured || self.width == 0 {
+        // Thanh bar đang ẩn: chữ chạy trên tiêu đề cửa sổ không đáng vẽ. Hiện lại thì vẽ ngay phần đã đổi.
+        if !self.configured || self.width == 0 || self.state.bar_hidden {
             return;
         }
         let now = self.started.elapsed();
@@ -191,15 +192,21 @@ impl Bar {
         }
     }
 
-    /// Dựng lại trung tâm điều khiển (nếu đang mở) từ state hiện tại và chỉ vẽ lại phần đổi, như
-    /// recomposition: gọi sau mỗi loạt sự kiện, handler không cần báo gì. Không có gì đổi thì không gửi
-    /// gì cho compositor. Bảng đổi cỡ thì xin compositor cỡ mới.
-    pub(super) fn render_panel(&mut self) {
-        let scale = ui_kit::scale::buffer_scale(self.scale, self.viewport.is_some());
-        let Some(view) = self.panel.as_mut() else { return };
-        if !view.configured {
-            return;
+    /// Dựng lại trung tâm điều khiển từ state hiện tại lên lần vẽ trước `frame` và chỉ vẽ lại phần đổi, như
+    /// recomposition. `body`: chiều cao cột bên phải khi nó nằm trong bảng gộp. Trả về ảnh, phần đã vẽ lại,
+    /// cỡ của bảng (pixel logic).
+    pub(super) fn draw_column(&mut self, frame: Option<panel::Frame>, body: Option<f32>, scale: f32) -> (panel::Frame, Damage, (u32, u32)) {
+        let (mut frame, damage, size) = self.draw_column_once(frame, body, scale);
+        // Bàn phím vào trang mới, hay nút đang chọn vừa biến mất: biết các nút rồi mới chọn được chỗ dừng.
+        if (self.goal.is_some() || self.ui.focus.is_some() || self.focus_at.is_some()) && self.settle_focus(&frame.regions()) {
+            let (again, more, size) = self.draw_column_once(Some(frame), body, scale);
+            frame = again;
+            return (frame, damage.and(more), size);
         }
+        (frame, damage, size)
+    }
+
+    fn draw_column_once(&mut self, frame: Option<panel::Frame>, body: Option<f32>, scale: f32) -> (panel::Frame, Damage, (u32, u32)) {
         let today = chrono::Local::now().date_naive();
         let menu = self
             .tray_menu
@@ -207,6 +214,7 @@ impl Bar {
             .filter(|(key, _)| self.ui.tray_key.as_ref() == Some(key))
             .map(|(_, items)| items.as_slice());
         let extra = panel::Extra {
+            body,
             clip: &self.clip.history,
             clip_available: self.clip.available(),
             night: &self.state.night_light,
@@ -216,20 +224,34 @@ impl Bar {
             icons: &self.tab_icons,
         };
         let composed = panel::compose(&mut self.fonts, &self.system, &self.tray_items, menu, self.player.as_ref(), &extra, &self.ui, today, scale);
-        let (width, height) = (composed.width as u32, composed.height as u32);
-        let hover = self.ui.hover;
-        let (frame, argb, damage) = match view.frame.take() {
-            Some((mut frame, argb)) => {
-                let damage = panel::update_frame(&mut self.fonts, &mut frame, composed, scale, hover);
-                (frame, argb, damage)
+        let size = (composed.width as u32, composed.height as u32);
+        let pointer = self.ui.pointer();
+        match frame {
+            Some(mut frame) => {
+                let damage = panel::update_frame(&mut self.fonts, &mut frame, composed, scale, pointer);
+                (frame, damage, size)
             }
-            None => (panel::draw_frame(&mut self.fonts, composed, scale, hover), Vec::new(), Damage::Full),
-        };
-        let (frame, argb) = &mut *view.frame.insert((frame, argb));
-        if damage == Damage::None {
+            None => (panel::draw_frame(&mut self.fonts, composed, scale, pointer), Damage::Full, size),
+        }
+    }
+
+    /// Đưa trung tâm điều khiển (nếu đang mở) về state hiện tại: gọi sau mỗi loạt sự kiện, handler không
+    /// cần báo gì. Không có gì đổi thì không gửi gì cho compositor. Bảng đổi cỡ thì xin compositor cỡ mới.
+    pub(super) fn render_panel(&mut self) {
+        let scale = ui_kit::scale::buffer_scale(self.scale, self.viewport.is_some());
+        let Some(view) = self.panel.as_mut().filter(|v| v.configured) else { return };
+        if view.hub {
+            self.render_hub(scale);
             return;
         }
-        crate::ui::refresh_popup_argb(&frame.canvas, &damage, scale, panel::RADIUS, argb);
+        let (frame, mut argb) = view.frame.take().map_or((None, Vec::new()), |(frame, argb)| (Some(frame), argb));
+        let (frame, damage, (width, height)) = self.draw_column(frame, None, scale);
+        let Some(view) = self.panel.as_mut() else { return };
+        if damage == Damage::None {
+            view.frame = Some((frame, argb));
+            return;
+        }
+        crate::ui::refresh_popup_argb(&frame.canvas, &damage, scale, panel::RADIUS, &mut argb);
         view.regions = frame.regions();
         let surface = view.layer.wl_surface();
         if damage == Damage::Full {
@@ -240,17 +262,18 @@ impl Bar {
             wl::set_scale(surface, view.viewport.as_ref(), (width as i32, height as i32), scale);
         }
         let (w, h) = (frame.canvas.width as i32, frame.canvas.height as i32);
-        let Some(buffer) = wl::argb_buffer(&mut self.pool, argb, w, h) else {
+        let Some(buffer) = wl::argb_buffer(&mut self.pool, &argb, w, h) else {
             // Phần vừa vẽ chưa tới được compositor: lần sau vẽ và gửi cả.
-            view.frame = None;
             return;
         };
+        view.frame = Some((frame, argb));
         damage_rects(surface, &damage, w, h);
         if buffer.attach_to(surface).is_ok() {
             view.layer.commit();
         }
     }
 
+    /// Mở trung tâm điều khiển ở góc phải; thanh bar đang ẩn thì nó nằm trong bảng gộp.
     pub(super) fn open_panel(&mut self, qh: &QueueHandle<Self>) {
         self.open_panel_at(qh, None);
     }
@@ -261,6 +284,45 @@ impl Bar {
         if self.panel.is_some() {
             return;
         }
+        if self.state.bar_hidden {
+            self.open_hub();
+            return;
+        }
+        let (margin, width, anchor) = match left {
+            Some(x) => ((PANEL_GAP, 0, 0, x), panel::MENU_WIDTH, Anchor::TOP | Anchor::LEFT),
+            None => ((PANEL_GAP, PANEL_RIGHT, 0, 0), panel::WIDTH, Anchor::TOP | Anchor::RIGHT),
+        };
+        // Chiều cao đúng biết sau lần vẽ đầu; xin tạm, vẽ xong sẽ xin lại.
+        self.open_panel_surface(qh, "bar-panel", (width as u32, 400), |layer| {
+            layer.set_anchor(anchor);
+            layer.set_margin(margin.0, margin.1, margin.2, margin.3);
+        });
+    }
+
+    /// Mở bảng gộp ở giữa màn hình, đóng menu hay bảng đang mở.
+    pub(super) fn open_hub(&mut self) {
+        self.close_panel();
+        let layout = self.hub_layout();
+        self.reload_menu();
+        self.reset_hub(layout);
+        let qh = self.qh.clone();
+        // Không neo mép nào: giao thức đặt vào giữa màn hình (cả màn hình, không chừa thanh bar đang ẩn).
+        self.open_panel_surface(&qh, "bar-hub", (layout.width as u32, layout.height as u32), |layer| {
+            layer.set_anchor(Anchor::empty());
+            layer.set_exclusive_zone(-1);
+        });
+        if let Some(view) = self.panel.as_mut() {
+            view.hub = true;
+        }
+        // Viên ghi desktop còn đang hiện thì thừa: đầu bảng đã có.
+        if self.osd.as_ref().is_some_and(|v| matches!(v.shown, Osd::Desk(_))) {
+            self.close_osd();
+        }
+    }
+
+    /// Tạo bề mặt của bảng (`place` đặt chỗ cho nó) và bề mặt trong suốt phủ màn hình bên dưới, state giao
+    /// diện về ban đầu.
+    fn open_panel_surface(&mut self, qh: &QueueHandle<Self>, name: &str, (width, height): (u32, u32), place: impl FnOnce(&LayerSurface)) {
         self.close_launcher();
         // Ô Display ở trang chính ghi chế độ màn hình đang dùng.
         self.request_outputs();
@@ -274,22 +336,10 @@ impl Bar {
 
         let surface = self.compositor.create_surface(qh);
         let viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&surface, qh, NoEvents));
-        let layer = self.layer_shell.create_layer_surface(qh, surface, Layer::Overlay, Some("bar-panel"), None);
-        let width = match left {
-            Some(x) => {
-                layer.set_anchor(Anchor::TOP | Anchor::LEFT);
-                layer.set_margin(PANEL_GAP, 0, 0, x);
-                panel::MENU_WIDTH
-            }
-            None => {
-                layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
-                layer.set_margin(PANEL_GAP, PANEL_RIGHT, 0, 0);
-                panel::WIDTH
-            }
-        } as u32;
+        let layer = self.layer_shell.create_layer_surface(qh, surface, Layer::Overlay, Some(name.to_string()), None);
+        place(&layer);
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-        // Chiều cao đúng biết sau lần vẽ đầu; xin tạm, vẽ xong sẽ xin lại.
-        layer.set_size(width, 400);
+        layer.set_size(width, height);
         layer.commit();
 
         self.ui = panel::Ui::default();
@@ -302,8 +352,10 @@ impl Bar {
             layer,
             viewport,
             configured: false,
+            hub: false,
+            drawn: false,
             width,
-            height: 400,
+            height,
             regions: Vec::new(),
             catcher,
             catcher_viewport,
@@ -323,6 +375,11 @@ impl Bar {
         }
         wipe_string(&mut self.password);
         self.ui = panel::Ui::default();
+        (self.goal, self.focus_at, self.keyboard_nav) = (None, None, false);
+        (self.zone, self.head_hover) = (Zone::Apps, None);
+        if !self.state.bar_hidden {
+            self.hub = None;
+        }
     }
 
     /// Danh sách app đọc xong ở luồng nền (lúc bar mở, lúc mở menu ứng dụng, lúc tìm lại biểu tượng
@@ -343,8 +400,9 @@ impl Bar {
         if let Some(pos) = selected.and_then(|id| self.menu.results.iter().position(|&i| self.apps[i].id == id)) {
             self.menu.move_by(pos as i32);
         }
-        self.draw_launcher();
         self.reset_tab_icons();
+        // Thanh bar ẩn từ lúc bar mở: có danh sách app rồi thì vẽ sẵn bảng gộp được.
+        self.prepare_hub();
     }
 
     /// Tìm trước biểu tượng menu của mọi app ở luồng nền, theo thứ tự menu hiện lúc mở, và đọc luôn
@@ -383,14 +441,13 @@ impl Bar {
         });
     }
 
-    /// Một đợt biểu tượng menu luồng nền tìm ra (đợt cuối kèm bộ tìm): menu đang mở thì vẽ lại.
+    /// Một đợt biểu tượng menu luồng nền tìm ra (đợt cuối kèm bộ tìm).
     pub(super) fn menu_icons_found(&mut self, found: Vec<(String, Option<PathBuf>)>, finder: Option<IconFinder>) {
         self.menu_icon_paths.extend(found);
         if finder.is_some() {
             self.icon_finder = finder;
             self.startup_done(Part::AppIcons);
         }
-        self.draw_launcher();
     }
 
     /// Mở menu ứng dụng ngay với danh sách app đã có, đóng trung tâm điều khiển. Danh sách được đọc
@@ -401,16 +458,7 @@ impl Bar {
             return;
         }
         self.close_panel();
-        // Chưa có danh sách: lần đọc đầu tiên lúc bar mở còn đang chạy, menu báo đang tải. Nó gửi số
-        // lần mở trước danh sách app, nên lúc mở được app thì đã có số lần mở (không ghi đè file).
-        if !self.apps.is_empty() {
-            self.reload_apps();
-        }
-        // Luồng nền còn đang tìm biểu tượng (chỉ đọc đĩa khi đĩa rảnh): giờ người dùng đang đợi nó.
-        let tid = self.menu_icons_tid.load(Ordering::Relaxed);
-        if tid > 0 {
-            set_io_priority(tid, IO_NORMAL);
-        }
+        self.reload_menu();
         self.menu = Launcher::default();
         self.menu.refresh(&self.apps, &self.app_counts);
         let qh = self.qh.clone();
@@ -429,14 +477,27 @@ impl Bar {
         layer.set_size(launcher::WIDTH as u32, launcher::HEIGHT as u32);
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.commit();
-        self.launcher = Some(LauncherView { layer, viewport, configured: false, catcher, catcher_viewport });
+        self.launcher = Some(LauncherView { layer, viewport, configured: false, catcher, catcher_viewport, frame: None });
+    }
+
+    /// Việc trước khi hiện danh sách app: đọc lại nó ở luồng nền, và cho luồng tìm biểu tượng đi nhanh.
+    fn reload_menu(&mut self) {
+        // Chưa có danh sách: lần đọc đầu tiên lúc bar mở còn đang chạy, menu báo đang tải. Nó gửi số
+        // lần mở trước danh sách app, nên lúc mở được app thì đã có số lần mở (không ghi đè file).
+        if !self.apps.is_empty() {
+            self.reload_apps();
+        }
+        // Luồng nền còn đang tìm biểu tượng (chỉ đọc đĩa khi đĩa rảnh): giờ người dùng đang đợi nó.
+        let tid = self.menu_icons_tid.load(Ordering::Relaxed);
+        if tid > 0 {
+            set_io_priority(tid, IO_NORMAL);
+        }
     }
 
     /// Khoảng cách từ mép trên màn hình tới menu: ở khoảng một phần sáu chiều cao (như KRunner,
     /// Spotlight: ô tìm kiếm ngang tầm mắt, danh sách thả xuống dưới).
     pub(super) fn launcher_margin(&self) -> i32 {
-        let height = self.output_state.outputs().next().and_then(|o| self.output_state.info(&o)).and_then(|i| i.logical_size);
-        match height {
+        match self.screen() {
             Some((_, h)) if h > 0 => (h / 6).max(HEIGHT as i32 + 8).min((h - launcher::HEIGHT as i32).max(0)),
             _ => 120,
         }
@@ -453,16 +514,11 @@ impl Bar {
         }
     }
 
-    pub(super) fn draw_launcher(&mut self) {
-        let scale = ui_kit::scale::buffer_scale(self.scale, self.viewport.is_some());
-        let Some(view) = self.launcher.as_ref() else { return };
-        if !view.configured {
-            return;
-        }
-        // Biểu tượng của các dòng đang thấy, nhớ lại theo tên. File ảnh do luồng nền tìm trước (đã nằm
-        // trong bộ nhớ đệm); tên nó chưa tìm tới thì tạm vẽ chữ cái đầu, không duyệt theme trên luồng
-        // này (menu đứng hình vài giây khi đĩa còn nguội), nó tìm ra thì vẽ lại. App có sau lần tìm đó
-        // thì dùng bộ tìm nó gửi về lúc xong (đã nhớ thư mục các theme).
+    /// Đọc biểu tượng của các dòng app đang thấy, nhớ lại theo tên. File ảnh do luồng nền tìm trước (đã nằm
+    /// trong bộ nhớ đệm); tên nó chưa tìm tới thì tạm vẽ chữ cái đầu, không duyệt theme trên luồng này (menu
+    /// đứng hình vài giây khi đĩa còn nguội), nó tìm ra thì lần dựng sau có hình. App có sau lần tìm đó thì
+    /// dùng bộ tìm nó gửi về lúc xong (đã nhớ thư mục các theme).
+    pub(super) fn load_menu_icons(&mut self, scale: f32) {
         let want = (launcher::ICON * scale).round() as u32;
         for i in self.menu.visible() {
             let app = &self.apps[self.menu.results[i]];
@@ -478,28 +534,66 @@ impl Bar {
             } else {
                 continue;
             };
-            self.app_icons.insert(app.icon.clone(), icon);
+            self.app_icons.insert(app.icon.clone(), icon.map(Arc::new));
         }
-        let canvas = launcher::draw(&mut self.fonts, &self.apps, &self.menu, &self.app_icons, scale);
-        let argb = crate::ui::popup_argb(&canvas, scale, launcher::RADIUS);
-        let (w, h) = (canvas.width as i32, canvas.height as i32);
-        let Some(buffer) = wl::argb_buffer(&mut self.pool, &argb, w, h) else { return };
+    }
+
+    /// Đưa menu ứng dụng (nếu đang mở) về state hiện tại, chỉ vẽ lại phần đổi (như `render_panel`): đi một
+    /// dòng bằng mũi tên là vẽ hai dòng.
+    pub(super) fn render_launcher(&mut self) {
+        let scale = ui_kit::scale::buffer_scale(self.scale, self.viewport.is_some());
+        if !self.launcher.as_ref().is_some_and(|v| v.configured) {
+            return;
+        }
+        self.load_menu_icons(scale);
+        let Some(view) = self.launcher.as_mut() else { return };
+        let (drawn, argb, damage) = match view.frame.take() {
+            Some((mut drawn, argb)) => {
+                let damage = launcher::update(&mut self.fonts, &mut drawn, &self.apps, &self.menu, &self.app_icons, launcher::WIDTH, true, scale);
+                (drawn, argb, damage)
+            }
+            None => (
+                launcher::draw(&mut self.fonts, &self.apps, &self.menu, &self.app_icons, launcher::WIDTH, true, scale),
+                Vec::new(),
+                Damage::Full,
+            ),
+        };
+        let (drawn, argb) = &mut *view.frame.insert((drawn, argb));
+        if damage == Damage::None {
+            return;
+        }
+        crate::ui::refresh_popup_argb(&drawn.canvas, &damage, scale, launcher::RADIUS, argb);
+        let (w, h) = (drawn.canvas.width as i32, drawn.canvas.height as i32);
+        let Some(buffer) = wl::argb_buffer(&mut self.pool, argb, w, h) else {
+            view.frame = None;
+            return;
+        };
         let surface = view.layer.wl_surface();
-        wl::set_scale(surface, view.viewport.as_ref(), (launcher::WIDTH as i32, launcher::HEIGHT as i32), scale);
-        surface.damage_buffer(0, 0, w, h);
+        if damage == Damage::Full {
+            wl::set_scale(surface, view.viewport.as_ref(), (launcher::WIDTH as i32, launcher::HEIGHT as i32), scale);
+        }
+        damage_rects(surface, &damage, w, h);
         if buffer.attach_to(surface).is_ok() {
             view.layer.commit();
         }
     }
 
+    /// Super+1 / 2 / 3: hiện viên nhỏ ghi desktop đang xem một giây (bấm nữa thì tính lại từ đầu). Bảng gộp
+    /// đang mở thì đầu bảng đã đổi theo.
+    pub(super) fn show_desk_pill(&mut self) {
+        if !self.hub_open() {
+            self.show_osd_for(Osd::Desk(self.state.desk), DESK_PILL_TIMEOUT);
+        }
+    }
+
     /// Hiện (hoặc cập nhật) bảng mức, hẹn giờ ẩn.
     pub(super) fn show_osd(&mut self, shown: Osd) {
-        let until = Instant::now() + OSD_TIMEOUT;
+        self.show_osd_for(shown, OSD_TIMEOUT);
+    }
+
+    fn show_osd_for(&mut self, shown: Osd, timeout: Duration) {
         match self.osd.as_mut() {
-            Some(view) => {
-                view.shown = shown;
-                view.until = until;
-            }
+            Some(view) => view.shown = shown,
             None => {
                 let qh = self.qh.clone();
                 let surface = self.compositor.create_surface(&qh);
@@ -514,33 +608,27 @@ impl Bar {
                 layer.set_size(osd::WIDTH as u32, osd::HEIGHT as u32);
                 layer.set_keyboard_interactivity(KeyboardInteractivity::None);
                 layer.commit();
-                self.osd = Some(OsdView { layer, viewport, configured: false, shown, until, frame: None });
+                self.osd = Some(OsdView { layer, viewport, configured: false, shown, frame: None });
             }
         }
-        if !self.osd_timer {
-            self.osd_timer = true;
-            let inserted = self.loop_handle.insert_source(Timer::from_deadline(until), |_, _, bar| {
-                let Some(until) = bar.osd.as_ref().map(|v| v.until) else {
-                    bar.osd_timer = false;
-                    return TimeoutAction::Drop;
-                };
-                if Instant::now() < until {
-                    return TimeoutAction::ToInstant(until);
-                }
+        // Hẹn lại từ đầu: viên ghi desktop ẩn sớm hơn bảng mức vừa hiện trước nó.
+        if let Some(timer) = self.osd_timer.take() {
+            self.loop_handle.remove(timer);
+        }
+        let timer = Timer::from_duration(timeout);
+        self.osd_timer = self
+            .loop_handle
+            .insert_source(timer, |_, _, bar| {
+                bar.osd_timer = None;
                 bar.close_osd();
-                bar.osd_timer = false;
                 TimeoutAction::Drop
-            });
-            if inserted.is_err() {
-                self.osd_timer = false;
-            }
-        }
+            })
+            .ok();
     }
 
     /// Khoảng cách từ mép dưới màn hình tới bảng mức: tâm bảng ở 2/3 chiều cao màn hình (như KDE).
     pub(super) fn osd_margin(&self) -> i32 {
-        let height = self.output_state.outputs().next().and_then(|o| self.output_state.info(&o)).and_then(|i| i.logical_size);
-        match height {
+        match self.screen() {
             Some((_, h)) if h > 0 => (h / 3 - osd::HEIGHT as i32 / 2).max(0),
             _ => osd::MARGIN_BOTTOM,
         }
@@ -687,7 +775,7 @@ impl Bar {
 }
 
 /// Báo compositor phần ảnh `w` × `h` vừa đổi.
-fn damage_rects(surface: &smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface, damage: &Damage, w: i32, h: i32) {
+pub(super) fn damage_rects(surface: &smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface, damage: &Damage, w: i32, h: i32) {
     match damage {
         Damage::Rects(rects) => {
             for r in rects {

@@ -102,7 +102,7 @@ pub(super) fn window_row(p: &mut PanelPainter, r: &mut Renderer, b: &mut Rendere
         }
         let color = if p.hovered(close) { FG } else { MUTED };
         p.centered(r, ui_kit::lucide::X, 13.0, bx + d / 2.0, cy, color);
-        p.region(bx, cy - d / 2.0, d, d, close);
+        p.button(bx, cy - d / 2.0, d, d, d / 2.0, close);
         bx - 6.0
     } else if let Some(pid) = pid {
         let label = pid.to_string();

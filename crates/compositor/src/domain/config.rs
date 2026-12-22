@@ -13,6 +13,7 @@
 //! night-light = 19:00-06:00      # lịch Night Light: "always", "sun" (mặt trời lặn tới mọc) hoặc giờ
 //! accent = 3daee9          # màu nhấn của theme (mã màu, không viết dấu #); đổi được trong trung tâm điều khiển
 //! desktop-tabs = strip     # kiểu ba tab chọn desktop: classic, strip, slices, edge; đổi được ở cùng trang với màu nhấn
+//! bar = hidden             # thanh bar: shown (mặc định) hay hidden (cửa sổ dùng hết màn hình); đổi bằng Super+Shift+F
 //! ```
 //!
 //! Module này không phụ thuộc Smithay nên test chạy được trên mọi máy (`cargo test -p compositor`).
@@ -51,6 +52,8 @@ pub struct Config {
     pub accent: Option<[u8; 3]>,
     /// Kiểu vẽ ba tab chọn desktop trên thanh bar.
     pub desktop_tabs: ipc::DesktopTabs,
+    /// Chế độ không thanh bar: cửa sổ dùng cả chỗ của nó.
+    pub bar_hidden: bool,
 }
 
 impl Default for Config {
@@ -67,6 +70,7 @@ impl Default for Config {
             night_light: None,
             accent: None,
             desktop_tabs: ipc::DesktopTabs::Classic,
+            bar_hidden: false,
         }
     }
 }
@@ -232,6 +236,13 @@ impl Config {
                 "desktop-tabs" => ipc::DesktopTabs::from_name(value)
                     .map(|style| c.desktop_tabs = style)
                     .ok_or_else(|| format!("dòng {}: desktop-tabs phải là classic, strip, slices hoặc edge", n + 1)),
+                "bar" => match value {
+                    BAR_SHOWN | BAR_HIDDEN => {
+                        c.bar_hidden = value == BAR_HIDDEN;
+                        Ok(())
+                    }
+                    _ => Err(format!("dòng {}: bar phải là {BAR_SHOWN} hoặc {BAR_HIDDEN}", n + 1)),
+                },
                 _ => Err(format!("dòng {}: không hiểu khoá '{key}'", n + 1)),
             };
             if let Err(w) = result {
@@ -257,6 +268,10 @@ impl Config {
         self.output_mode.get(output).copied().unwrap_or(self.mode)
     }
 }
+
+/// Hai giá trị của `bar = …`.
+pub const BAR_SHOWN: &str = "shown";
+pub const BAR_HIDDEN: &str = "hidden";
 
 /// Khe lớn nhất cho phép đặt trong cấu hình.
 pub const MAX_GAP: u32 = 32;
@@ -370,6 +385,17 @@ mod tests {
         }
         let (c, w) = Config::parse("desktop-tabs = round\n");
         assert_eq!((c.desktop_tabs, w.len()), (ipc::DesktopTabs::Classic, 1));
+    }
+
+    #[test]
+    fn bar_is_shown_unless_hidden() {
+        assert!(!Config::default().bar_hidden);
+        let (c, w) = Config::parse("bar = hidden   # Super+Shift+F\n");
+        assert_eq!((c.bar_hidden, w.len()), (true, 0));
+        let (c, w) = Config::parse(&with_value("bar = hidden\n", "bar", BAR_SHOWN));
+        assert_eq!((c.bar_hidden, w.len()), (false, 0), "bật lại thì ghi đè dòng cũ");
+        let (c, w) = Config::parse("bar = off\n");
+        assert_eq!((c.bar_hidden, w.len()), (false, 1));
     }
 
     #[test]

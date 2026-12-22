@@ -129,7 +129,7 @@ pub(super) fn row(p: &mut PanelPainter, r: &mut Renderer, row: &Row) {
     p.centered(r, icon, 13.0, PAD_M + 14.0, cy, if hovered { hover_color } else { DIM });
     let label = p.fit_trimmed(r, label, 13.0, MENU_WIDTH - PAD_M - 38.0 - PAD_M);
     p.text_mid(r, &label, 13.0, PAD_M + 32.0, cy, color);
-    p.region(x, y, w, ROW_H, hit);
+    p.button(x, y, w, ROW_H, 8.0, hit);
 }
 
 #[cfg(test)]

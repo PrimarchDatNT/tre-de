@@ -7,7 +7,7 @@ use layout::WinId;
 use smithay::desktop::{WindowSurfaceType, layer_map_for_output};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle};
-use smithay::wayland::shell::wlr_layer::Layer;
+use smithay::wayland::shell::wlr_layer::{Anchor, ExclusiveZone, Layer, LayerSurfaceCachedState};
 
 use layout::Geo;
 use smithay::output::Output;
@@ -16,13 +16,32 @@ use crate::state::Comp;
 use crate::state::desks::{Rectangle32, float_area};
 
 /// Vùng dùng được của màn hình `output` (đang ở `out`): trừ chỗ các bề mặt layer-shell trên nó giữ
-/// riêng (thanh bar).
-fn usable_of(output: &Output, out: Rectangle32) -> Rectangle32 {
-    let mut zone = layer_map_for_output(output).non_exclusive_zone();
+/// riêng (thanh bar). `no_bar` (chế độ không thanh bar): lấy lại chỗ của thanh bar.
+fn usable_of(output: &Output, out: Rectangle32, no_bar: bool) -> Rectangle32 {
+    let map = layer_map_for_output(output);
+    let mut zone = map.non_exclusive_zone();
     if zone.size.w <= 0 || zone.size.h <= 0 {
         return out;
     }
+    if no_bar && let Some(bar) = map.layers().find(|l| crate::render::elements::is_bar(l)) {
+        zone = with_top_strip(zone, bar_strip(&bar.cached_state()));
+    }
     zone.loc += out.loc;
+    zone
+}
+
+/// Dải trên cùng màn hình mà thanh bar xin giữ riêng, cao chừng này.
+fn bar_strip(bar: &LayerSurfaceCachedState) -> i32 {
+    match bar.exclusive_zone {
+        ExclusiveZone::Exclusive(h) if bar.anchor.contains(Anchor::TOP) => h as i32 + bar.margin.top,
+        _ => 0,
+    }
+}
+
+/// Vùng `zone` thêm lại dải cao `h` ngay trên nó.
+fn with_top_strip(mut zone: Rectangle32, h: i32) -> Rectangle32 {
+    zone.loc.y -= h;
+    zone.size.h += h;
     zone
 }
 
@@ -59,7 +78,7 @@ impl Comp {
     pub fn usable_rect(&self) -> Rectangle32 {
         let out = self.output_rect();
         match self.main_output() {
-            Some(output) => usable_of(&output, out),
+            Some(output) => usable_of(&output, out, self.config.bar_hidden),
             None => out,
         }
     }
@@ -96,7 +115,7 @@ impl Comp {
     /// Vùng cho cửa sổ tự do (Desktop 3, lớp nổi) trên từng màn hình đang bật, màn hình chính trước:
     /// màn hình trừ chỗ layer-shell giữ (thanh bar trên màn hình chính).
     pub fn float_areas(&self) -> Vec<Geo> {
-        let list: Vec<Geo> = self.screens().iter().map(|(o, g)| float_area(usable_of(o, *g))).collect();
+        let list: Vec<Geo> = self.screens().iter().map(|(o, g)| float_area(usable_of(o, *g, self.config.bar_hidden))).collect();
         if list.is_empty() { vec![float_area(self.usable_rect())] } else { list }
     }
 
@@ -110,7 +129,7 @@ impl Comp {
         {
             return Some(o.clone());
         }
-        let areas: Vec<Geo> = screens.iter().map(|(o, g)| float_area(usable_of(o, *g))).collect();
+        let areas: Vec<Geo> = screens.iter().map(|(o, g)| float_area(usable_of(o, *g, self.config.bar_hidden))).collect();
         let index = self
             .desks
             .float_of(id)
@@ -123,7 +142,7 @@ impl Comp {
     /// Các màn hình phụ đang bật (mọi màn hình trừ màn hình chính; soi gương thì không có): tên cổng
     /// và vùng cho cửa sổ tự do của nó, theo thứ tự xếp.
     pub fn side_screens(&self) -> Vec<(String, Geo)> {
-        self.screens().into_iter().skip(1).map(|(o, g)| (o.name(), float_area(usable_of(&o, g)))).collect()
+        self.screens().into_iter().skip(1).map(|(o, g)| (o.name(), float_area(usable_of(&o, g, self.config.bar_hidden)))).collect()
     }
 
     /// Màn hình phụ ứng với vùng `area` (một vùng của `float_areas`, ví dụ màn hình dưới con trỏ lúc
@@ -193,10 +212,21 @@ impl Comp {
             || layers.layer_under(Layer::Top, local).is_some_and(|l| !crate::render::elements::hidden_layer(l, hide_bar))
     }
 
-    /// Thanh bar đang bị cửa sổ toàn màn hình che (không vẽ, không nhận chuột): cửa sổ đó phủ màn
-    /// hình chính (cửa sổ toàn màn hình ở màn hình khác thì thanh bar vẫn hiện).
+    /// Thanh bar không hiện (không vẽ, không nhận chuột): đang ở chế độ không thanh bar, hay cửa sổ
+    /// toàn màn hình phủ màn hình chính che nó (cửa sổ đó ở màn hình khác thì thanh bar vẫn hiện).
     pub fn bar_hidden(&self) -> bool {
-        self.desks.fullscreen_covers(self.output_rect())
+        self.config.bar_hidden || self.desks.fullscreen_covers(self.output_rect())
+    }
+
+    /// Bật / tắt chế độ không thanh bar (Super+Shift+F), nhớ vào cấu hình. Thanh bar vẫn chạy: nó lo menu,
+    /// bảng gộp, bảng mức; compositor chỉ thôi vẽ nó và cho cửa sổ dùng chỗ của nó.
+    pub fn toggle_bar(&mut self) {
+        use crate::domain::config::{BAR_HIDDEN, BAR_SHOWN, save_value};
+        self.config.bar_hidden = !self.config.bar_hidden;
+        if let Err(e) = save_value("bar", if self.config.bar_hidden { BAR_HIDDEN } else { BAR_SHOWN }) {
+            eprintln!("Không ghi được chế độ thanh bar vào cấu hình: {e}");
+        }
+        self.arrange();
     }
 
     /// Bề mặt dưới con trỏ: lớp Overlay/Top (thanh bar) trước, rồi cửa sổ, rồi lớp Bottom/Background.
@@ -237,5 +267,26 @@ impl Comp {
         }
         let (window, _) = self.space.element_under(pos)?;
         self.desks.id_of_window(window)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Không thanh bar: cửa sổ dùng đúng cả màn hình; bề mặt khác giữ chỗ (dock ở dưới) vẫn được chừa.
+    #[test]
+    fn hidden_bar_gives_its_strip_back() {
+        let bar = LayerSurfaceCachedState {
+            anchor: Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+            exclusive_zone: ExclusiveZone::Exclusive(34),
+            ..Default::default()
+        };
+        let zone = Rectangle::new((0, 34).into(), (1366, 734).into());
+        assert_eq!(with_top_strip(zone, bar_strip(&bar)), Rectangle::from_size((1366, 768).into()));
+        let above_dock = Rectangle::new((0, 34).into(), (1366, 686).into());
+        assert_eq!(with_top_strip(above_dock, bar_strip(&bar)), Rectangle::from_size((1366, 720).into()));
+        let floating = LayerSurfaceCachedState { exclusive_zone: ExclusiveZone::Neutral, ..bar };
+        assert_eq!(bar_strip(&floating), 0, "thanh bar không giữ chỗ thì không có gì để lấy lại");
     }
 }

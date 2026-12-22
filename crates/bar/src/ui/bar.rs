@@ -220,7 +220,7 @@ impl Fonts {
     }
 
     /// `ui_kit::text::measure` bằng chữ thường, đã nhớ.
-    fn width(&mut self, s: &str, size: f32, scale: f32) -> f32 {
+    pub fn width(&mut self, s: &str, size: f32, scale: f32) -> f32 {
         let key = (s.to_string(), size.to_bits(), scale.to_bits());
         if let Some(w) = self.widths.get(&key) {
             return *w;

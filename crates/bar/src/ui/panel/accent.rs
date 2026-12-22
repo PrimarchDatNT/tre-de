@@ -92,7 +92,7 @@ pub(super) fn tab_style(p: &mut PanelPainter, r: &mut Renderer, style: DesktopTa
     }
     let (name, color) = (style_name(style), if selected || hovered { FG } else { MUTED });
     p.centered(r, name, 12.0, x + STYLE_W / 2.0, by + bh + 12.0, color);
-    p.region(x, y, STYLE_W, STYLE_H, hit);
+    p.button_on(selected, x, y, STYLE_W, STYLE_H, 8.0, hit);
 }
 
 fn style_name(style: DesktopTabs) -> &'static str {
@@ -139,7 +139,7 @@ pub(super) fn swatch(p: &mut PanelPainter, r: &mut Renderer, i: usize, x: f32, s
             on_color(c),
         );
     }
-    p.region(x - 4.0, sy - 4.0, SWATCH + 8.0, SWATCH + 8.0, hit);
+    p.button(x - 4.0, sy - 4.0, SWATCH + 8.0, SWATCH + 8.0, SWATCH / 2.0 + 4.0, hit);
 }
 
 /// Ô gõ mã màu (`editing`: mã đang gõ) và nút Apply.
@@ -181,7 +181,7 @@ pub(super) fn field(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, y:
         base,
         if editing.is_some() { FG } else { MUTED },
     );
-    p.region(PAD, y, fw, FIELD_H, field_hit);
+    p.button(PAD, y, fw, FIELD_H, 8.0, field_hit);
     // Nút Apply: dùng được khi mã đang gõ hợp lệ.
     let ax = WIDTH - PAD - APPLY_W;
     let apply_hit = PanelHit::AccentApply;
@@ -197,7 +197,7 @@ pub(super) fn field(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, y:
     p.round_rect(ax, y, APPLY_W, FIELD_H, 8.0, abg);
     p.centered(b, "Apply", 12.0, ax + APPLY_W / 2.0, y + FIELD_H / 2.0, afg);
     if ok {
-        p.region(ax, y, APPLY_W, FIELD_H, apply_hit);
+        p.button_on(true, ax, y, APPLY_W, FIELD_H, 8.0, apply_hit);
     }
 }
 

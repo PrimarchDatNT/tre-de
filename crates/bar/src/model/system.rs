@@ -103,7 +103,6 @@ pub enum Action {
     /// Ghép đôi, tin cậy rồi kết nối một thiết bị mới.
     PairBt(String),
     SetVolume(f32),
-    ToggleMute,
     SetMute(bool),
     SetMicMute(bool),
     SetBrightness(f32),

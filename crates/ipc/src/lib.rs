@@ -5,8 +5,8 @@
 //!
 //! - compositor → bar: [`State`], gửi ngay khi bar kết nối và mỗi khi có thay đổi; [`KeyPress`]
 //!   khi bấm phím âm lượng / độ sáng / phát nhạc (bar lo việc đổi mức và hiện bảng mức); [`Toggle`]
-//!   khi bấm phím Super một mình (bar mở/đóng menu ứng dụng) hay Super+V (lịch sử clipboard). Các
-//!   loại tin không lẫn được với nhau; bar cũ không hiểu loại mới thì bỏ qua.
+//!   khi bấm phím Super một mình (bar mở/đóng menu ứng dụng), Super+V (lịch sử clipboard), Super+P,
+//!   Super+1 / 2 / 3. Các loại tin không lẫn được với nhau; bar cũ không hiểu loại mới thì bỏ qua.
 //! - bar → compositor: [`Command`].
 
 use std::ffi::OsString;
@@ -36,6 +36,10 @@ pub struct State {
     /// Kiểu vẽ ba tab chọn desktop trên thanh bar.
     #[serde(default)]
     pub desktop_tabs: DesktopTabs,
+    /// Thanh bar đang không hiện: chế độ không thanh bar (Super+Shift+F), hay một cửa sổ toàn màn hình
+    /// che nó. Bấm Super lúc này mở bảng gộp ở giữa màn hình thay cho menu ứng dụng.
+    #[serde(default)]
+    pub bar_hidden: bool,
 }
 
 /// Kiểu vẽ ba tab chọn desktop trên thanh bar (`desktop-tabs = …` trong cấu hình).
@@ -182,6 +186,9 @@ pub enum BarSurface {
     /// Cửa sổ chọn chế độ hiển thị (Super+P): bar mở nó, bấm Super+P lần nữa thì làm mới và
     /// kéo dài thời gian hiện, không đóng.
     DisplayPicker,
+    /// Vừa bấm Super+1 / 2 / 3: hiện viên nhỏ ghi desktop đang xem một lúc rồi tự ẩn (gửi sau
+    /// [`State`] mới; bấm lại thì hiện thêm chừng đó nữa).
+    Desktops,
 }
 
 /// Compositor báo bar: mở (hoặc đóng, nếu đang mở) một phần giao diện.
@@ -675,6 +682,21 @@ mod tests {
         assert!(!old.minimized);
         assert_eq!(old.pid, None);
         assert_eq!(old.screen, None);
+    }
+
+    #[test]
+    fn hidden_bar_state_and_desktop_pill() {
+        let state = State { desk: 2, bar_hidden: true, ..State::default() };
+        let line = serde_json::to_string(&state).unwrap();
+        assert!(line.contains(r#""bar_hidden":true"#), "{line}");
+        assert!(serde_json::from_str::<State>(&line).unwrap().bar_hidden);
+        // Compositor bản cũ không gửi trường này: thanh bar coi như đang hiện.
+        let old = line.replace(r#","bar_hidden":true"#, "");
+        assert_ne!(old, line);
+        assert!(!serde_json::from_str::<State>(&old).unwrap().bar_hidden);
+        let pill = serde_json::to_string(&Toggle { toggle: BarSurface::Desktops }).unwrap();
+        assert_eq!(pill, r#"{"toggle":"desktops"}"#);
+        assert_eq!(serde_json::from_str::<Toggle>(&pill).unwrap().toggle, BarSurface::Desktops);
     }
 
     #[test]

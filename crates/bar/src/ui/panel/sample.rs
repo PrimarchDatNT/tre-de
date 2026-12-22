@@ -12,8 +12,13 @@ use super::{ClipView, Composed, Extra, Page, PanelHit, Power, TabAction, Ui, com
 
 /// Các trang có mẫu (giá trị của `--page`).
 #[cfg(test)]
-pub const PAGES: [&str; 18] = [
+pub const PAGES: [&str; 23] = [
     "main",
+    "hub",
+    "hub-small",
+    "hub-tray-3",
+    "hub-tray-many",
+    "hub-calendar",
     "wifi",
     "bt",
     "tray",
@@ -47,6 +52,8 @@ pub struct Sample {
     pub state: ipc::State,
     pub names: HashMap<String, String>,
     pub icons: HashMap<String, Option<ui_kit::Icon>>,
+    /// Chiều cao phần thân khi là cột phải của bảng gộp.
+    pub body: Option<f32>,
 }
 
 impl Sample {
@@ -55,7 +62,20 @@ impl Sample {
         let mut sys = model::system::sample();
         let mut ui = Ui::default();
         let mut state = crate::ui::bar::sample_state();
+        let mut tray = model::tray::sample_items();
+        let body = page.starts_with("hub").then_some(if page == "hub-small" { 340.0 } else { 548.0 });
         match page {
+            "hub" | "hub-small" => ui.hover = Some(PanelHit::DisplayOpen),
+            "hub-tray-3" | "hub-tray-many" => {
+                let want = if page == "hub-tray-3" { 6 } else { 9 };
+                tray = tray.iter().cycle().take(want).cloned().collect();
+                ui.confirm = Some(Power::Reboot);
+            }
+            "hub-calendar" => {
+                ui.page = Page::Calendar;
+                ui.month = 1;
+                sys.busy = Some("Connecting to Home-5G…".into());
+            }
             "tab-menu" => {
                 ui.page = Page::TabMenu;
                 ui.tab_menu = Some(6);
@@ -162,18 +182,20 @@ impl Sample {
                 schedule: Some(("17:16".into(), "06:21".into())),
                 sun: true,
             },
-            tray: model::tray::sample_items(),
+            tray,
             menu: model::tray::sample_menu(),
             player: model::player::sample_player(),
             outputs: model::display::sample(),
             state,
             names: model::apps::name_map(&model::apps::sample_apps()),
             icons: HashMap::new(),
+            body,
         }
     }
 
     pub fn compose(&self, fonts: &mut Fonts, today: NaiveDate, scale: f32) -> Composed {
         let extra = Extra {
+            body: self.body,
             clip: &self.clip,
             clip_available: true,
             night: &self.night,

@@ -23,12 +23,14 @@ use super::surfaces::fill_transparent;
 
 impl Bar {
     /// Phím (bấm hoặc lặp khi giữ) cho bề mặt đang giữ bàn phím: menu ứng dụng nếu đang mở, không
-    /// thì trung tâm điều khiển.
-    fn key(&mut self, event: &KeyEvent) {
+    /// thì trung tâm điều khiển hay bảng gộp. `repeat`: phím đang giữ.
+    fn key(&mut self, event: &KeyEvent, repeat: bool) {
         if self.launcher.is_some() {
             self.launcher_key(event);
+        } else if self.hub_open() {
+            self.hub_key(event, repeat);
         } else {
-            self.panel_key(event);
+            self.panel_key(event, repeat);
         }
     }
 
@@ -81,7 +83,6 @@ impl CompositorHandler for Bar {
         let factor = factor.max(1) as f32;
         if self.fractional.is_none() && factor != self.scale {
             self.scale = factor;
-            self.draw_launcher();
         }
     }
 
@@ -146,7 +147,6 @@ impl LayerShellHandler for Bar {
         }
         if let Some(view) = self.launcher.as_mut().filter(|v| &v.layer == layer) {
             view.configured = true;
-            self.draw_launcher();
             return;
         }
         if let Some(view) = self.launcher.as_ref().filter(|v| &v.catcher == layer) {
@@ -177,7 +177,7 @@ impl SeatHandler for Bar {
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             // Lặp phím khi giữ (sctk tự đếm giờ, gọi hàm này), cho cả menu ứng dụng lẫn trung tâm điều khiển.
-            let repeat = Box::new(|bar: &mut Bar, _: &wl_keyboard::WlKeyboard, event: KeyEvent| bar.key(&event));
+            let repeat = Box::new(|bar: &mut Bar, _: &wl_keyboard::WlKeyboard, event: KeyEvent| bar.key(&event, true));
             self.keyboard = self.seat_state.get_keyboard_with_repeat(qh, &seat, None, self.loop_handle.clone(), repeat).ok();
         }
     }
@@ -214,11 +214,11 @@ impl KeyboardHandler for Bar {
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
 
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
-        self.key(&event);
+        self.key(&event, false);
     }
 
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
-        self.key(&event);
+        self.key(&event, true);
     }
 
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}

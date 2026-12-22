@@ -1,5 +1,5 @@
 //! Phím âm lượng / độ sáng: tính mức mới, và vẽ bảng mức (OSD) hiện một lúc ở giữa phía dưới màn
-//! hình mỗi lần bấm.
+//! hình mỗi lần bấm. Viên ghi desktop vừa chuyển tới (Super+1 / 2 / 3) cũng là một bảng như vậy.
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
@@ -8,6 +8,7 @@ use ui_kit::retained::{Damage, Node, NodePainter, Rect};
 use ui_kit::palette::{accent, FG, MUTED, RED, SURFACE, TRACK, YELLOW};
 
 use crate::ui::bar::Fonts;
+use crate::ui::desktop_tabs::{self, DeskTab, PILL_TALL, PILL_W};
 use crate::ui::glyphs::{I_MIC, I_MIC_OFF, I_MUSIC, I_MUTED, I_SUN, volume_icon};
 
 /// Cỡ bảng (pixel logic) và bo góc.
@@ -33,6 +34,8 @@ pub enum Osd {
     Media { icon: &'static str, title: String, subtitle: String },
     /// Máy không có thứ để chỉnh (không có loa, màn hình không chỉnh được độ sáng).
     Unavailable { icon: &'static str, text: &'static str },
+    /// Vừa chuyển sang desktop này (1, 2, 3).
+    Desk(u8),
 }
 
 impl Osd {
@@ -102,6 +105,10 @@ pub enum Part {
     Percent { text: String, color: Rgb },
     /// Một dòng chữ bắt đầu sau biểu tượng, giữa `cy` (dài thì cắt bớt).
     Line { text: String, size: f32, color: Rgb, cy: f32 },
+    /// Một trong ba tab desktop.
+    Desk { tab: DeskTab, active: bool },
+    /// "Desktop N" sau ba tab.
+    DeskName(u8),
 }
 
 /// Bảng mức đã vẽ: ảnh (chưa bo góc; xem [`crate::ui::popup_argb`]) và các phần trên nó.
@@ -113,6 +120,9 @@ const LEVEL_X1: f32 = WIDTH - 64.0;
 const TEXT_X: f32 = 54.0;
 const TEXT_END: f32 = WIDTH - 20.0;
 const CY: f32 = HEIGHT / 2.0;
+/// Ba tab desktop, và chữ sau chúng.
+const DESK_AT: (f32, f32) = (13.0, (HEIGHT - PILL_TALL) / 2.0);
+const DESK_NAME_X: f32 = DESK_AT.0 + PILL_W + 19.0;
 
 fn put(c: &mut Vec<Node<Part>>, rect: Rect, part: Part) {
     c.push(Node { rect, props: part });
@@ -123,6 +133,14 @@ pub fn compose(osd: &Osd) -> Vec<Node<Part>> {
     let mut c = Vec::new();
     let icon_rect = Rect::new(4.0, 0.0, TEXT_X - 6.0, HEIGHT);
     let text_rect = Rect::new(TEXT_X, 0.0, WIDTH - TEXT_X, HEIGHT);
+    if let Osd::Desk(desk) = *osd {
+        for tab in desktop_tabs::pill() {
+            let (x0, x1) = tab.pill_span(DESK_AT.0);
+            put(&mut c, Rect::new(x0, DESK_AT.1, x1 - x0, PILL_TALL), Part::Desk { tab, active: tab.d == desk });
+        }
+        put(&mut c, Rect::new(DESK_NAME_X, 0.0, WIDTH - DESK_NAME_X, HEIGHT), Part::DeskName(desk));
+        return c;
+    }
     if let Osd::Media { icon, title, subtitle } = osd {
         put(&mut c, icon_rect, Part::Icon { icon, size: 18.0, color: FG });
         let lines = [(title, 14.0, FG), (subtitle, 12.0, MUTED)];
@@ -141,7 +159,7 @@ pub fn compose(osd: &Osd) -> Vec<Node<Part>> {
         Osd::Mic { muted: true } => (I_MIC_OFF, None, true, Some("Microphone muted".into())),
         Osd::Mic { muted: false } => (I_MIC, None, false, Some("Microphone on".into())),
         Osd::Unavailable { icon, text } => (icon, None, true, Some((*text).into())),
-        Osd::Media { .. } => unreachable!("dựng ở trên"),
+        Osd::Media { .. } | Osd::Desk(_) => unreachable!("dựng ở trên"),
     };
     put(&mut c, icon_rect, Part::Icon { icon, size: 20.0, color: if muted { MUTED } else { FG } });
     match (level, text) {
@@ -193,6 +211,10 @@ fn draw_part(fonts: &mut Fonts, p: &mut NodePainter<()>, part: &Part) {
         Part::Line { text, size, color, cy } => {
             let text = p.fit_trimmed(r, text, *size, TEXT_END - TEXT_X);
             p.text_mid(r, &text, *size, TEXT_X, *cy, *color);
+        }
+        Part::Desk { tab, active } => tab.draw_pill(p, r, DESK_AT, *active, false),
+        Part::DeskName(desk) => {
+            p.text_mid(r, &format!("Desktop {desk}"), 18.0, DESK_NAME_X, CY, FG);
         }
     }
 }
@@ -265,6 +287,10 @@ mod tests {
             media("mpv", ""),
             Osd::no_backlight(),
             Osd::Volume { level: 0.05, muted: false },
+            Osd::Desk(1),
+            Osd::Desk(2),
+            Osd::Desk(3),
+            Osd::Desk(1),
         ];
         for k in [1.0, 1.25, 1.5, 2.0] {
             let mut drawn = draw(&mut fonts, &steps[0], k);
@@ -273,5 +299,14 @@ mod tests {
                 assert!(drawn.canvas.pixels == draw(&mut fonts, osd, k).canvas.pixels, "{osd:?} ở tỉ lệ {k}");
             }
         }
+    }
+
+    /// Chuyển desktop liên tiếp: chỉ vẽ lại hai tab và tên desktop.
+    #[test]
+    fn desktop_pill_redraws_two_tabs_and_the_name() {
+        let Some(mut fonts) = Fonts::load() else { return };
+        let mut drawn = draw(&mut fonts, &Osd::Desk(1), 1.25);
+        let damage = update(&mut fonts, &mut drawn, &Osd::Desk(3), 1.25);
+        assert!(matches!(&damage, Damage::Rects(r) if r.len() == 3), "{damage:?}");
     }
 }

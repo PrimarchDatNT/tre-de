@@ -29,6 +29,8 @@ pub enum Action {
     Resize(Direction),
     /// Desktop 2: ô đang chọn tạm chiếm cả vùng (bấm lại để về như cũ). Desktop 3: phóng to / thôi.
     Zoom,
+    /// Ẩn / hiện thanh bar trên cả ba desktop: cửa sổ dùng hết màn hình (`state::geometry::toggle_bar`).
+    ToggleBar,
     Arrow(Direction),
     /// Alt+Tab (`1`) / Alt+Shift+Tab (`-1`): cửa sổ dùng gần nhất trên desktop đang xem.
     Switch(isize),
@@ -70,6 +72,7 @@ pub enum Action {
 /// | `Shift+mũi tên` | Desktop 2: đổi chỗ với ô bên cạnh. Desktop 3: xếp nửa trái/phải, phóng to, một phần tư |
 /// | `Ctrl+mũi tên` | Desktop 2: đổi cỡ ô đang chọn (dời khe theo mũi tên) |
 /// | `F` | Desktop 2: ô đang chọn tạm chiếm cả vùng, bấm lại để về. Desktop 3: phóng to / thôi |
+/// | `Shift+F` | Ẩn / hiện thanh bar: cả ba desktop dùng hết màn hình |
 /// | `R` | Chia đều các ô |
 /// | `T` | Desktop 2: đổi kiểu chia: thông minh / cột chính + phụ |
 /// | `P` | Đổi chế độ màn hình khi cắm nhiều màn hình: mở rộng → soi gương → chỉ màn hình chính → chỉ màn hình ngoài |
@@ -116,6 +119,7 @@ fn binding(sym: Option<u32>, shift: bool, ctrl: bool) -> Option<Action> {
         keysyms::KEY_v => Action::Clipboard,
         keysyms::KEY_w | keysyms::KEY_q => Action::Close,
         keysyms::KEY_m => Action::Move,
+        keysyms::KEY_f if shift => Action::ToggleBar,
         keysyms::KEY_f => Action::Zoom,
         keysyms::KEY_r => Action::Equalize,
         keysyms::KEY_t => Action::TogglePolicy,
@@ -222,6 +226,8 @@ mod tests {
         assert_eq!(classify(&cyrillic, false), Some(Action::Close));
         assert_eq!(classify(&KeyCombo { held: true, ..key(keysyms::KEY_v) }, false), Some(Action::Clipboard));
         assert_eq!(classify(&KeyCombo { held: true, ..key(keysyms::KEY_f) }, false), Some(Action::Zoom));
+        assert_eq!(classify(&KeyCombo { held: true, shift: true, ..key(keysyms::KEY_f) }, false), Some(Action::ToggleBar));
+        assert_eq!(classify(&KeyCombo { shift: true, ..key(keysyms::KEY_f) }, false), None, "F hoa là của app");
         assert_eq!(classify(&KeyCombo { held: true, ..key(keysyms::KEY_t) }, false), Some(Action::TogglePolicy));
         assert_eq!(classify(&KeyCombo { held: true, ..key(keysyms::KEY_p) }, false), Some(Action::DisplayMode), "Super+P đổi chế độ màn hình");
         let shift_left = KeyCombo { held: true, shift: true, ..key(keysyms::KEY_Left) };

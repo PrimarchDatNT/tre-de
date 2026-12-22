@@ -78,6 +78,18 @@ fn slant(style: DesktopTabs) -> Option<Slant> {
     })
 }
 
+/// Viên ba tab đứng riêng, ngoài thanh bar (viên hiện khi bấm Super+1 / 2 / 3, đầu bảng gộp): kiểu
+/// `Strip`, phóng to chừng này.
+const PILL_ZOOM: f32 = 4.0 / 3.0;
+/// Cỡ viên đó.
+pub const PILL_W: f32 = 3.0 * 36.0 * PILL_ZOOM;
+pub const PILL_TALL: f32 = PILL_H * PILL_ZOOM;
+
+/// Ba tab của viên đứng riêng.
+pub fn pill() -> [DeskTab; 3] {
+    layout(DesktopTabs::Strip, |_, _| 0.0).0
+}
+
 /// Một tab.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DeskTab {
@@ -142,6 +154,20 @@ impl DeskTab {
                 (self.x + left, y, self.w + right - left, ROW)
             })
             .collect()
+    }
+
+    /// Tab của viên đứng riêng có góc trên trái ở (`x`, `y`): vùng vẽ (ngang, dọc) kể cả phần mép nghiêng.
+    pub fn pill_span(&self, x: f32) -> (f32, f32) {
+        let (x0, x1) = self.span();
+        let at = |v: f32| x + ((v - pill()[0].x) * PILL_ZOOM).clamp(0.0, PILL_W);
+        (at(x0), at(x1))
+    }
+
+    /// Vẽ tab của viên đứng riêng có góc trên trái ở (`x`, `y`).
+    pub fn draw_pill(&self, p: &mut Painter, r: &mut Renderer, (x, y): (f32, f32), active: bool, hovered: bool) {
+        let k = p.scale * PILL_ZOOM;
+        let mut zoomed = Painter::new(p.canvas, k);
+        self.draw(&mut zoomed, r, (x / PILL_ZOOM - pill()[0].x, y / PILL_ZOOM - PILL_Y), active, hovered);
     }
 
     /// Vẽ tab vào thanh bar có góc trên trái ở (`ox`, `oy`). `r`: font giao diện.

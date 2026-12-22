@@ -15,6 +15,8 @@
 //! - Menu ứng dụng (nút `+`, hoặc phím Super bấm một mình — compositor báo qua IPC): bề mặt lớp
 //!   Overlay giữ bàn phím, kèm bề mặt trong suốt phủ màn hình để bấm ra ngoài là đóng. App được
 //!   compositor chạy (lệnh IPC `Launch`), để nó là con của compositor như mọi app khác.
+//! - Thanh bar đang ẩn (Super+Shift+F, hay cửa sổ toàn màn hình che nó) thì phím Super mở bảng gộp giữa màn
+//!   hình (`hub.rs`): chọn desktop, menu ứng dụng, trung tâm điều khiển trong một bề mặt.
 //! - Màn hình tỉ lệ cao: compositor báo tỉ lệ lẻ qua wp_fractional_scale, vẽ ảnh đúng số pixel thật
 //!   rồi dùng viewport đặt cỡ logic. Không có hai giao thức đó thì dùng tỉ lệ nguyên.
 //! - Lịch sử clipboard (`clipboard.rs`, như Klipper): trình quản lý clipboard qua ext-data-control;
@@ -25,7 +27,9 @@ mod apps_menu;
 mod clipboard;
 mod controls;
 mod display;
+mod hub;
 mod media;
+mod nav;
 mod picker;
 mod surfaces;
 mod wayland;
@@ -40,7 +44,7 @@ use smithay_client_toolkit::compositor::CompositorState;
 use smithay_client_toolkit::output::OutputState;
 use smithay_client_toolkit::reexports::calloop::channel;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
+use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle, RegistrationToken};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::protocol::{wl_keyboard, wl_pointer};
@@ -69,7 +73,8 @@ use crate::model::apps::App;
 use crate::services::apps as app_files;
 use crate::ui::bar::{Fonts, HEIGHT, Hit, Region};
 use crate::services::icons::IconFinder;
-use crate::ui::launcher::Launcher;
+use crate::ui::hub::{HeadHit, Hub};
+use crate::ui::launcher::{self, Launcher};
 use crate::services::mpris::{self, Mpris};
 use crate::model::player::Player;
 use crate::ui::osd::Osd;
@@ -98,6 +103,8 @@ const PANEL_RIGHT: i32 = 8;
 
 /// Bảng mức hiện bao lâu sau lần bấm phím cuối (như KDE).
 const OSD_TIMEOUT: Duration = Duration::from_millis(1800);
+/// Viên ghi desktop (Super+1 / 2 / 3) hiện bao lâu sau lần bấm cuối.
+const DESK_PILL_TIMEOUT: Duration = Duration::from_secs(1);
 /// Cửa sổ chọn chế độ hiển thị (Super+P) tự ẩn sau chừng này; bấm Super+P lần nữa thì kéo dài.
 const PICKER_TIMEOUT: Duration = Duration::from_secs(6);
 /// Sau lần bấm phím cuối chừng này, mới tin lại mức đọc từ máy (đọc giữa chừng có thể là mức cũ).
@@ -113,6 +120,8 @@ struct LauncherView {
     /// Bề mặt trong suốt phủ màn hình: bấm vào là đóng menu.
     catcher: LayerSurface,
     catcher_viewport: Option<WpViewport>,
+    /// Lần vẽ gần nhất và ảnh BGRA đã bo góc gửi compositor (như bảng điều khiển).
+    frame: Option<(launcher::Drawn, Vec<u8>)>,
 }
 
 /// Bảng mức (OSD) đang hiện.
@@ -121,8 +130,6 @@ struct OsdView {
     viewport: Option<WpViewport>,
     configured: bool,
     shown: Osd,
-    /// Ẩn lúc này.
-    until: Instant,
     /// Lần vẽ gần nhất và ảnh BGRA đã bo góc gửi compositor.
     frame: Option<(crate::ui::osd::Drawn, Vec<u8>)>,
 }
@@ -139,11 +146,26 @@ struct PickerView {
     until: Instant,
 }
 
-/// Trung tâm điều khiển đang mở.
+/// Bàn phím đang ở khung nào của bảng gộp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Zone {
+    Apps,
+    Head(HeadHit),
+    /// Cột bên phải; nút đang chọn ở `Ui::focus`.
+    Column,
+}
+
+/// Trang, nút đang chọn của cột bên phải ở một lần vẽ bảng gộp (để biết lúc nào phải cuộn).
+type HubShown = (panel::Page, panel::ClipView, usize, Option<panel::PanelHit>);
+
+/// Trung tâm điều khiển (hay bảng gộp) đang mở.
 struct PanelView {
     layer: LayerSurface,
     viewport: Option<WpViewport>,
     configured: bool,
+    /// Bảng gộp giữa màn hình: ảnh ở `Bar::hub`, không ở `frame`; `drawn`: bề mặt đã có ảnh.
+    hub: bool,
+    drawn: bool,
     /// Bề rộng, chiều cao đang xin compositor (pixel logic).
     width: u32,
     height: u32,
@@ -204,9 +226,21 @@ struct Bar {
     tray_menu: Option<(String, Vec<MenuItem>)>,
     tray_scroll: ScrollAcc,
 
+    /// Ảnh của bảng gộp: giữ lại khi đóng, lần mở sau chỉ vẽ phần đổi. Thanh bar hiện lại thì bỏ.
+    hub: Option<Hub>,
+    hub_shown: Option<HubShown>,
+    zone: Zone,
+    /// Chỗ rê chuột ở đầu bảng gộp.
+    head_hover: Option<HeadHit>,
+    /// Bảng đang được dùng bằng bàn phím (`nav.rs`): bấm chuột thì thôi, để không hiện khung chọn.
+    keyboard_nav: bool,
+    /// Chỗ bàn phím sẽ dừng ở lần vẽ kế tiếp, và vùng của nút đang chọn ở lần vẽ gần nhất.
+    goal: Option<nav::Goal>,
+    focus_at: Option<PRegion>,
+
     osd: Option<OsdView>,
-    /// Đang có hẹn giờ ẩn bảng mức.
-    osd_timer: bool,
+    /// Hẹn giờ ẩn bảng mức.
+    osd_timer: Option<RegistrationToken>,
     picker: Option<PickerView>,
     /// Đang có hẹn giờ ẩn cửa sổ chọn chế độ hiển thị.
     picker_timer: bool,
@@ -230,7 +264,7 @@ struct Bar {
     apps: Vec<App>,
     app_counts: HashMap<String, u32>,
     /// Biểu tượng app đã đọc theo tên (`None`: không tìm thấy).
-    app_icons: HashMap<String, Option<Icon>>,
+    app_icons: launcher::Icons,
     /// Luồng nền tìm trước biểu tượng menu (`warm_menu_icons`, một lần): đã bắt đầu chưa, mã luồng khi
     /// đang chạy (0: chưa chạy hoặc đã xong), file ảnh nó tìm ra theo tên, và bộ tìm nó gửi về lúc xong.
     menu_icons_warming: bool,
@@ -368,7 +402,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         tray_menu: None,
         tray_scroll: ScrollAcc::default(),
         osd: None,
-        osd_timer: false,
+        hub: None,
+        hub_shown: None,
+        zone: Zone::Apps,
+        head_hover: None,
+        keyboard_nav: false,
+        goal: None,
+        focus_at: None,
+        osd_timer: None,
         picker: None,
         picker_timer: false,
         picker_wanted: false,
@@ -425,16 +466,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if state.focused != bar.state.focused || state.desk != bar.state.desk {
                         bar.reveal_focused = true;
                     }
-                    // Màu nhấn vừa đổi (ở trang Accent color của bar này hay bar khác): bar, bảng, bảng
-                    // mức tự vẽ lại cả theo màu mới; menu ứng dụng vẽ lại ở đây.
-                    let accent = ui_kit::palette::parse_hex(&state.accent);
-                    let accent_changed = accent.is_some_and(|c| c != ui_kit::palette::accent());
-                    if let Some(c) = accent {
+                    // Màu nhấn vừa đổi (ở trang Accent color của bar này hay bar khác): lần dựng sau vẽ
+                    // lại cả theo màu mới.
+                    if let Some(c) = ui_kit::palette::parse_hex(&state.accent) {
                         ui_kit::palette::set_accent(c);
                     }
+                    let hidden_changed = state.bar_hidden != bar.state.bar_hidden;
                     bar.state = state;
-                    if accent_changed {
-                        bar.draw_launcher();
+                    if hidden_changed {
+                        bar.bar_hidden_changed();
                     }
                 }
                 channel::Event::Msg(FromCompositor::Key(press)) => bar.media_key(press),
@@ -443,6 +483,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ipc::BarSurface::Clipboard => bar.toggle_clipboard(),
                     // Super+P: mở (hoặc làm mới) cửa sổ chọn chế độ, không đóng như hai cái trên.
                     ipc::BarSurface::DisplayPicker => bar.show_picker(),
+                    ipc::BarSurface::Desktops => bar.show_desk_pill(),
                 },
                 channel::Event::Msg(FromCompositor::Outputs(outputs)) => bar.outputs_received(outputs),
                 channel::Event::Msg(FromCompositor::Configure(result)) => bar.configure_received(result),
@@ -524,13 +565,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .map_err(|e| e.error)?;
 
-    // Thanh bar, trung tâm điều khiển và bảng mức dựng lại sau mỗi loạt sự kiện (một lần cho cả loạt:
+    // Thanh bar, menu ứng dụng, trung tâm điều khiển và bảng mức dựng lại sau mỗi loạt sự kiện (một lần cho cả loạt:
     // kéo thanh trượt sinh ra nhiều sự kiện rê chuột mỗi khung) và chỉ vẽ lại phần đổi; các handler
     // chỉ đổi state.
     while !bar.exit {
         event_loop.dispatch(None, &mut bar)?;
         // Biểu tượng tab: thanh bar và trang Windows của bảng cùng đọc, nạp trước khi dựng cả hai.
         bar.load_tab_icons();
+        bar.render_launcher();
         bar.render_panel();
         bar.render_bar();
         bar.render_osd();

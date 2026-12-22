@@ -83,7 +83,17 @@ impl Comp {
     pub fn run_action(&mut self, action: Action) {
         let out = self.usable_rect();
         match action {
-            Action::Desk(d) => self.desks.set_desk(d),
+            Action::Desk(d) => {
+                self.desks.set_desk(d);
+                // Xếp trước (bar nhận desktop mới), rồi mới bảo bar hiện viên nhỏ ghi desktop đó.
+                self.arrange();
+                self.send_toggle(ipc::BarSurface::Desktops);
+                return;
+            }
+            Action::ToggleBar => {
+                self.toggle_bar();
+                return;
+            }
             Action::Terminal => spawn_terminal(&mut *self.launcher, self.config.terminal.as_deref()),
             Action::Taskman => {
                 // Đang mở (kể cả đang thu nhỏ hay đang treo): đưa cửa sổ đó ra trước. tre-taskman chỉ

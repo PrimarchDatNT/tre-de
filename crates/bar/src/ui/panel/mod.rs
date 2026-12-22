@@ -13,6 +13,10 @@
 //!   bằng bấm phải vào nút ở hai đầu dải tab (`windows.rs`).
 //! - Menu của một tab (bấm phải vào tab, bung ngay dưới tab, hẹp hơn bảng): tên, tiêu đề cửa sổ,
 //!   chuyển sang desktop khác, thu nhỏ, đóng (`tab_menu.rs`).
+//! - Trang Calendar: lịch tháng, chỉ có trong bảng gộp khi không có thanh bar (`ui::hub`), nơi trang chính
+//!   không đủ chỗ cho lịch.
+//!
+//! Đi bằng bàn phím: `Ui::focus` là chỗ đang chọn, vẽ khung quanh nó; đường đi giữa các chỗ ở `ui::focus`.
 //!
 //! Như Compose: [`compose`] dựng bảng từ state thành danh sách [`Part`] (props và vùng vẽ của từng
 //! phần, chưa vẽ gì); [`draw_frame`] vẽ cả, [`update_frame`] chỉ vẽ lại phần có props đổi hay có chỗ
@@ -34,7 +38,7 @@ mod windows;
 use chrono::NaiveDate;
 use textrender::{Renderer, Rgb};
 use ui_kit::palette::{accent, LINE, MUTED, RED, SURFACE};
-use ui_kit::retained::{Damage, Node, NodePainter, Rect};
+use ui_kit::retained::{Damage, Node, NodePainter, Pointer, Rect};
 use ui_kit::{Icon, Region};
 
 use crate::model::display::{Mode, Resolution};
@@ -79,6 +83,8 @@ pub enum Page {
     Windows,
     /// Menu của tab cửa sổ `Ui::tab_menu`.
     TabMenu,
+    /// Lịch tháng, trong bảng gộp.
+    Calendar,
 }
 
 impl Page {
@@ -141,9 +147,9 @@ impl Power {
 
     pub(super) fn confirm_text(self) -> &'static str {
         match self {
-            Power::Logout => "Click again to log out",
-            Power::Reboot => "Click again to restart",
-            _ => "Click again to shut down",
+            Power::Logout => "Press again to log out",
+            Power::Reboot => "Press again to restart",
+            _ => "Press again to shut down",
         }
     }
 }
@@ -256,6 +262,8 @@ pub struct Ui {
     /// Lệch bao nhiêu tháng so với tháng hiện tại.
     pub month: i32,
     pub hover: Option<PanelHit>,
+    /// Chỗ đang chọn bằng bàn phím; `None` tới khi người dùng bấm mũi tên hay Tab.
+    pub focus: Option<PanelHit>,
     /// Đang nhập mật khẩu cho mạng này, và số ký tự đã gõ (mật khẩu không bao giờ vào phần vẽ).
     pub password: Option<(String, usize)>,
     /// Nút nguồn đang chờ bấm lần hai.
@@ -290,8 +298,17 @@ pub struct Ui {
     pub accent_input: Option<String>,
 }
 
+impl Ui {
+    /// Chỗ người dùng đang trỏ, bằng chuột và bằng bàn phím.
+    pub fn pointer(&self) -> Pointer<PanelHit> {
+        Pointer { hover: self.hover, focus: self.focus }
+    }
+}
+
 /// Dữ liệu khác của bảng ngoài trạng thái máy, khay, trình phát nhạc.
 pub struct Extra<'a> {
+    /// Bảng nằm trong bảng gộp, phần thân cao chừng này (pixel logic).
+    pub body: Option<f32>,
     pub clip: &'a crate::model::clipboard::History,
     /// Compositor có ext-data-control (bar đọc được clipboard).
     pub clip_available: bool,
@@ -538,20 +555,21 @@ pub fn compose(
         Page::Accent => accent::accent_page(&mut c, ui, extra.state.desktop_tabs),
         Page::Windows => windows::windows_page(&mut c, extra.state, extra.names, extra.icons),
         Page::TabMenu => tab_menu::tab_menu(&mut c, extra, ui),
+        Page::Calendar => main_page::calendar_page(&mut c, sys, extra, ui, today),
     };
     Composed { nodes: c, width: ui.page.width(), height: y.ceil() }
 }
 
-/// Vẽ cả bảng; `hover`: chỗ đang rê chuột.
-pub fn draw_frame(fonts: &mut Fonts, composed: Composed, scale: f32, hover: Option<PanelHit>) -> Frame {
+/// Vẽ cả bảng; `at`: chỗ đang rê chuột, chỗ đang chọn bằng bàn phím.
+pub fn draw_frame(fonts: &mut Fonts, composed: Composed, scale: f32, at: Pointer<PanelHit>) -> Frame {
     let size = composed.size(scale);
-    Frame::new(composed.nodes, size, scale, SURFACE, hover, |p, part| draw_part(fonts, p, part))
+    Frame::new(composed.nodes, size, scale, SURFACE, at, |p, part| draw_part(fonts, p, part))
 }
 
 /// Đưa ảnh đang hiện `frame` về bảng vừa dựng: chỉ vẽ lại phần đổi.
-pub fn update_frame(fonts: &mut Fonts, frame: &mut Frame, composed: Composed, scale: f32, hover: Option<PanelHit>) -> Damage {
+pub fn update_frame(fonts: &mut Fonts, frame: &mut Frame, composed: Composed, scale: f32, at: Pointer<PanelHit>) -> Damage {
     let size = composed.size(scale);
-    frame.update(composed.nodes, size, scale, hover, |p, part| draw_part(fonts, p, part))
+    frame.update(composed.nodes, size, scale, at, |p, part| draw_part(fonts, p, part))
 }
 
 /// Vẽ một phần. Chỉ đọc props của nó (và màu nhấn).
@@ -645,34 +663,55 @@ mod tests {
         NaiveDate::from_ymd_opt(2026, 12, 11).unwrap()
     }
 
+    /// Chạy `f` cho mọi trang mẫu, mỗi luồng một trang (mỗi trang vài trăm lần vẽ).
+    fn each_page(f: impl Fn(&'static str, &mut Fonts) + Sync) {
+        if Fonts::load().is_none() {
+            return;
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()).min(PAGES.len()) {
+                s.spawn(|| {
+                    let mut fonts = Fonts::load().expect("vừa nạp được");
+                    while let Some(page) = PAGES.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        f(page, &mut fonts);
+                    }
+                });
+            }
+        });
+    }
+
     /// Mọi phần chỉ vẽ trong vùng của nó (điều kiện để vẽ lại riêng một phần ra đúng): vẽ riêng từng phần
-    /// lên ảnh trống, không rê chuột và rê vào từng chỗ nó hỏi; ngoài vùng của nó phải còn nguyên nền.
+    /// lên ảnh trống, không trỏ vào đâu, rê chuột vào từng chỗ nó hỏi, chọn từng nút của nó bằng bàn phím;
+    /// ngoài vùng của nó phải còn nguyên nền.
     #[test]
     fn parts_draw_inside_their_rect() {
-        let Some(mut fonts) = Fonts::load() else { return };
-        for page in PAGES {
+        each_page(|page, fonts| {
             let sample = Sample::new(page);
             for scale in SCALES {
-                let composed = sample.compose(&mut fonts, today(), scale);
+                let composed = sample.compose(fonts, today(), scale);
                 let (w, h) = composed.size(scale);
                 for node in &composed.nodes {
                     let px = PixelRect::cover(node.rect, scale, w, h);
-                    let mut hovers = vec![None];
+                    let mut spots = vec![Pointer { hover: None, focus: None }];
                     let mut i = 0;
-                    while i < hovers.len() {
-                        let mut canvas = textrender::Canvas::new(w, h, SURFACE);
-                        let mut p = PanelPainter::new(&mut canvas, scale, hovers[i]);
-                        draw_part(&mut fonts, &mut p, &node.props);
+                    while i < spots.len() {
                         if i == 0 {
-                            hovers.extend(p.asked().iter().map(|hit| Some(*hit)));
+                            let mut canvas = textrender::Canvas::new(w, h, SURFACE);
+                            let mut p = PanelPainter::new(&mut canvas, scale, None);
+                            draw_part(fonts, &mut p, &node.props);
+                            spots.extend(p.asked().iter().map(|hit| Pointer { hover: Some(*hit), focus: None }));
+                            spots.extend(p.regions().iter().map(|r| Pointer { hover: None, focus: Some(r.hit) }));
                         }
+                        let alone = Frame::new(vec![node.clone()], (w, h), scale, SURFACE, spots[i], |p, part| draw_part(fonts, p, part));
+                        let canvas = &alone.canvas;
                         for y in 0..h as i32 {
                             for x in 0..w as i32 {
                                 let o = (y as usize * w as usize + x as usize) * 3;
                                 assert!(
                                     px.contains(x, y) || canvas.pixels[o..o + 3] == SURFACE,
-                                    "trang {page}, tỉ lệ {scale}, chuột ở {:?}: {:?} vẽ ra ngoài vùng {px:?} tại ({x}, {y})",
-                                    hovers[i],
+                                    "trang {page}, tỉ lệ {scale}, {:?}: {:?} vẽ ra ngoài vùng {px:?} tại ({x}, {y})",
+                                    spots[i],
                                     node.props
                                 );
                             }
@@ -681,7 +720,7 @@ mod tests {
                     }
                 }
             }
-        }
+        });
     }
 
     /// Vẽ `before` cả bảng rồi đưa về `after` bằng [`update_frame`]: ảnh, ảnh BGRA bo góc và vùng bấm
@@ -690,10 +729,10 @@ mod tests {
         let mut frame = before.clone();
         let mut argb = crate::ui::popup_argb(&frame.canvas, scale, RADIUS);
         let composed = after.compose(fonts, today(), scale);
-        let damage = update_frame(fonts, &mut frame, composed, scale, after.ui.hover);
+        let damage = update_frame(fonts, &mut frame, composed, scale, after.ui.pointer());
         crate::ui::refresh_popup_argb(&frame.canvas, &damage, scale, RADIUS, &mut argb);
         let composed = after.compose(fonts, today(), scale);
-        let full = draw_frame(fonts, composed, scale, after.ui.hover);
+        let full = draw_frame(fonts, composed, scale, after.ui.pointer());
         assert!(frame.canvas.pixels == full.canvas.pixels, "{what} ở tỉ lệ {scale}: ảnh khác vẽ cả bảng");
         assert!(argb == crate::ui::popup_argb(&full.canvas, scale, RADIUS), "{what} ở tỉ lệ {scale}: BGRA khác");
         assert_eq!(frame.regions(), full.regions(), "{what} ở tỉ lệ {scale}: vùng bấm");
@@ -703,26 +742,39 @@ mod tests {
     /// Rê chuột vào từng vùng bấm của mọi trang: chỉ vẽ lại vài phần, ra đúng như vẽ cả bảng.
     #[test]
     fn hover_redraw_matches_full_draw() {
-        let Some(mut fonts) = Fonts::load() else { return };
-        for page in PAGES {
+        each_page(|page, fonts| {
             let base = Sample::new(page);
             for scale in SCALES {
-                let composed = base.compose(&mut fonts, today(), scale);
-                let frame = draw_frame(&mut fonts, composed, scale, base.ui.hover);
+                let composed = base.compose(fonts, today(), scale);
+                let frame = draw_frame(fonts, composed, scale, base.ui.pointer());
                 let mut hits: Vec<PanelHit> = Vec::new();
                 for r in frame.regions() {
                     if !hits.contains(&r.hit) {
                         hits.push(r.hit);
                     }
                 }
-                for hover in hits.into_iter().map(Some).chain([None]) {
+                for hover in hits.iter().copied().map(Some).chain([None]) {
                     let mut after = base.clone();
                     after.ui.hover = hover;
-                    let damage = check(&mut fonts, &frame, &after, scale, &format!("trang {page}, rê chuột {hover:?}"));
+                    let damage = check(fonts, &frame, &after, scale, &format!("trang {page}, rê chuột {hover:?}"));
                     assert!(damage != Damage::Full, "trang {page}, rê chuột {hover:?}: vẽ lại cả bảng");
                 }
+                // Đi bằng bàn phím từ nút đầu sang từng nút: chỉ hai nút đó được vẽ lại.
+                let mut from = base.clone();
+                from.ui.focus = hits.first().copied();
+                let composed = from.compose(fonts, today(), scale);
+                let frame = draw_frame(fonts, composed, scale, from.ui.pointer());
+                for hit in hits {
+                    let mut after = from.clone();
+                    after.ui.focus = Some(hit);
+                    let damage = check(fonts, &frame, &after, scale, &format!("trang {page}, chọn {hit:?}"));
+                    assert!(!matches!(&damage, Damage::Full), "trang {page}, chọn {hit:?}: vẽ lại cả bảng");
+                    if let Damage::Rects(r) = damage {
+                        assert!(r.len() <= 2, "trang {page}, chọn {hit:?}: vẽ lại {} phần", r.len());
+                    }
+                }
             }
-        }
+        });
     }
 
     /// Đổi state thường gặp (kéo thanh trượt, tắt tiếng, chọn mục, gõ…): ra đúng như vẽ cả bảng; thanh
@@ -755,7 +807,7 @@ mod tests {
             after(&mut b);
             for scale in SCALES {
                 let composed = a.compose(&mut fonts, today(), scale);
-                let frame = draw_frame(&mut fonts, composed, scale, a.ui.hover);
+                let frame = draw_frame(&mut fonts, composed, scale, a.ui.pointer());
                 let damage = check(&mut fonts, &frame, &b, scale, &format!("trang {page}"));
                 if slider {
                     assert!(matches!(&damage, Damage::Rects(r) if r.len() == 1), "trang {page}: thanh trượt vẽ lại {damage:?}");

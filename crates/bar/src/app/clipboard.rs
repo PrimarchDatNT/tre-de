@@ -394,9 +394,12 @@ impl Bar {
         self.open_panel(&qh);
         self.open_clipboard_page();
         self.ui.direct = !was_open;
+        // Trong bảng gộp: gõ là tìm trong lịch sử, không phải tìm app.
+        self.zone = super::Zone::Column;
     }
 
     pub(super) fn open_clipboard_page(&mut self) {
+        self.leave_page();
         self.ui.page = Page::Clipboard;
         self.ui.clip_query.clear();
         self.ui.clip_selected = 0;

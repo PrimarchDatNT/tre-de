@@ -13,7 +13,11 @@ kiện rê chuột. Vụ thanh âm lượng lag trên HP (0.44.1) cho thấy:
   (`damage_buffer`). Sau mỗi `dispatch` app gọi `render_panel`, `render_bar`, `render_osd`; handler chỉ
   đổi state, không gọi vẽ, không khai báo phần nào cần vẽ: state đọc ở hai chỗ (nhiệt độ Night Light ở
   thanh trượt lẫn dòng "On · 4500K") nằm trong props của cả hai phần nên tự vẽ lại cả hai. Menu ứng
-  dụng (launcher) và cửa sổ Super+P vẫn vẽ cả, gọi tay.
+  dụng (`launcher`, từ 0.66.0) cũng vậy; chỉ còn cửa sổ Super+P vẽ cả, gọi tay.
+- **Bảng gộp (`ui::hub`, 0.66.0) ghép ba khung, không vẽ lại chúng.** Đầu bảng, danh sách app, cột điều
+  khiển mỗi thứ một `Frame` như khi đứng riêng; `Hub::render` chỉ chép các vùng vừa vẽ lại vào ảnh chung.
+  Ảnh giữ lại sau khi đóng và được vẽ sẵn 0,4 giây sau khi thanh bar ẩn, nên bấm Super chỉ vẽ phần khác
+  lần trước. Thanh bar đang ẩn thì `render_bar` không làm gì.
 - **Dựng chạy sau mỗi loạt sự kiện nên phải rẻ:** thứ tính đắt từ state thì nhớ lại (`remember` của
   Compose), đừng tính lại mỗi lần dựng. Đã làm: chữ bỏ dấu và mã QR của mục clipboard
   (`model::clipboard::Memo`; lọc 20 mục 512 KB 50 ms → 0,2 ms), bề rộng chữ thanh bar đo
@@ -38,6 +42,21 @@ Test `parts_draw_inside_their_rect` bắt phần vẽ tràn vùng; `hover_redraw
 `state_redraw_matches_full_draw` bắt phần đọc thứ không có trong props (thêm ca cho state mới vào test
 sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `--preview-panel` và test). Thanh bar
 (`ui::bar`, mẫu `tests::Sample`) có ba test cùng tên; bảng mức có `update_matches_full_draw`.
+
+## Bàn phím trong bảng (0.66.0)
+
+- **Nút mới tự đi tới được bằng phím.** `ui::focus` tính đường đi (mũi tên, Tab, chỗ vào trang) từ danh
+  sách vùng bấm của lần vẽ gần nhất; không khai thứ tự ở đâu. Vẽ nút bằng `p.button(..)` (hay `p.ring` cho
+  hình khác) thì có luôn vùng bấm lẫn khung chọn. Chỉ phải sửa `ui::focus` khi: nút nhỏ nằm trong ô khác
+  (`is_stop`, và cho nó một phím ở `space` / `delete`), nút thuộc khối Tab mới (`block`), trang mới
+  (`origin`: lùi về ô nào). Test `every_button_is_reachable` bắt nút không phím nào tới được.
+- **Trang chưa vẽ thì chưa biết có nút nào:** handler ghi `Bar::goal`, `settle_focus` chọn chỗ dừng sau lần
+  dựng đầu rồi dựng lại lần hai (hai lần vẽ phần đổi, không phải hai lần vẽ cả). Nút đang chọn biến mất
+  (đóng cửa sổ, xoá mục) thì sang nút gần chỗ đó nhất.
+- Phím lặp (`repeat`) không được bấm nút: giữ Enter trên nút tắt máy sẽ thành bấm hai lần.
+- Thử cả phiên không cần máy thật: `Xvfb` + `xdotool`, chạy `compositor --mod super --bar target/release/bar`
+  với `TRE_FAKE_SYSTEM=1` và `HOME`, `XDG_RUNTIME_DIR` riêng (không có `--bar` thì nó dùng bar đã cài; không có
+  `--mod super` thì phím tắt là Alt). Mỗi phiên một số màn hình riêng, không thì phím lọt sang phiên kia.
 
 ## Kiểm và đo
 
@@ -64,6 +83,11 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
 - Số đo ở 0.52.0 trên desktop (p50, tỉ lệ 1 / 2): thanh bar vẽ cả 0,7 / 2,2 ms; rê chuột 0,22 / 0,79 ms;
   đồng hồ đổi phút 0,06 / 0,18 ms; state không đổi 0,01 ms. Bảng mức khi bấm phím âm lượng 0,19 /
   0,74 ms (vẽ cả 0,22 / 0,84 ms).
+
+- Số đo ở 0.66.0 trên desktop (p50, tỉ lệ 1 / 2): bảng gộp vẽ cả 4,4 / 16,8 ms; mở lại 0,31 / 1,1 ms; đi một
+  dòng app 0,31 / 1,1 ms; Tab sang cột phải 0,51 / 1,9 ms; âm lượng 0,18 / 0,65 ms; gõ một chữ (cả danh sách
+  đổi) 1,3 / 4,5 ms; chép ảnh gửi compositor 0,07 / 0,35 ms. Menu ứng dụng đi một dòng 1,16 → 0,27 ms (tỉ lệ
+  2: 4,2 → 0,93 ms). Chưa đo trên HP (máy tắt lúc làm).
 
 ## Giật cả màn hình do kernel (0.53.0)
 

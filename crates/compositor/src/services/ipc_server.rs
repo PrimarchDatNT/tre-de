@@ -225,6 +225,7 @@ impl Comp {
             night_light: self.night.info(),
             accent: ui_kit::palette::hex(ui_kit::palette::accent()),
             desktop_tabs: self.config.desktop_tabs,
+            bar_hidden: self.bar_hidden(),
         }
     }
 

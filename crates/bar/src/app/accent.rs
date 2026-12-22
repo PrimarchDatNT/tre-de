@@ -97,12 +97,11 @@ impl Bar {
         self.set_accent(c);
     }
 
-    /// Đổi màu nhấn: vẽ lại ngay ở bar này, gửi compositor để lưu và báo các phần khác.
+    /// Đổi màu nhấn: bar này đổi ngay, gửi compositor để lưu và báo các phần khác.
     fn set_accent(&mut self, c: Rgb) {
         palette::set_accent(c);
         self.link.send(ipc::Command::SetAccent {
             color: palette::hex(c),
         });
-        self.draw_launcher();
     }
 }

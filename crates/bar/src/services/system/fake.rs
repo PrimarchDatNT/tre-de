@@ -78,11 +78,6 @@ impl Fake {
                     a.volume = v.clamp(0.0, 1.0);
                 }
             }
-            Action::ToggleMute => {
-                if let Some(a) = s.audio.as_mut() {
-                    a.muted = !a.muted;
-                }
-            }
             Action::SetMute(on) => {
                 if let Some(a) = s.audio.as_mut() {
                     a.muted = on;

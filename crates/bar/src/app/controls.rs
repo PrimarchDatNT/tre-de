@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::reexports::client::QueueHandle;
-use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym};
-use smithay_client_toolkit::seat::pointer::PointerEventKind;
+use smithay_client_toolkit::seat::pointer::{AxisScroll, PointerEventKind};
 
 use platform::input::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 use platform::secret::wipe_string;
@@ -126,14 +125,17 @@ impl Bar {
             PanelHit::NightTemp => {
                 // Mỗi nấc 100 K; chỉ gửi khi đổi nấc.
                 let (lo, hi) = (panel::NIGHT_MIN as f32, panel::NIGHT_MAX as f32);
-                let kelvin = ((lo + v * (hi - lo)) / 100.0).round() as u32 * 100;
-                if kelvin != self.state.night_light.temperature {
-                    self.state.night_light.temperature = kelvin;
-                    self.night_hold = Some(Instant::now() + MEDIA_HOLD);
-                    self.link.send(ipc::Command::NightTemperature { kelvin });
-                }
+                self.set_night_temperature(((lo + v * (hi - lo)) / 100.0).round() as u32 * 100);
             }
             _ => {}
+        }
+    }
+
+    pub(super) fn set_night_temperature(&mut self, kelvin: u32) {
+        if kelvin != self.state.night_light.temperature {
+            self.state.night_light.temperature = kelvin;
+            self.night_hold = Some(Instant::now() + MEDIA_HOLD);
+            self.link.send(ipc::Command::NightTemperature { kelvin });
         }
     }
 
@@ -209,6 +211,10 @@ impl Bar {
     /// Chuột trên trung tâm điều khiển: rê (kéo thanh trượt đang giữ, hay tô chỗ dưới con trỏ), bấm,
     /// thả, lăn danh sách clipboard.
     pub(super) fn panel_pointer(&mut self, kind: &PointerEventKind, x: f32, y: f32) {
+        if self.hub_open() {
+            self.hub_pointer(kind, x, y);
+            return;
+        }
         let Some(view) = self.panel.as_mut() else { return };
         match *kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
@@ -223,19 +229,16 @@ impl Bar {
                 self.ui.hover = None;
             }
             PointerEventKind::Press { button: BTN_LEFT, .. } => {
-                if let Some(hit) = panel::hit_test(&view.regions, x, y) {
+                let hit = panel::hit_test(&view.regions, x, y);
+                self.keyboard_nav = false;
+                (self.ui.focus, self.goal) = (None, None);
+                if let Some(hit) = hit {
                     self.panel_click(hit, x);
                 }
             }
             PointerEventKind::Release { button: BTN_LEFT, .. } => view.slider = None,
-            // Cuộn danh sách clipboard: một nấc bánh xe (hoặc chừng 15 đơn vị bàn di chuột) là một dòng.
             PointerEventKind::Axis { vertical, .. } if self.ui.page == Page::Clipboard => {
-                self.clip_scroll_acc += axis_amount(vertical.value120, vertical.discrete, vertical.absolute) / 120.0;
-                let rows = self.clip_scroll_acc.trunc();
-                if rows != 0.0 {
-                    self.clip_scroll_acc -= rows;
-                    let len = self.clip_results().len();
-                    panel::clipboard::scroll(&mut self.ui, len, rows as i32);
+                if self.clip_wheel(&vertical) {
                     // Vẽ ngay để biết dòng nào giờ nằm dưới con trỏ.
                     self.render_panel();
                     if let Some(view) = self.panel.as_ref() {
@@ -245,6 +248,20 @@ impl Bar {
             }
             _ => {}
         }
+    }
+
+    /// Lăn chuột trên danh sách clipboard: một nấc bánh xe (hoặc chừng 15 đơn vị bàn di chuột) là một dòng.
+    /// `true`: danh sách vừa cuộn.
+    pub(super) fn clip_wheel(&mut self, vertical: &AxisScroll) -> bool {
+        self.clip_scroll_acc += axis_amount(vertical.value120, vertical.discrete, vertical.absolute) / 120.0;
+        let rows = self.clip_scroll_acc.trunc();
+        if rows == 0.0 {
+            return false;
+        }
+        self.clip_scroll_acc -= rows;
+        let len = self.clip_results().len();
+        panel::clipboard::scroll(&mut self.ui, len, rows as i32);
+        true
     }
 
     /// Bấm trong trung tâm điều khiển: chuyển cho phần của bảng chứa chỗ bấm.
@@ -285,7 +302,11 @@ impl Bar {
             PanelHit::Window(_) | PanelHit::WindowClose(_) | PanelHit::TabMenu(_) => self.window_click(hit),
             PanelHit::TrayItem(i) => self.tray_item_click(i),
             PanelHit::MenuItem(id) => self.tray_menu_click(id),
-            PanelHit::Mute => self.backend.send(Action::ToggleMute),
+            // Như phím tắt tiếng: đổi ngay trên giao diện. Chờ máy báo lại thì trong một giây sau khi kéo
+            // thanh âm lượng (`media_hold`) biểu tượng đứng yên.
+            PanelHit::Mute => {
+                self.level_key(ipc::KeyPress { key: ipc::MediaKey::Mute, fine: false });
+            }
             PanelHit::MediaPrev | PanelHit::MediaPlayPause | PanelHit::MediaNext => self.media_button(hit),
             PanelHit::Volume | PanelHit::Brightness | PanelHit::NightTemp => self.start_slide(hit, x),
             PanelHit::MonthPrev => self.ui.month -= 1,
@@ -363,7 +384,7 @@ impl Bar {
             Page::Wifi => self.toggle_wifi(),
             Page::Bluetooth => self.toggle_bluetooth(),
             Page::NightLight => self.toggle_night(),
-            Page::Main | Page::Tray | Page::Clipboard | Page::Display | Page::Accent | Page::Windows | Page::TabMenu => {}
+            Page::Main | Page::Tray | Page::Clipboard | Page::Display | Page::Accent | Page::Windows | Page::TabMenu | Page::Calendar => {}
         }
     }
 
@@ -372,7 +393,15 @@ impl Bar {
         match self.ui.page {
             Page::Wifi => self.backend.send(Action::ScanWifi),
             Page::Bluetooth => self.backend.send(Action::ScanBluetooth),
-            Page::Main | Page::Tray | Page::NightLight | Page::Clipboard | Page::Display | Page::Accent | Page::Windows | Page::TabMenu => {}
+            Page::Main
+            | Page::Tray
+            | Page::NightLight
+            | Page::Clipboard
+            | Page::Display
+            | Page::Accent
+            | Page::Windows
+            | Page::TabMenu
+            | Page::Calendar => {}
         }
     }
 
@@ -492,41 +521,6 @@ impl Bar {
         self.close_panel();
     }
 
-    pub(super) fn panel_key(&mut self, event: &KeyEvent) {
-        if self.panel.is_none() {
-            return;
-        }
-        let k = event.keysym;
-        if self.ui.page == Page::Clipboard && self.clip_key(event) {
-            return;
-        }
-        if self.ui.page == Page::Accent && self.accent_key(event) {
-            return;
-        }
-        if k == Keysym::Escape {
-            // Bảng mở thẳng vào trang con (Super+V): Esc đóng luôn.
-            if (self.ui.page == Page::Main || self.ui.direct) && self.ui.password.is_none() {
-                self.close_panel();
-                return;
-            }
-            self.back();
-        } else if self.ui.password.is_some() {
-            if k == Keysym::Return || k == Keysym::KP_Enter {
-                self.submit_password();
-            } else if k == Keysym::BackSpace {
-                self.password.pop();
-            } else if let Some(text) = event.utf8.as_deref().filter(|t| !t.chars().any(char::is_control)) {
-                self.password.push_str(text);
-            } else {
-                return;
-            }
-            let n = self.password.chars().count();
-            if let Some((_, count)) = self.ui.password.as_mut() {
-                *count = n;
-            }
-        }
-    }
-
     pub(super) fn system_changed(&mut self, mut system: System) {
         self.startup_done(Part::System);
         // Vừa bấm phím âm lượng / độ sáng: mức đọc được lúc này có thể là mức trước khi đổi.
@@ -560,7 +554,13 @@ impl Bar {
                 }
                 self.tray_items = items;
             }
-            TrayUpdate::Menu { key, items } => self.tray_menu = Some((key, items)),
+            TrayUpdate::Menu { key, items } => {
+                // Trang menu mở bằng bàn phím lúc app chưa gửi menu: giờ có mục thì vào mục đầu tiên.
+                if self.tray_menu.is_none() && self.ui.page == Page::Tray && self.ui.focus == Some(PanelHit::Back) {
+                    self.goal = Some(nav::Goal::First);
+                }
+                self.tray_menu = Some((key, items));
+            }
             // Vừa bấm biểu tượng của app: compositor đưa cửa sổ của nó ra trước (kể cả ở desktop khác).
             TrayUpdate::Activated { pid } => self.link.send(ipc::Command::FocusPid { pid }),
         }

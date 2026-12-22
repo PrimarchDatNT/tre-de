@@ -11,6 +11,7 @@
 //! - [`icon`]: ảnh biểu tượng RGBA và cách vẽ thu nhỏ;
 //! - [`shape`]: bo góc cả ảnh, trộn ảnh trong suốt;
 //! - [`region`]: vùng bấm và tìm vùng dưới con trỏ;
+//! - [`nav`]: đi bằng mũi tên giữa các vùng bấm;
 //! - [`retained`]: vẽ lại theo node như Compose (chỉ node có props đổi), cho bảng tự vẽ;
 //! - [`pixels`], [`scale`]: đổi ảnh sang định dạng bộ đệm Wayland, tỉ lệ bộ đệm;
 //! - [`png`]: ghi ảnh xem trước;
@@ -20,6 +21,7 @@ pub mod fontconfig;
 pub mod fonts;
 pub mod icon;
 pub mod lucide;
+pub mod nav;
 pub mod painter;
 pub mod palette;
 pub mod pixels;

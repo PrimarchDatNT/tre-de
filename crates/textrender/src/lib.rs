@@ -713,6 +713,17 @@ impl Canvas {
         out
     }
 
+    /// Chép ô `w` × `h` ở (`sx`, `sy`) của `src` vào (`x`, `y`). Ô phải nằm trong cả hai ảnh.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_rect(&mut self, src: &Canvas, (sx, sy): (u32, u32), (x, y): (u32, u32), (w, h): (u32, u32)) {
+        let n = w as usize * 3;
+        for row in 0..h {
+            let from = ((sy + row) as usize * src.width as usize + sx as usize) * 3;
+            let to = ((y + row) as usize * self.width as usize + x as usize) * 3;
+            self.pixels[to..to + n].copy_from_slice(&src.pixels[from..from + n]);
+        }
+    }
+
     /// Dán một ảnh khác vào vị trí (x, y).
     pub fn blit(&mut self, src: &Canvas, x: i32, y: i32) {
         for sy in 0..src.height as i32 {
@@ -786,6 +797,43 @@ impl Canvas {
                     let b = to_linear(self.pixels[i + c]);
                     self.pixels[i + c] = from_linear(b + (fg[c] - b) * a);
                 }
+            }
+        }
+    }
+
+    /// Viền dày `t` nằm trong mép của hình chữ nhật bo góc, trộn màu như [`Canvas::fill_round_rect`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, t: f32, color: Rgb) {
+        let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
+        let fg = color.map(to_linear);
+        let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+        let x0 = x.floor().max(0.0) as i32;
+        let y0 = y.floor().max(0.0) as i32;
+        let x1 = (x + w).ceil().min(self.width as f32) as i32;
+        let y1 = (y + h).ceil().min(self.height as f32) as i32;
+        // Phần ruột chắc chắn không có viền: bỏ qua cả đoạn, khỏi tính từng điểm ảnh.
+        let inset = t.max(r) + 1.0;
+        let (ix0, ix1) = ((x + inset).ceil() as i32, (x + w - inset).floor() as i32);
+        let (iy0, iy1) = (y + inset, y + h - inset);
+        for py in y0..y1 {
+            let mut px = x0;
+            while px < x1 {
+                if px == ix0 && ix1 > ix0 && py as f32 >= iy0 && ((py + 1) as f32) <= iy1 {
+                    px = ix1;
+                    continue;
+                }
+                let qx = (px as f32 + 0.5 - cx).abs() - (hw - r);
+                let qy = (py as f32 + 0.5 - cy).abs() - (hh - r);
+                let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+                let a = (0.5 - d).clamp(0.0, 1.0) - (0.5 - (d + t)).clamp(0.0, 1.0);
+                if a > 0.0 {
+                    let i = (py as usize * self.width as usize + px as usize) * 3;
+                    for c in 0..3 {
+                        let b = to_linear(self.pixels[i + c]);
+                        self.pixels[i + c] = from_linear(b + (fg[c] - b) * a);
+                    }
+                }
+                px += 1;
             }
         }
     }

@@ -155,7 +155,7 @@ fn busy_text(a: &Action, sys: &System) -> Option<String> {
 
 /// Việc chỉ đổi âm lượng hay độ sáng.
 fn is_quick(a: &Action) -> bool {
-    matches!(a, Action::SetVolume(_) | Action::ToggleMute | Action::SetMute(_) | Action::SetMicMute(_) | Action::SetBrightness(_))
+    matches!(a, Action::SetVolume(_) | Action::SetMute(_) | Action::SetMicMute(_) | Action::SetBrightness(_))
 }
 
 #[cfg(test)]

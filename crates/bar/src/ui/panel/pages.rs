@@ -21,7 +21,7 @@ pub(super) fn back_title(p: &mut PanelPainter, r: &mut Renderer, b: &mut Rendere
         p.round_rect(PAD - 4.0, y, 32.0, 32.0, 16.0, HOVER);
     }
     p.centered(r, I_LEFT, 15.0, PAD + 12.0, y + 16.0, FG);
-    p.region(PAD - 4.0, y, 32.0, 32.0, PanelHit::Back);
+    p.button(PAD - 4.0, y, 32.0, 32.0, 16.0, PanelHit::Back);
     let base = p.mid(b, 14.0, y + 16.0);
     p.text(b, title, 14.0, PAD + 34.0, base, FG);
 }
@@ -38,13 +38,14 @@ pub(super) fn switch_header(p: &mut PanelPainter, r: &mut Renderer, b: &mut Rend
     let kx = if on { sx + sw - sh + 3.0 } else { sx + 3.0 };
     p.round_rect(kx, sy + 3.0, sh - 6.0, sh - 6.0, (sh - 6.0) / 2.0, FG);
     p.region(sx - 4.0, y, sw + 8.0, 32.0, PanelHit::Switch);
+    p.ring(PanelHit::Switch, sx - 4.0, sy - 4.0, sw + 8.0, sh + 8.0, sh / 2.0 + 4.0, accent());
     if let (true, Some((scan_icon, scanning))) = (on, scan) {
         let bx = sx - 40.0;
         if p.hovered(PanelHit::Scan) {
             p.round_rect(bx, y, 32.0, 32.0, 16.0, HOVER);
         }
         p.centered(r, scan_icon, 13.0, bx + 16.0, y + 16.0, if scanning { accent() } else { MUTED });
-        p.region(bx, y, 32.0, 32.0, PanelHit::Scan);
+        p.button(bx, y, 32.0, 32.0, 16.0, PanelHit::Scan);
     }
 }
 
@@ -85,7 +86,7 @@ pub(super) fn tray_header(p: &mut PanelPainter, r: &mut Renderer, b: &mut Render
         p.round_rect(PAD - 4.0, y, 32.0, 32.0, 16.0, HOVER);
     }
     p.centered(r, I_LEFT, 15.0, PAD + 12.0, y + 16.0, FG);
-    p.region(PAD - 4.0, y, 32.0, 32.0, PanelHit::Back);
+    p.button(PAD - 4.0, y, 32.0, 32.0, 16.0, PanelHit::Back);
     let mut tx = PAD + 34.0;
     if let Some(icon) = icon {
         p.icon(icon, tx, y + 6.0, 20.0);
@@ -129,7 +130,7 @@ pub(super) fn menu_row(p: &mut PanelPainter, r: &mut Renderer, m: &MenuRow) {
         p.centered(r, I_RIGHT, 12.0, WIDTH - PAD - 8.0, cy, DIM);
     }
     if m.enabled {
-        p.region(PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, h, hit);
+        p.button(PAD - 6.0, y, WIDTH - 2.0 * PAD + 12.0, h, 8.0, hit);
     }
 }
 
@@ -217,7 +218,7 @@ pub(super) fn network_row(p: &mut PanelPainter, r: &mut Renderer, b: &mut Render
         ] {
             p.round_rect(x, y, bw, 34.0, 8.0, bg);
             p.centered(b, label, 12.0, x + bw / 2.0, y + 17.0, fg);
-            p.region(x, y, bw, 34.0, hit);
+            p.button_on(hit == PanelHit::PasswordConnect, x, y, bw, 34.0, 8.0, hit);
         }
     }
 }

@@ -200,7 +200,6 @@ impl Real {
                 exec("bluetoothctl", &["connect", mac], long)
             }
             Action::SetVolume(v) => exec("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{:.2}", v.clamp(0.0, 1.0))], short),
-            Action::ToggleMute => exec("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], short),
             Action::SetMute(on) => exec("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", if *on { "1" } else { "0" }], short),
             Action::SetMicMute(on) => exec("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", if *on { "1" } else { "0" }], short),
             Action::SetBrightness(v) => set_brightness(*v),

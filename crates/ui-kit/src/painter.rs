@@ -89,6 +89,13 @@ impl<'a> Painter<'a> {
         self.canvas.fill_round_rect(x * k, y * k, w * k, h * k, radius * k, color);
     }
 
+    /// Viền dày `t` nằm trong mép của hình chữ nhật bo góc `radius`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn round_stroke(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, t: f32, color: Rgb) {
+        let k = self.scale;
+        self.canvas.stroke_round_rect(x * k, y * k, w * k, h * k, radius * k, t * k, color);
+    }
+
     /// Đa giác, mỗi đỉnh `(x, y, bo góc)` (xem [`textrender::Canvas::fill_polygon`]).
     pub fn polygon(&mut self, corners: &[(f32, f32, f32)], color: Rgb) {
         let k = self.scale;

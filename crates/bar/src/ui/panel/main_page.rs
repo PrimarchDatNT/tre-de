@@ -1,5 +1,8 @@
 //! Trang chính của trung tâm điều khiển: ô Wi-Fi / Bluetooth / Night Light / Clipboard / Display, nút Accent, thanh trượt
 //! âm lượng / độ sáng, pin, ô "đang phát", app chạy nền, lịch tháng, nút nguồn.
+//!
+//! Trong bảng gộp (`Extra::body`, xem `hub`) trang này cao cố định: không có pin (nằm ở đầu bảng) và lịch
+//! (trang riêng, bấm ngày giờ), nút nguồn ghim ở đáy, app chạy nền tự xếp dày hơn cho vừa chỗ còn lại.
 
 
 use chrono::{Datelike, NaiveDate};
@@ -32,7 +35,89 @@ pub(super) fn main_page(
     ui: &Ui,
     today: NaiveDate,
 ) -> f32 {
-    let mut y = PAD;
+    let y = tiles(c, sys, extra, PAD);
+    let mut y = sliders(c, sys, y);
+    if let Some(body) = extra.body {
+        let power_y = body - PAD - POWER_D;
+        y = media(c, player, y);
+        if !tray.is_empty() {
+            line(c, y + 4.0);
+            y = tray_section(c, y + 14.0, tray, Some(power_y - 14.0));
+        }
+        return pinned_power(c, sys, ui, y, body);
+    }
+    if let Some(bat) = sys.battery {
+        // Biểu tượng 14 px, chữ 12 px giữa `y + 11`.
+        put(c, 0.0, y - 3.0, FULL, 28.0, Part::Battery { y, bat });
+        y += 26.0;
+    }
+    y = media(c, player, y);
+    if !tray.is_empty() {
+        line(c, y + 4.0);
+        y = tray_section(c, y + 14.0, tray, None);
+    }
+
+    line(c, y + 4.0);
+    y += 16.0;
+    y = calendar(c, y, ui, today);
+    line(c, y + 4.0);
+    y += 18.0;
+
+    power_row(c, ui, y);
+    y += POWER_D;
+    if let Some(pw) = ui.confirm {
+        text(c, Text::center(pw.confirm_text(), 11.0, RED, WIDTH / 2.0, y + 14.0));
+        y += 22.0;
+    }
+    status_line(c, sys, &mut y);
+    y + PAD
+}
+
+/// Trang lịch của bảng gộp (bấm ngày giờ ở đầu bảng), nút nguồn vẫn ở đáy.
+pub(super) fn calendar_page(c: &mut Nodes, sys: &System, extra: &Extra, ui: &Ui, today: NaiveDate) -> f32 {
+    let y = calendar(c, PAD, ui, today);
+    match extra.body {
+        Some(body) => pinned_power(c, sys, ui, y, body),
+        None => y + PAD,
+    }
+}
+
+/// Hàng nút nguồn ở đáy phần thân cao `body` (nội dung hết ở `y`; dài quá thì hàng nút lùi xuống theo),
+/// lời báo nằm ngay trên nó. Trả về chiều cao trang.
+fn pinned_power(c: &mut Nodes, sys: &System, ui: &Ui, y: f32, body: f32) -> f32 {
+    // Phần ở trên đã chừa 6 px dưới nó; 14 px là vừa một dòng chữ.
+    let y = (body - PAD - POWER_D).max(y + 8.0);
+    match ui.confirm {
+        Some(pw) => text(c, Text::center(pw.confirm_text(), 11.0, RED, WIDTH / 2.0, y - 7.0)),
+        // `status_line` đặt chữ ở `y + 16`.
+        None => status_line(c, sys, &mut (y - 23.0)),
+    }
+    power_row(c, ui, y);
+    y + POWER_D + PAD
+}
+
+/// Cỡ nút nguồn.
+const POWER_D: f32 = 40.0;
+
+/// Hàng nút nguồn.
+fn power_row(c: &mut Nodes, ui: &Ui, y: f32) {
+    let (n, d) = (Power::ALL.len() as f32, POWER_D);
+    let gap = (WIDTH - 2.0 * PAD - n * d) / (n - 1.0);
+    for (i, pw) in Power::ALL.iter().enumerate() {
+        let x = PAD + i as f32 * (d + gap);
+        put(c, x, y, d, d, Part::Power { x, y, power: *pw, confirm: ui.confirm == Some(*pw) });
+    }
+}
+
+/// Ô "đang phát" (khi có trình phát nhạc); trả về chỗ bắt đầu phần sau.
+fn media(c: &mut Nodes, player: Option<&Player>, y: f32) -> f32 {
+    let Some(pl) = player else { return y };
+    put(c, PAD, y + 6.0, WIDTH - 2.0 * PAD, MEDIA_H, Part::Media { y: y + 6.0, player: pl.clone() });
+    y + 6.0 + MEDIA_H + 6.0
+}
+
+/// Các ô từ `y`; trả về chỗ bắt đầu phần sau.
+fn tiles(c: &mut Nodes, sys: &System, extra: &Extra, mut y: f32) -> f32 {
     // Hai ô Wi-Fi và Bluetooth.
     let tw = (WIDTH - 2.0 * PAD - 10.0) / 2.0;
     let wifi_sub = match &sys.wifi {
@@ -72,9 +157,11 @@ pub(super) fn main_page(
     Tile::put(c, PAD, y, dw, lucide::MONITOR, "Display", display_sub, false, true, PanelHit::DisplayOpen, PanelHit::DisplayOpen);
     let ax = WIDTH - PAD - TILE_H;
     put(c, ax, y, TILE_H, TILE_H, Part::AccentButton { x: ax, y });
-    y += TILE_H + 12.0;
+    y + TILE_H + 12.0
+}
 
-    // Thanh trượt.
+/// Hai thanh trượt từ `y`; trả về chỗ bắt đầu phần sau.
+fn sliders(c: &mut Nodes, sys: &System, mut y: f32) -> f32 {
     if let Some(a) = sys.audio {
         let v = a.volume.min(1.0);
         Slider::put(c, y, volume_icon(a.volume, a.muted), v, a.muted, Some(PanelHit::Mute), PanelHit::Volume, percent(v));
@@ -84,45 +171,7 @@ pub(super) fn main_page(
         Slider::put(c, y, I_SUN, level, false, None, PanelHit::Brightness, percent(level));
         y += 34.0;
     }
-    if let Some(bat) = sys.battery {
-        // Biểu tượng 14 px, chữ 12 px giữa `y + 11`.
-        put(c, 0.0, y - 3.0, FULL, 28.0, Part::Battery { y, bat });
-        y += 26.0;
-    }
-
-    if let Some(pl) = player {
-        y += 6.0;
-        put(c, PAD, y, WIDTH - 2.0 * PAD, MEDIA_H, Part::Media { y, player: pl.clone() });
-        y += MEDIA_H + 6.0;
-    }
-
-    if !tray.is_empty() {
-        line(c, y + 4.0);
-        y += 14.0;
-        y = tray_section(c, y, tray);
-    }
-
-    line(c, y + 4.0);
-    y += 16.0;
-    y = calendar(c, y, ui, today);
-    line(c, y + 4.0);
-    y += 18.0;
-
-    // Hàng nút nguồn.
-    let n = Power::ALL.len() as f32;
-    let d = 40.0;
-    let gap = (WIDTH - 2.0 * PAD - n * d) / (n - 1.0);
-    for (i, pw) in Power::ALL.iter().enumerate() {
-        let x = PAD + i as f32 * (d + gap);
-        put(c, x, y, d, d, Part::Power { x, y, power: *pw, confirm: ui.confirm == Some(*pw) });
-    }
-    y += d;
-    if let Some(pw) = ui.confirm {
-        text(c, Text::center(pw.confirm_text(), 11.0, RED, WIDTH / 2.0, y + 14.0));
-        y += 22.0;
-    }
-    status_line(c, sys, &mut y);
-    y + PAD
+    y
 }
 
 fn percent(value: f32) -> String {
@@ -177,7 +226,7 @@ pub(super) fn tile(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, t: 
     if available {
         p.centered(r, I_RIGHT, 12.0, x + w - 14.0, cy, DIM);
         p.region(x + 6.0, y + 6.0, d + 12.0, h - 12.0, toggle);
-        p.region(x, y, w, h, open);
+        p.button(x, y, w, h, 12.0, open);
     }
 }
 
@@ -190,7 +239,7 @@ pub(super) fn accent_button(p: &mut PanelPainter, r: &mut Renderer, x: f32, y: f
     let c = x + TILE_H / 2.0;
     p.round_rect(c - d / 2.0, y + (TILE_H - d) / 2.0, d, d, d / 2.0, accent());
     p.centered(r, lucide::PALETTE, 16.0, c, y + TILE_H / 2.0, on_accent());
-    p.region(x, y, TILE_H, TILE_H, hit);
+    p.button(x, y, TILE_H, TILE_H, 12.0, hit);
 }
 
 /// Hàng pin: biểu tượng, đang sạc, phần trăm.
@@ -250,7 +299,7 @@ pub(super) fn media_card(p: &mut PanelPainter, r: &mut Renderer, b: &mut Rendere
         }
         p.centered(r, icon, if main { 15.0 } else { 16.0 }, bx + d / 2.0, cy, fg);
         if enabled {
-            p.region(bx, cy - d / 2.0, d, d, hit);
+            p.button_on(main, bx, cy - d / 2.0, d, d, d / 2.0, hit);
         }
     };
     button(p, r, prev_x, I_PREV, pl.can_prev, false, PanelHit::MediaPrev);
@@ -319,6 +368,7 @@ pub(super) fn slider(p: &mut PanelPainter, r: &mut Renderer, s: &Slider) {
     p.round_rect(x0 + len * v - knob / 2.0, cy - knob / 2.0, knob, knob, knob / 2.0, FG);
     p.right(r, label, 12.0, WIDTH - PAD, cy, MUTED);
     p.region(x0 - SLIDER_INSET, y, len + 2.0 * SLIDER_INSET, 32.0, hit);
+    p.ring(hit, PAD - 4.0, y + 4.0, WIDTH - 2.0 * PAD + 8.0, 24.0, 8.0, accent());
 }
 
 fn calendar(c: &mut Nodes, y: f32, ui: &Ui, today: NaiveDate) -> f32 {
@@ -344,7 +394,7 @@ pub(super) fn month_head(p: &mut PanelPainter, r: &mut Renderer, b: &mut Rendere
             p.round_rect(x, y, 28.0, 28.0, 14.0, HOVER);
         }
         p.centered(r, icon, 14.0, x + 14.0, y + 14.0, MUTED);
-        p.region(x, y, 28.0, 28.0, hit);
+        p.button(x, y, 28.0, 28.0, 14.0, hit);
     }
 }
 
@@ -383,7 +433,7 @@ pub(super) fn power_button(p: &mut PanelPainter, r: &mut Renderer, x: f32, y: f3
     };
     p.round_rect(x, y, d, d, d / 2.0, bg);
     p.centered(r, pw.icon(), 15.0, x + d / 2.0, y + d / 2.0, if confirm { FG } else { MUTED });
-    p.region(x, y, d, d, PanelHit::Power(pw));
+    p.button_on(confirm, x, y, d, d, d / 2.0, PanelHit::Power(pw));
 }
 
 /// Một app trong mục "Background apps" (thứ `i` trong khay).
@@ -398,20 +448,34 @@ pub struct TrayApp {
     status: Status,
 }
 
-/// Mục "Background apps": lưới hai cột, mỗi ô một app (biểu tượng + tên).
-fn tray_section(c: &mut Nodes, y: f32, tray: &[TrayItem]) -> f32 {
+/// Số cột của lưới app chạy nền: hai; `rows` (số hàng còn chỗ) không đủ thì ba, rồi chỉ còn biểu tượng.
+fn tray_columns(n: usize, rows: Option<usize>) -> usize {
+    match rows {
+        Some(rows) if n > 3 * rows => TRAY_ICON_COLUMNS,
+        Some(rows) if n > 2 * rows => 3,
+        _ => 2,
+    }
+}
+
+const TRAY_ICON_COLUMNS: usize = 7;
+
+/// Mục "Background apps": lưới, mỗi ô một app (biểu tượng + tên). `bottom`: không xuống quá chỗ này nếu
+/// xếp dày hơn được.
+fn tray_section(c: &mut Nodes, y: f32, tray: &[TrayItem], bottom: Option<f32>) -> f32 {
     text(c, Text::left("Background apps", 11.0, DIM, PAD + 2.0, y + 8.0));
     let mut y = y + 22.0;
-    let cw = (WIDTH - 2.0 * PAD - 8.0) / 2.0;
     let ch = 36.0;
+    let rows = bottom.map(|b| (((b - y + 8.0) / (ch + 8.0)).floor() as usize).max(1));
+    let columns = tray_columns(tray.len(), rows);
+    let cw = (WIDTH - 2.0 * PAD - 8.0 * (columns - 1) as f32) / columns as f32;
     for (i, item) in tray.iter().enumerate() {
-        let (col, row) = (i % 2, i / 2);
+        let (col, row) = (i % columns, i / columns);
         let x = PAD + col as f32 * (cw + 8.0);
         let cy = y + row as f32 * (ch + 8.0);
         let app = TrayApp { i, x, y: cy, w: cw, name: item.name().to_string(), icon: item.icon.clone(), status: item.status };
         put(c, x, cy, cw, ch, Part::TrayApp(app));
     }
-    y += tray.len().div_ceil(2) as f32 * (ch + 8.0) - 8.0;
+    y += tray.len().div_ceil(columns) as f32 * (ch + 8.0) - 8.0;
     y + 6.0
 }
 
@@ -421,14 +485,29 @@ pub(super) fn tray_app(p: &mut PanelPainter, r: &mut Renderer, a: &TrayApp) {
     let hit = PanelHit::TrayItem(i);
     let bg = if p.hovered(hit) { HOVER } else { TILE };
     p.round_rect(x, cy, cw, ch, 10.0, bg);
-    if let Some(icon) = icon {
-        p.icon(icon, x + 10.0, cy + 9.0, 18.0);
+    let color = if status == Status::Passive { MUTED } else { FG };
+    if cw < 60.0 {
+        // Ô hẹp: chỉ biểu tượng, app không có biểu tượng thì chữ cái đầu.
+        match icon {
+            Some(icon) => p.icon(icon, x + (cw - 18.0) / 2.0, cy + 9.0, 18.0),
+            None => {
+                let letter: String = name.chars().next().unwrap_or('?').to_uppercase().collect();
+                p.centered(r, &letter, 13.0, x + cw / 2.0, cy + ch / 2.0, color);
+            }
+        }
+        if status == Status::NeedsAttention {
+            p.round_rect(x + cw - 9.0, cy + 4.0, 5.0, 5.0, 2.5, accent());
+        }
+    } else {
+        if let Some(icon) = icon {
+            p.icon(icon, x + 10.0, cy + 9.0, 18.0);
+        }
+        let name = p.fit(r, name, 12.0, cw - 44.0 - 10.0);
+        let base = p.mid(r, 12.0, cy + ch / 2.0);
+        p.text(r, &name, 12.0, x + 36.0, base, color);
+        if status == Status::NeedsAttention {
+            p.round_rect(x + cw - 14.0, cy + ch / 2.0 - 3.0, 6.0, 6.0, 3.0, accent());
+        }
     }
-    let name = p.fit(r, name, 12.0, cw - 44.0 - 10.0);
-    let base = p.mid(r, 12.0, cy + ch / 2.0);
-    p.text(r, &name, 12.0, x + 36.0, base, if status == Status::Passive { MUTED } else { FG });
-    if status == Status::NeedsAttention {
-        p.round_rect(x + cw - 14.0, cy + ch / 2.0 - 3.0, 6.0, 6.0, 3.0, accent());
-    }
-    p.region(x, cy, cw, ch, hit);
+    p.button(x, cy, cw, ch, 10.0, hit);
 }

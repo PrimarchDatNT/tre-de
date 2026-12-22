@@ -278,8 +278,10 @@ khác vẫn đúng nhịp.
 
 **TRE Performance** (`tre-perf`, trong menu ứng dụng): xem số liệu đó dạng biểu đồ, theo thời gian thật.
 Cửa sổ nổi như tre-taskman (hộp công cụ kiểu JetBrains Toolbox): nổi trên mọi desktop, không theo luật
-xếp ô, mở trên màn hình có con trỏ, cỡ 1100×880 thu lại cho vừa màn hình nhỏ nhất; kéo mép để đổi cỡ
-(cao hơn thì thêm dòng app).
+xếp ô, mở trên màn hình có con trỏ, nhỏ bằng tre-taskman (680×520, cũng là cỡ nhỏ nhất); kéo mép hay
+phóng to để đổi cỡ tới cả màn hình. Lúc nhỏ có dòng tóm tắt, *Frame interval*, *System* và bốn dòng app;
+cao hơn thì lần lượt thêm *Render and present*, *Frames per second*, rồi thêm dòng app; rộng hơn thì dòng
+tóm tắt thêm upload, GPU, con trỏ phần cứng.
 
 - *Frame interval*: mỗi khung là một cột phủ đúng khoảng thời gian từ khung trước tới nó, cao bằng
   khoảng cách đó; xanh là đúng nhịp, đỏ là lỡ nhịp (khối đỏ rộng, cao gấp đôi), vạch xám thấp là khung
@@ -312,8 +314,8 @@ xếp ô, mở trên màn hình có con trỏ, cỡ 1100×880 thu lại cho vừ
 
 Cửa sổ chỉ vẽ lại khi có dữ liệu mới (4 lần mỗi giây; số liệu máy đi chung tin với khung hình nên không
 thêm lần vẽ) hay khi rê chuột, và chờ compositor hiện xong ảnh trước mới vẽ tiếp (bị che, ở desktop
-khác hay đang tạm dừng thì không vẽ). Mỗi lần vẽ cả cửa sổ tốn ~4,6 ms ở tỉ lệ 1, ~21 ms ở tỉ lệ 2,25
-(i5-12400, p50), nên gần như không làm lệch số liệu đang đo; chính nó cũng hiện trong danh sách app vẽ (`tre-perf`). Compositor trả lệnh `trace`
+khác hay đang tạm dừng thì không vẽ). Mỗi lần vẽ cả cửa sổ cỡ 1100×880 tốn ~4,6 ms ở tỉ lệ 1, ~21 ms ở tỉ lệ
+2,25 (i5-12400, p50), nên gần như không làm lệch số liệu đang đo; chính nó cũng hiện trong danh sách app vẽ (`tre-perf`). Compositor trả lệnh `trace`
 mỗi lần tối đa 256 khung và 512 lần commit (app hỏi tiếp nếu còn), để lúc mở app vòng lặp của
 compositor không phải ghi một khối dữ liệu lớn.
 

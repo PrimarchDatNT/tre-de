@@ -3,7 +3,7 @@
 //! app nào vẽ lúc nào, thẳng hàng theo thời gian. Rê chuột lên biểu đồ để xem từng khung; tạm dừng để
 //! soi một lần giật; lưu ra tệp JSON. Khung hình lấy từ compositor qua socket IPC (lệnh `trace`, xem
 //! `domain::stats` của compositor), hỏi 4 lần mỗi giây; số liệu máy đọc ngay sau mỗi lần đó.
-//! Compositor cho cửa sổ nổi trên mọi desktop như tre-taskman (theo app_id), kéo mép để đổi cỡ.
+//! Compositor cho cửa sổ nổi trên mọi desktop như tre-taskman (theo app_id), mở nhỏ, kéo mép để đổi cỡ.
 //!
 //! ```sh
 //! tre-perf                      # mở cửa sổ (trong phiên TRE)
@@ -62,7 +62,7 @@ fn preview(o: &Preview) {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let (w, h) = draw::DEFAULT_SIZE;
+    let (w, h) = draw::IMAGE_SIZE;
     let mut o = Preview { path: String::new(), screen_set: false, width: w, height: h, scale: 1.0, span: 10.0, hover: None, paused: false, screen: 0 };
     let mut preview_path = None;
     let mut record_path = None;

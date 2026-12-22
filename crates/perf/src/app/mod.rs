@@ -1,8 +1,8 @@
 #![cfg(target_os = "linux")]
 //! Cửa sổ của `tre-perf` (xdg-shell, thanh tiêu đề do compositor vẽ), vẽ bằng CPU như thanh bar.
 //! Compositor cho nó nổi trên mọi desktop như tre-taskman (theo app_id `tre-perf`, không theo rule xếp
-//! ô), mở trên màn hình có con trỏ; cỡ lúc mở vừa màn hình nhỏ nhất (`draw::window_size`), sau đó theo
-//! cỡ compositor báo khi người dùng kéo mép, không nhỏ hơn `draw::MIN_SIZE`.
+//! ô), mở trên màn hình có con trỏ, nhỏ (`draw::MIN_SIZE`, cũng là cỡ nhỏ nhất); sau đó theo cỡ compositor
+//! báo khi người dùng kéo mép hay phóng to.
 //!
 //! Để ít ảnh hưởng tới chính số liệu đang đo: chỉ vẽ lại khi có dữ liệu mới (4 lần mỗi giây), khi rê
 //! chuột hay bấm; mỗi lần vẽ chờ compositor báo đã hiện (frame callback) mới vẽ tiếp, nên cửa sổ
@@ -99,7 +99,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Màu nhấn người dùng chọn (`accent = …` trong ~/.config/tre/config).
     ui_kit::palette::load_accent();
     let conn = Connection::connect_to_env()?;
-    let (globals, mut event_queue) = registry_queue_init(&conn)?;
+    let (globals, event_queue) = registry_queue_init(&conn)?;
     let qh = event_queue.handle();
     let mut event_loop: EventLoop<'static, Perf> = EventLoop::try_new()?;
 
@@ -120,7 +120,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let window = xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
     window.set_title("TRE Performance");
     window.set_app_id("tre-perf");
-    // Chưa commit: cỡ lúc mở phải vừa màn hình nhỏ nhất, nên hỏi cỡ màn hình trước.
+    window.set_min_size(Some(draw::MIN_SIZE));
+    window.commit();
 
     let paused = Arc::new(AtomicBool::new(false));
     let (tx, rx) = channel::channel();
@@ -139,7 +140,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         seat_state: SeatState::new(&globals, &qh),
         output_state: OutputState::new(&globals, &qh),
         compositor,
-        pool: SlotPool::new((draw::DEFAULT_SIZE.0 * draw::DEFAULT_SIZE.1 * 4) as usize, &shm)?,
+        pool: SlotPool::new((draw::MIN_SIZE.0 * draw::MIN_SIZE.1 * 4) as usize, &shm)?,
         shm,
         window,
         viewport,
@@ -149,7 +150,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         loop_handle: event_loop.handle(),
         qh: qh.clone(),
         conn: conn.clone(),
-        size: draw::DEFAULT_SIZE,
+        size: draw::MIN_SIZE,
         scale: 1.0,
         configured: false,
         reconfigured: false,
@@ -172,12 +173,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         notice_id: 0,
         exit: false,
     };
-    // Cỡ logic các màn hình (wl_output + xdg-output; OutputState xin cả hai lúc tạo).
-    event_queue.roundtrip(&mut perf)?;
-    let screens: Vec<(i32, i32)> = perf.output_state.outputs().filter_map(|o| perf.output_state.info(&o)?.logical_size).collect();
-    perf.size = draw::window_size(&screens);
-    perf.window.set_min_size(Some(draw::MIN_SIZE));
-    perf.window.commit();
     WaylandSource::new(conn, event_queue).insert(event_loop.handle())?;
     while !perf.exit {
         event_loop.dispatch(None, &mut perf)?;

@@ -5,7 +5,8 @@
 //! Từ trên xuống: thanh tiêu đề (màn hình, khoảng 10 / 30 giây, tạm dừng, lưu), dòng tóm tắt, ba
 //! biểu đồ (khoảng cách giữa hai khung; CPU dựng cảnh và lúc màn hình hiện; số khung mỗi giây), bốn
 //! dòng của cả máy (CPU, RAM, ổ đĩa, GPU), trục thời gian, các app vẽ trong khoảng đó (mỗi lần vẽ một
-//! vạch), dòng chi tiết dưới con trỏ. Mọi thứ thẳng hàng theo cùng trục thời gian.
+//! vạch), dòng chi tiết dưới con trỏ. Mọi thứ thẳng hàng theo cùng trục thời gian. Cửa sổ thấp thì bớt
+//! biểu đồ CPU và số khung mỗi giây (xem [`split_height`]), hẹp thì dòng tóm tắt bớt các số ở cuối.
 
 use textrender::{Canvas, Renderer, Rgb};
 use ui_kit::palette::{accent, DIM, FG, HOVER, LINE, MUTED, on_accent, PAGE, RAISE, RED, SELECTED, SURFACE, YELLOW};
@@ -35,9 +36,8 @@ const PAD: f32 = 16.0;
 const HEADER_H: f32 = 52.0;
 const SUMMARY_H: f32 = 26.0;
 const TITLE_H: f32 = 26.0;
-/// Biểu đồ khoảng cách giữa hai khung cao chừng này, thấp lại khi cửa sổ thấp (màn hình nhỏ).
+/// Biểu đồ khoảng cách giữa hai khung cao chừng này, thấp lại khi cửa sổ thấp.
 const INTERVAL_MAX: f32 = 150.0;
-/// Đủ thấp để cửa sổ thấp nhất vừa màn 1280×720 logic (1080p ở tỉ lệ 150%) dưới thanh bar.
 const INTERVAL_MIN: f32 = 64.0;
 const TIMING_H: f32 = 90.0;
 const FPS_H: f32 = 56.0;
@@ -45,40 +45,51 @@ const APP_ROW: f32 = 20.0;
 /// Một dòng của cả máy (CPU, Memory, Disk, GPU).
 const SYS_ROW: f32 = 40.0;
 const SYS_ROWS: [Sys; 4] = [Sys::Cpu, Sys::Memory, Sys::Disk, Sys::Gpu];
-/// Ít nhất chừng này dòng app trước khi thu biểu đồ khoảng cách.
+/// Ít nhất chừng này dòng app, rồi mới tới các biểu đồ chỉ hiện khi cửa sổ đủ cao.
 const MIN_APP_ROWS: f32 = 4.0;
-/// Phần cao cố định: mọi thứ trừ biểu đồ khoảng cách và các dòng app (năm tiêu đề, trục thời gian lấn
-/// lên 4, dòng chi tiết và lề 6 phía trên nó).
-const FIXED_H: f32 =
-    HEADER_H + SUMMARY_H + 5.0 * TITLE_H + TIMING_H + FPS_H + SYS_ROWS.len() as f32 * SYS_ROW + AXIS_H - 4.0 + READOUT_H + 6.0;
+/// Phần cao luôn có, trừ biểu đồ khoảng cách và các dòng app (ba tiêu đề, trục thời gian lấn lên 4,
+/// dòng chi tiết và lề 6 phía trên nó).
+const FIXED_H: f32 = HEADER_H + SUMMARY_H + 3.0 * TITLE_H + SYS_ROWS.len() as f32 * SYS_ROW + AXIS_H - 4.0 + READOUT_H + 6.0;
 const AXIS_H: f32 = 22.0;
 const READOUT_H: f32 = 34.0;
 /// Cột bên trái (tên app) và bên phải (nhãn trục, số lần vẽ mỗi giây) của vùng biểu đồ.
 const GUTTER_L: f32 = 150.0;
 const GUTTER_R: f32 = 64.0;
 
-/// Cỡ cửa sổ (pixel logic) khi màn hình đủ chỗ, và nhỏ nhất.
-pub const DEFAULT_SIZE: (u32, u32) = (1100, 880);
-/// Thấp nhất còn đủ biểu đồ khoảng cách nhỏ nhất và một dòng app, không thì dòng chi tiết đè lên.
-pub const MIN_SIZE: (u32, u32) = (760, (FIXED_H + INTERVAL_MIN + APP_ROW).ceil() as u32);
-/// Chỗ chừa quanh cửa sổ trên màn hình: thanh bar (34), thanh tiêu đề do compositor vẽ (24), lề.
-const SCREEN_RESERVE: (i32, i32) = (32, 34 + 24 + 32);
+/// Cỡ cửa sổ lúc mở, cũng là nhỏ nhất (pixel logic): cửa sổ nhỏ như tre-taskman, muốn xem thêm thì kéo
+/// to tới cả màn hình.
+pub const MIN_SIZE: (u32, u32) = (680, 520);
+/// Cỡ ảnh của `--record` và `--preview`: đủ mọi biểu đồ.
+pub const IMAGE_SIZE: (u32, u32) = (1100, 880);
 
-/// Cỡ cửa sổ lúc mở: cỡ mặc định, thu lại cho vừa màn hình nhỏ nhất (cỡ logic) vì compositor mở nó
-/// trên màn hình có con trỏ.
-pub fn window_size(screens: &[(i32, i32)]) -> (u32, u32) {
-    let fit = |default: u32, min: u32, room: Option<i32>| room.map_or(default, |r| (r.max(0) as u32).clamp(min, default));
-    let w = screens.iter().map(|s| s.0 - SCREEN_RESERVE.0).min();
-    let h = screens.iter().map(|s| s.1 - SCREEN_RESERVE.1).min();
-    (fit(DEFAULT_SIZE.0, MIN_SIZE.0, w), fit(DEFAULT_SIZE.1, MIN_SIZE.1, h))
+/// Cách chia phần cao của cửa sổ.
+#[derive(Debug, PartialEq)]
+struct Split {
+    /// Biểu đồ khoảng cách cao chừng này.
+    interval: f32,
+    /// Có biểu đồ CPU dựng cảnh / lúc hiện, có biểu đồ số khung mỗi giây.
+    timing: bool,
+    fps: bool,
+    /// Số dòng app vừa phần còn lại.
+    rows: usize,
 }
 
-/// Chia phần cao còn lại của cửa sổ cao `h`: biểu đồ khoảng cách (tới INTERVAL_MAX, chừa trước
-/// MIN_APP_ROWS dòng app) và số dòng app vừa phần còn lại.
-fn split_height(h: f32) -> (f32, usize) {
-    let interval = (h - FIXED_H - MIN_APP_ROWS * APP_ROW).clamp(INTERVAL_MIN, INTERVAL_MAX);
-    let rows = ((h - FIXED_H - interval) / APP_ROW).floor().max(0.0) as usize;
-    (interval, rows)
+/// Chia cửa sổ cao `h`: luôn có biểu đồ khoảng cách, các dòng của cả máy và MIN_APP_ROWS dòng app; cao
+/// thêm thì lần lượt có biểu đồ CPU, số khung mỗi giây, biểu đồ khoảng cách cao tới INTERVAL_MAX, rồi
+/// thêm dòng app.
+fn split_height(h: f32) -> Split {
+    let mut room = h - FIXED_H - MIN_APP_ROWS * APP_ROW;
+    let timing = room >= INTERVAL_MIN + TITLE_H + TIMING_H;
+    if timing {
+        room -= TITLE_H + TIMING_H;
+    }
+    let fps = timing && room >= INTERVAL_MIN + TITLE_H + FPS_H;
+    if fps {
+        room -= TITLE_H + FPS_H;
+    }
+    let interval = room.clamp(INTERVAL_MIN, INTERVAL_MAX);
+    let rows = (MIN_APP_ROWS + (room - interval) / APP_ROW).floor().max(0.0) as usize;
+    Split { interval, timing, fps, rows }
 }
 
 /// Một dòng của cả máy.
@@ -181,7 +192,7 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
     };
     let cols = v.timeline.columns(v.output, plot.from, plot.to, n);
     let hover_col = v.pointer.and_then(|(x, y)| (y >= HEADER_H + SUMMARY_H && y < h - READOUT_H).then(|| plot.column_at(x)).flatten());
-    let (interval_h, rows_room) = split_height(h);
+    let Split { interval: interval_h, timing, fps, rows: rows_room } = split_height(h);
 
     let mut y = HEADER_H;
     summary(&mut p, fonts, v, plot, y, w);
@@ -199,22 +210,26 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
     y += interval_h;
 
     // CPU dựng cảnh và lúc màn hình hiện.
-    title(
-        &mut p,
-        fonts,
-        "Render and present",
-        &[("upload", UPLOAD), ("render (CPU)", RENDER), ("GPU", GPU), ("until on screen", YELLOW)],
-        y,
-    );
-    y += TITLE_H;
-    timing_chart(&mut p, fonts, &cols, plot, refresh, y, TIMING_H, x1);
-    y += TIMING_H;
+    if timing {
+        title(
+            &mut p,
+            fonts,
+            "Render and present",
+            &[("upload", UPLOAD), ("render (CPU)", RENDER), ("GPU", GPU), ("until on screen", YELLOW)],
+            y,
+        );
+        y += TITLE_H;
+        timing_chart(&mut p, fonts, &cols, plot, refresh, y, TIMING_H, x1);
+        y += TIMING_H;
+    }
 
     // Số khung mỗi giây.
-    title(&mut p, fonts, "Frames per second", &[], y);
-    y += TITLE_H;
-    fps_chart(&mut p, fonts, v, plot, refresh, y, FPS_H, x1);
-    y += FPS_H;
+    if fps {
+        title(&mut p, fonts, "Frames per second", &[], y);
+        y += TITLE_H;
+        fps_chart(&mut p, fonts, v, plot, refresh, y, FPS_H, x1);
+        y += FPS_H;
+    }
 
     // Cả máy: CPU, RAM, ổ đĩa, GPU.
     title(&mut p, fonts, "System", &[("iowait", YELLOW), ("busiest core", FG), ("memory stall", RED)], y);
@@ -346,7 +361,7 @@ fn summary(p: &mut Painter, f: &mut Fonts, v: &View, plot: Plot, y: f32, w: f32)
     }
     let mut x = PAD;
     for (value, label, color) in items {
-        if x > w - PAD - 80.0 {
+        if x + p.measure(&mut f.bold, &value, 13.0) + 5.0 + p.measure(&mut f.regular, label, 12.0) > w - PAD {
             break;
         }
         x += p.text_mid(&mut f.bold, &value, 13.0, x, cy, color) + 5.0;
@@ -658,7 +673,8 @@ fn readout(p: &mut Painter, f: &mut Fonts, v: &View, plot: Plot, hover: Option<u
     let text = match hover {
         None => {
             let hint = if v.paused { "Paused · hover the charts for details · Space resumes" } else { "Hover the charts for details · Space pauses · Ctrl+S saves" };
-            p.text_mid(&mut f.regular, hint, 12.0, PAD, cy, DIM);
+            let hint = p.fit(&mut f.regular, hint, 12.0, right - PAD);
+            p.text_mid(&mut f.regular, &hint, 12.0, PAD, cy, DIM);
             return;
         }
         Some(c) if on_system => {
@@ -677,8 +693,22 @@ fn readout(p: &mut Painter, f: &mut Fonts, v: &View, plot: Plot, hover: Option<u
             }
         }
     };
-    let text = p.fit(&mut f.regular, &text, 12.0, right - PAD);
-    p.text_mid(&mut f.regular, &text, 12.0, PAD, cy, FG);
+    let room = right - PAD;
+    let (first, second) = two_lines(&text, |s| p.measure(&mut f.regular, s, 12.0) <= room);
+    let lines = if second.is_empty() { vec![(first, cy)] } else { vec![(first, cy - 7.5), (second, cy + 7.5)] };
+    for (line, cy) in lines {
+        let line = p.fit(&mut f.regular, line, 12.0, room);
+        p.text_mid(&mut f.regular, &line, 12.0, PAD, cy, FG);
+    }
+}
+
+/// Cắt dòng chi tiết thành hai dòng ở dấu " · " cuối cùng mà phần trước còn vừa (cửa sổ hẹp). Vừa một
+/// dòng, hay không chỗ cắt nào vừa, thì dòng sau rỗng.
+fn two_lines(text: &str, mut fits: impl FnMut(&str) -> bool) -> (&str, &str) {
+    if fits(text) {
+        return (text, "");
+    }
+    text.rmatch_indices(" · ").map(|(i, sep)| (&text[..i], &text[i + sep.len()..])).find(|(first, _)| fits(first)).unwrap_or((text, ""))
 }
 
 /// KiB thành chữ gọn: "640 KB", "31.6 MB".
@@ -726,25 +756,47 @@ mod tests {
     use crate::system::{Cpu, Memory};
 
     #[test]
-    fn window_fits_the_smallest_screen() {
-        assert_eq!(window_size(&[]), DEFAULT_SIZE, "chưa biết màn hình");
-        assert_eq!(window_size(&[(1707, 1067)]), DEFAULT_SIZE, "màn 3840×2400 tỉ lệ 2,25");
-        assert_eq!(window_size(&[(1920, 1080), (1366, 768)]), (1100, 678), "màn 1366×768 cạnh màn lớn");
-        assert_eq!(window_size(&[(640, 480)]), MIN_SIZE, "không nhỏ hơn mức tối thiểu");
+    fn every_window_height_fits_its_parts() {
+        // Từ thấp nhất tới cả màn hình lớn: không phần nào lấn dòng chi tiết, không bỏ phí chỗ cho một dòng app.
+        let mut charts = 0;
+        for h in MIN_SIZE.1..=2160 {
+            let s = split_height(h as f32);
+            let shown = if s.timing { TITLE_H + TIMING_H } else { 0.0 } + if s.fps { TITLE_H + FPS_H } else { 0.0 };
+            let left = h as f32 - (FIXED_H + shown + s.interval + s.rows as f32 * APP_ROW);
+            assert!((0.0..APP_ROW).contains(&left), "cao {h}: thừa {left}, {s:?}");
+            assert!(s.rows >= MIN_APP_ROWS as usize && s.interval >= INTERVAL_MIN, "cao {h}: {s:?}");
+            // Kéo cao thêm không làm mất biểu đồ nào đang hiện.
+            let now = s.timing as u32 + s.fps as u32;
+            assert!(now >= charts, "cao {h}: mất biểu đồ");
+            charts = now;
+        }
+        assert_eq!(split_height(MIN_SIZE.1 as f32), Split { interval: 66.0, timing: false, fps: false, rows: 4 }, "lúc mở");
+        assert_eq!(split_height(IMAGE_SIZE.1 as f32), Split { interval: INTERVAL_MAX, timing: true, fps: true, rows: 7 }, "ảnh --record");
     }
 
     #[test]
-    fn every_window_height_fits_its_parts() {
-        // Từ thấp nhất tới cao nhất: không phần nào lấn dòng chi tiết.
-        for h in MIN_SIZE.1..=DEFAULT_SIZE.1 {
-            let (interval, rows) = split_height(h as f32);
-            assert!(rows >= 1, "cao {h}: không còn dòng app nào");
-            assert!(FIXED_H + interval + rows as f32 * APP_ROW <= h as f32, "cao {h}: tràn");
+    fn long_details_wrap_between_parts() {
+        let fits = |n: usize| move |s: &str| s.chars().count() <= n;
+        let text = "#7 · render 1 ms · GPU +2 ms · drew: slack";
+        assert_eq!(two_lines(text, fits(80)), (text, ""));
+        assert_eq!(two_lines(text, fits(30)), ("#7 · render 1 ms · GPU +2 ms", "drew: slack"));
+        assert_eq!(two_lines(text, fits(20)), ("#7 · render 1 ms", "GPU +2 ms · drew: slack"));
+        assert_eq!(two_lines(text, fits(1)), (text, ""), "không chỗ nào vừa: một dòng, cắt bằng …");
+    }
+
+    #[test]
+    fn narrow_window_shows_all_details() {
+        // Cỡ lúc mở: hai dòng đủ chỗ cho mọi số của máy (GPU ở cuối) và của một khung (app vẽ ở cuối).
+        let Some(mut fonts) = Fonts::load() else { return };
+        let mut canvas = Canvas::new(1, 1, PAGE);
+        let p = Painter::new(&mut canvas, 1.0);
+        let room = MIN_SIZE.0 as f32 - 2.0 * PAD;
+        let system = "−10.00 s · CPU 100% + iowait 10% (busiest core 100%) · RAM 13.3 GB of 31.1 GB, swap 10.1 GB, stall 10% · disk nvme0n1 100% busy, read 120 MB/s · write 120 MB/s · GPU 100% at 1450 MHz";
+        let frame = "#123456 · −10.00 s · after idle or a late change (not counted) · render 10.92 ms (upload 10.01 ms, 31.6 MB) · GPU +10.44 ms · on screen after 112.6 ms · 12 elements · hw cursor · drew: brave-browser ×2, slack";
+        for text in [system, frame] {
+            let (first, second) = two_lines(text, |s| p.measure(&mut fonts.regular, s, 12.0) <= room);
+            assert!(!second.is_empty() && p.measure(&mut fonts.regular, second, 12.0) <= room, "{first} / {second}");
         }
-        assert_eq!(split_height(DEFAULT_SIZE.1 as f32), (INTERVAL_MAX, 7));
-        // 1080p ở tỉ lệ 150%: cửa sổ cộng thanh tiêu đề (24) vừa phần dưới thanh bar (34).
-        let (_, low) = window_size(&[(1280, 720)]);
-        assert!(low + 24 <= 720 - 34, "cao {low}");
     }
 
     #[test]
@@ -756,7 +808,7 @@ mod tests {
             let mem = Memory { used_mb: 1000.0, total_mb: 4000.0, stall: Some(if i == 10 { 30.0 } else { 0.0 }), ..Default::default() };
             tl.system.push_point(Point { t: i as f64 * 0.5, dt: 0.5, cpu: Some(Cpu { busy: 50.0, iowait: 10.0, core_max: 100.0 }), mem: Some(mem), disk: None, gpu: None });
         }
-        let (w, h) = DEFAULT_SIZE;
+        let (w, h) = IMAGE_SIZE;
         for pointer in [None, Some((600.0, 560.0)), Some((600.0, 200.0))] {
             let v = View { timeline: &tl, output: 0, span: 10.0, end: 10.0, paused: false, connected: true, pointer, notice: None };
             let drawn = draw(&mut fonts, &v, w, h, 1.0);

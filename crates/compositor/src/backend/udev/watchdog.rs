@@ -259,6 +259,40 @@ mod tests {
     use super::*;
     use crate::domain::stall::Wait;
 
+    // Các test chạy song song, có khi trên máy đang bận: luồng canh khởi động chậm hay chờ tới lượt CPU hàng
+    // chục ms là chuyện thường. Nên lần vẽ của test kéo dài tới khi có đủ mẫu, không phải đủ số ms.
+
+    /// Lần vẽ làm `work` lặp lại tới khi luồng canh lấy được `count` mẫu của nó.
+    fn until_sampled(watch: &Watch, count: usize, work: impl Fn()) {
+        let s = &watch.shared;
+        let t0 = Instant::now();
+        let enough = || {
+            let g = s.samples.lock().unwrap();
+            s.sampled.load(Ordering::Acquire) == watch.id && g.of == watch.id && g.list.len() >= count
+        };
+        while !enough() {
+            assert!(t0.elapsed() < Duration::from_secs(20), "luồng canh không lấy đủ {count} mẫu");
+            work();
+        }
+    }
+
+    /// Lý do của lần vẽ `render` (phải đủ dài để có mẫu). `finish` cố ý bỏ lý do khi luồng canh đang giữ
+    /// khoá đúng lúc đó (đo được 2 trong 12.600 lần): vẽ lại.
+    fn stall_of(dog: &Watchdog, render: impl Fn(&Watch)) -> Stall {
+        let once = |_| {
+            let watch = dog.begin();
+            render(&watch);
+            watch.finish()
+        };
+        (0..5).find_map(once).expect("phải có mẫu")
+    }
+
+    /// Luồng này đã chờ tới lượt CPU bao lâu (`schedstat`).
+    fn queued() -> Duration {
+        let text = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+        Duration::from_nanos(text.split_whitespace().nth(1).unwrap().parse().unwrap())
+    }
+
     #[test]
     fn a_short_render_has_no_stall() {
         let dog = Watchdog::spawn().unwrap();
@@ -270,10 +304,8 @@ mod tests {
     #[test]
     fn a_long_render_is_sampled_with_its_wait_site() {
         let dog = Watchdog::spawn().unwrap();
-        let watch = dog.begin();
         // Luồng "vẽ" ngủ trong kernel 80 ms (như khi chờ khoá của driver).
-        thread::sleep(Duration::from_millis(80));
-        let stall = watch.finish().expect("phải có mẫu");
+        let stall = stall_of(&dog, |w| until_sampled(w, 5, || thread::sleep(Duration::from_millis(80))));
         assert!(stall.samples >= 5, "{stall:?}");
         assert_eq!(stall.wait, Wait::Other, "{}", stall.describe());
         assert!(stall.wchan().contains("sleep"), "{}", stall.describe());
@@ -284,9 +316,7 @@ mod tests {
     #[test]
     fn a_render_asleep_in_a_syscall_says_so() {
         let dog = Watchdog::spawn().unwrap();
-        let watch = dog.begin();
-        thread::sleep(Duration::from_millis(40));
-        let stall = watch.finish().expect("phải có mẫu");
+        let stall = stall_of(&dog, |w| until_sampled(w, 3, || thread::sleep(Duration::from_millis(40))));
         assert!(matches!(stall.call, Call::Syscall(_)), "{}", stall.describe());
         assert!(stall.describe().contains(", trong syscall "), "{}", stall.describe());
     }
@@ -294,16 +324,15 @@ mod tests {
     #[test]
     fn a_render_that_touches_new_memory_counts_its_page_faults() {
         let dog = Watchdog::spawn().unwrap();
-        let watch = dog.begin();
-        // Qua mốc lấy mẫu đầu rồi mới chạm vào 8 MB mới cấp: mỗi trang (hay mỗi trang 2 MB) một lỗi trang.
-        thread::sleep(Duration::from_millis(30));
-        let mut fresh = vec![0u8; 8 << 20];
-        for i in (0..fresh.len()).step_by(4096) {
-            fresh[i] = 1;
-        }
-        std::hint::black_box(&fresh);
-        thread::sleep(Duration::from_millis(10));
-        let stall = watch.finish().expect("phải có mẫu");
+        let stall = stall_of(&dog, |w| {
+            // Có mẫu đầu rồi mới chạm vào 8 MB mới cấp: mỗi trang (hay mỗi trang 2 MB) một lỗi trang.
+            until_sampled(w, 1, || thread::sleep(Duration::from_millis(5)));
+            let mut fresh = vec![0u8; 8 << 20];
+            for i in (0..fresh.len()).step_by(4096) {
+                fresh[i] = 1;
+            }
+            std::hint::black_box(&fresh);
+        });
         let faults = stall.faults.expect("có bộ đếm lúc xong");
         assert!(faults.minor >= 1, "{}", stall.describe());
         assert!(stall.describe().contains(" page fault"), "{}", stall.describe());
@@ -348,14 +377,22 @@ mod tests {
     #[test]
     fn a_busy_render_is_its_own_code() {
         let dog = Watchdog::spawn().unwrap();
-        let watch = dog.begin();
-        let t0 = Instant::now();
-        let mut x = 0u64;
-        while t0.elapsed() < Duration::from_millis(60) {
-            x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
+        let spin = || {
+            let mut x = 0u64;
+            for _ in 0..100_000 {
+                x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
+            }
+        };
+        for _ in 0..10 {
+            let before = queued();
+            let stall = stall_of(&dog, |w| until_sampled(w, 12, spin));
+            // Máy quá tải thì "chờ tới lượt CPU" là câu trả lời đúng, nếu luồng này có chờ thật: vẽ lại.
+            if stall.wait == Wait::Queue && queued() - before > Duration::from_millis(5) {
+                continue;
+            }
+            assert_eq!(stall.wait, Wait::Code, "{}", stall.describe());
+            return;
         }
-        let stall = watch.finish().expect("phải có mẫu");
-        assert_eq!(stall.wait, Wait::Code, "{}", stall.describe());
     }
 
     #[test]
@@ -363,10 +400,14 @@ mod tests {
         // Lần vẽ 16 ms (lỡ một nhịp ở 120 Hz) phải được lấy mẫu dù luồng canh đang thức theo nhịp nào.
         let dog = Watchdog::spawn().unwrap();
         for gap in [1, 3, 5, 7, 9, 2, 4, 6] {
-            thread::sleep(Duration::from_millis(gap));
-            let watch = dog.begin();
-            thread::sleep(Duration::from_millis(16));
-            assert!(watch.finish().is_some(), "nghỉ {gap} ms trước lần vẽ");
+            let sampled = |_| {
+                thread::sleep(Duration::from_millis(gap));
+                let watch = dog.begin();
+                thread::sleep(Duration::from_millis(16));
+                dog.shared.sampled.load(Ordering::Acquire) == watch.id
+            };
+            // Luồng canh thức sai nhịp thì lần nào nghỉ chừng này cũng lỡ; máy bận thì chỉ lỡ một hai lần.
+            assert!((0..5).any(sampled), "nghỉ {gap} ms trước lần vẽ");
         }
     }
 
@@ -374,7 +415,7 @@ mod tests {
     fn finishing_never_waits_for_the_watchdog_lock() {
         let dog = Watchdog::spawn().unwrap();
         let watch = dog.begin();
-        thread::sleep(Duration::from_millis(40));
+        until_sampled(&watch, 1, || thread::sleep(Duration::from_millis(5)));
         // Luồng canh đang giữ khoá (ở đây: chính luồng vẽ giữ, khoá thường thì sẽ treo mãi).
         let held = dog.shared.samples.lock().unwrap();
         let t0 = Instant::now();

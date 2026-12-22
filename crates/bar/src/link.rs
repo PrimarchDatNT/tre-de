@@ -160,6 +160,8 @@ mod tests {
         let mut line = String::new();
         BufReader::new(b.try_clone().unwrap()).read_line(&mut line).unwrap();
         assert_eq!(ipc::decode::<ipc::Command>(&line), Some(ipc::Command::Desk { desk: 3 }));
+        // `shutdown` chứ không chỉ đóng: tiến trình con mà test khác đang mở có thể giữ bản sao của socket.
+        b.shutdown(std::net::Shutdown::Both).unwrap();
         drop(b);
         // Ghi vào socket đã đóng: lần đầu có thể còn lọt vào bộ đệm, lần sau thì lỗi.
         for _ in 0..3 {

@@ -337,6 +337,7 @@ impl Comp {
 #[cfg(test)]
 mod tests {
     use std::io::{ErrorKind, Read, Write};
+    use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
 
     /// Điều `add_ipc_client` dựa vào: client gửi một lệnh rồi đóng ngay thì compositor ghi trạng thái
@@ -345,6 +346,9 @@ mod tests {
     fn greeting_fails_but_command_is_read() {
         let (server, mut client) = UnixStream::pair().unwrap();
         client.write_all(ipc::encode(&ipc::Command::Terminal).as_bytes()).unwrap();
+        // `shutdown` chứ không chỉ đóng: test khác đang mở chương trình con đúng lúc này thì tiến trình con
+        // giữ một bản sao của socket (tới lúc exec), và ghi vẫn được dù bên này đã đóng.
+        client.shutdown(Shutdown::Both).unwrap();
         drop(client);
         let mut writer = server.try_clone().unwrap();
         let err = writer.write_all(b"{\"desk\":1}\n").expect_err("ghi cho client đã đóng phải lỗi");

@@ -7,7 +7,7 @@
 //! khởi động lại và tắt máy (bấm hai lần mới chạy).
 
 use textrender::{Canvas, Renderer};
-use ui_kit::palette::{accent, FG, HOVER, LOCK_DIM as DIM, MUTED, on_accent, PAGE, RAISE, RED, YELLOW};
+use ui_kit::palette::{accent, DIM, FG, HOVER, MUTED, on_accent, PAGE, RAISE, RED, YELLOW};
 use ui_kit::{Painter, Region, fonts, lucide};
 
 const FIELD_W: f32 = 300.0;

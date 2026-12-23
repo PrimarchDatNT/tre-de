@@ -7,7 +7,7 @@
 use textrender::{Canvas, Renderer};
 use ui_kit::Painter;
 use ui_kit::fonts;
-use ui_kit::palette::{accent, FG, LOCK_DIM as DIM, MUTED, PAGE, RAISE, RED, YELLOW};
+use ui_kit::palette::{accent, DIM, FG, MUTED, PAGE, RAISE, RED, YELLOW};
 
 const ICON_LOCK: &str = ui_kit::lucide::LOCK;
 const ICON_USER: &str = ui_kit::lucide::USER;

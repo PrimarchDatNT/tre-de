@@ -145,6 +145,18 @@ impl Power {
         matches!(self, Power::Logout | Power::Reboot | Power::PowerOff)
     }
 
+    /// Tên nút, hiện khi rê chuột hay chọn bằng bàn phím.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Power::Lock => "Lock",
+            Power::ScreenOff => "Lock and turn off screen",
+            Power::Logout => "Log out",
+            Power::Suspend => "Sleep",
+            Power::Reboot => "Restart",
+            Power::PowerOff => "Shut down",
+        }
+    }
+
     pub(super) fn confirm_text(self) -> &'static str {
         match self {
             Power::Logout => "Press again to log out",
@@ -375,6 +387,10 @@ pub enum Part {
     MonthGrid { y: f32, year: i32, month: u32, today: NaiveDate },
     /// Nút nguồn; `confirm`: đang chờ bấm lần hai.
     Power { x: f32, y: f32, power: Power, confirm: bool },
+    /// Dòng chữ của hàng nút nguồn, giữa ở `y`: lời hỏi bấm lần hai, `status` (lỗi chỉ hiện vài
+    /// giây), hay tên nút đang rê / đang chọn (`focus`). Luôn có mặt, kể cả khi trống: số phần đổi thì cả
+    /// bảng bị vẽ lại.
+    PowerNote { y: f32, confirm: Option<Power>, focus: Option<Power>, status: Option<(String, Rgb)> },
 
     // Wi-Fi, Bluetooth, menu của app trong khay.
     /// Một mạng; `password`: đang nhập mật khẩu cho mạng này, đã gõ chừng này ký tự.
@@ -593,6 +609,7 @@ fn draw_part(fonts: &mut Fonts, p: &mut PanelPainter, part: &Part) {
         Part::MonthHead { y, title, today_button } => main_page::month_head(p, r, b, *y, title, *today_button),
         Part::MonthGrid { y, year, month, today } => main_page::month_grid(p, r, *y, *year, *month, *today),
         Part::Power { x, y, power, confirm } => main_page::power_button(p, r, *x, *y, *power, *confirm),
+        Part::PowerNote { y, confirm, focus, status } => main_page::power_note(p, r, *y, *confirm, *focus, status.as_ref()),
         Part::Network { y, i, net, password } => pages::network_row(p, r, b, *y, *i, net, *password),
         Part::Device { y, i, device } => pages::device_row(p, r, b, *y, *i, device),
         Part::TrayHeader { name, icon } => pages::tray_header(p, r, b, name, icon.as_ref()),
@@ -638,14 +655,18 @@ fn draw_text(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, t: &Text)
     }
 }
 
-/// Dòng trạng thái ở cuối bảng: việc đang làm, hoặc kết quả việc vừa làm.
-pub(super) fn status_line(c: &mut Nodes, sys: &System, y: &mut f32) {
-    let line = match (&sys.busy, &sys.message) {
+/// Chữ và màu của dòng trạng thái, nếu có gì để báo.
+pub(super) fn status_text(sys: &System) -> Option<(String, Rgb)> {
+    match (&sys.busy, &sys.message) {
         (Some(busy), _) => Some((busy.clone(), MUTED)),
         (None, Some((text, error))) => Some((text.clone(), if *error { RED } else { accent() })),
         _ => None,
-    };
-    if let Some((s, color)) = line {
+    }
+}
+
+/// Dòng trạng thái ở cuối bảng: việc đang làm, hoặc kết quả việc vừa làm.
+pub(super) fn status_line(c: &mut Nodes, sys: &System, y: &mut f32) {
+    if let Some((s, color)) = status_text(sys) {
         text(c, Text::center(s, 11.0, color, WIDTH / 2.0, *y + 16.0).fit(WIDTH - 2.0 * PAD));
         *y += 26.0;
     }
@@ -770,7 +791,9 @@ mod tests {
                     let damage = check(fonts, &frame, &after, scale, &format!("trang {page}, chọn {hit:?}"));
                     assert!(!matches!(&damage, Damage::Full), "trang {page}, chọn {hit:?}: vẽ lại cả bảng");
                     if let Damage::Rects(r) = damage {
-                        assert!(r.len() <= 2, "trang {page}, chọn {hit:?}: vẽ lại {} phần", r.len());
+                        // Nút nguồn thêm dòng tên nút.
+                        let most = if matches!(hit, PanelHit::Power(_)) { 3 } else { 2 };
+                        assert!(r.len() <= most, "trang {page}, chọn {hit:?}: vẽ lại {} phần", r.len());
                     }
                 }
             }
@@ -813,6 +836,48 @@ mod tests {
                     assert!(matches!(&damage, Damage::Rects(r) if r.len() == 1), "trang {page}: thanh trượt vẽ lại {damage:?}");
                 }
             }
+        }
+    }
+
+    /// Rê, chọn, hỏi bấm lần hai, báo trạng thái: chiều cao trang không đổi; rê vào nút nguồn thì tên
+    /// nút được vẽ ra.
+    #[test]
+    fn power_note_keeps_height_and_shows_name() {
+        let Some(mut fonts) = Fonts::load() else { return };
+        type Edit = fn(&mut Sample);
+        let edits: [Edit; 4] = [
+            |s| s.ui.hover = Some(PanelHit::Power(Power::PowerOff)),
+            |s| s.ui.focus = Some(PanelHit::Power(Power::PowerOff)),
+            |s| s.ui.confirm = Some(Power::PowerOff),
+            |s| s.sys.message = Some(("Connected".into(), false)),
+        ];
+        for page in ["main", "hub"] {
+            let mut base = Sample::new(page);
+            (base.ui.hover, base.ui.focus, base.ui.confirm, base.sys.busy, base.sys.message) = (None, None, None, None, None);
+            let plain = base.compose(&mut fonts, today(), 1.0);
+            for edit in edits {
+                let mut after = base.clone();
+                edit(&mut after);
+                assert_eq!(after.compose(&mut fonts, today(), 1.0).height, plain.height, "trang {page}");
+            }
+            let note = plain.nodes.iter().find(|n| matches!(n.props, Part::PowerNote { .. })).expect("có dòng tên nút").rect;
+            let (w, h) = plain.size(1.0);
+            let px = PixelRect::cover(note, 1.0, w, h);
+            let pixels = |fonts: &mut Fonts, s: &Sample| {
+                let composed = s.compose(fonts, today(), 1.0);
+                let frame = draw_frame(fonts, composed, 1.0, s.ui.pointer());
+                let rows = px.y as usize..px.y as usize + px.h as usize;
+                rows.flat_map(|y| frame.canvas.pixels[y * w as usize * 3..(y + 1) * w as usize * 3].to_vec()).collect::<Vec<u8>>()
+            };
+            let mut hovered = base.clone();
+            hovered.ui.hover = Some(PanelHit::Power(Power::PowerOff));
+            assert!(pixels(&mut fonts, &base) != pixels(&mut fonts, &hovered), "trang {page}: không vẽ tên nút");
+            // Đang có lỗi để báo thì tên nút không được che nó.
+            let mut failed = base.clone();
+            failed.sys.message = Some(("Could not connect".into(), true));
+            let message = pixels(&mut fonts, &failed);
+            failed.ui.hover = hovered.ui.hover;
+            assert!(message == pixels(&mut fonts, &failed), "trang {page}: tên nút che lời báo lỗi");
         }
     }
 

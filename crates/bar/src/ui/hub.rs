@@ -176,9 +176,10 @@ fn draw_head(fonts: &mut Fonts, p: &mut NodePainter<HeadHit>, part: &HeadPart) {
             let hit = HeadHit::Desk(tab.d);
             let hovered = p.hovered(hit);
             tab.draw_pill(p, r, PILL_AT, *active, hovered);
-            let w = PILL_W / 3.0;
-            p.region(PILL_AT.0 + (tab.d - 1) as f32 * w, PILL_AT.1, w, PILL_TALL, hit);
-            // Khung theo mép chéo của tab, không theo vùng bấm chữ nhật.
+            for (x, y, w, h) in tab.pill_hit_rects(PILL_AT) {
+                p.region(x, y, w, h, hit);
+            }
+            // Khung theo mép chéo của tab.
             let outline = tab.pill_outline(PILL_AT, p.scale);
             p.ring_polygon(hit, outline, if *active { FG } else { accent() });
         }

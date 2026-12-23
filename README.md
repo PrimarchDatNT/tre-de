@@ -516,7 +516,7 @@ Bảng làm cho bàn phím là chính (chuột vẫn dùng được như thườ
 | `Esc` | Lùi một trang, về đúng ô vừa mở; ở trang ngoài thì đóng |
 
 Các phím này dùng được cả trong trung tâm điều khiển mở từ thanh bar. Giữ `Enter` trên nút tắt máy không
-tính là bấm hai lần.
+tính là bấm hai lần. Rê chuột hay chọn một nút nguồn thì tên nút hiện ngay cạnh hàng nút.
 
 **Đọc trước lúc vào phiên** (`tre-prefetch`, dịch vụ `tre-prefetch.service`, bật sẵn). Máy có ổ cứng
 quay vào phiên lần đầu sau khi bật chậm vì đĩa còn nguội: compositor, thanh bar, app tự khởi động, font…

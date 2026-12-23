@@ -156,6 +156,18 @@ impl DeskTab {
             .collect()
     }
 
+    /// Chỗ bấm trong viên đứng riêng ở (`x`, `y`): các hàng của [`Self::hit_rects`], cắt theo chiều cao viên.
+    pub fn pill_hit_rects(&self, at: (f32, f32)) -> Vec<(f32, f32, f32, f32)> {
+        let (ox, oy) = Self::pill_origin(at);
+        self.hit_rects()
+            .into_iter()
+            .filter_map(|(x, y, w, h)| {
+                let (top, bottom) = (y.max(PILL_Y), (y + h).min(PILL_Y + PILL_H));
+                (bottom > top).then_some(((ox + x) * PILL_ZOOM, (oy + top) * PILL_ZOOM, w * PILL_ZOOM, (bottom - top) * PILL_ZOOM))
+            })
+            .collect()
+    }
+
     /// Tab của viên đứng riêng có góc trên trái ở (`x`, `y`): vùng vẽ (ngang, dọc) kể cả phần mép nghiêng.
     pub fn pill_span(&self, x: f32) -> (f32, f32) {
         let (x0, x1) = self.span();
@@ -299,6 +311,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Viên đứng riêng: mỗi điểm thuộc đúng một tab, và chỗ bấm theo mép nghiêng như hình vẽ.
+    #[test]
+    fn pill_hit_areas_follow_the_slant() {
+        let at = (14.0, 13.0);
+        let tabs = pill();
+        let tab_at = |x: f32, y: f32| {
+            let inside = |t: &&DeskTab| t.pill_hit_rects(at).iter().any(|&(x0, y0, w, h)| x >= x0 && x < x0 + w && y >= y0 && y < y0 + h);
+            tabs.iter().filter(inside).map(|t| t.d).collect::<Vec<u8>>()
+        };
+        for j in 0..(PILL_TALL * 2.0) as u32 {
+            for i in 0..(PILL_W * 2.0) as u32 {
+                let (x, y) = (at.0 + i as f32 / 2.0 + 0.25, at.1 + j as f32 / 2.0 + 0.25);
+                let hits = tab_at(x, y);
+                assert_eq!(hits.len(), 1, "({x}, {y}) thuộc {hits:?}");
+                for tab in &tabs {
+                    let [tl, tr, br, bl] = tab.pill_outline(at, 1.0);
+                    if y < tl.1 + 1.0 || y > bl.1 - 1.0 {
+                        continue;
+                    }
+                    let t = (y - tl.1) / (bl.1 - tl.1);
+                    let (left, right) = (tl.0 + (bl.0 - tl.0) * t, tr.0 + (br.0 - tr.0) * t);
+                    if x >= left + 1.0 && x <= right - 1.0 {
+                        assert_eq!(hits, [tab.d], "({x}, {y}) nằm trong hình tab {}", tab.d);
+                    }
+                }
+            }
+        }
+        // Ranh giới chữ nhật cũ giữa tab 1 và 2: phía trên, ngay bên phải nó vẫn là tab 1; phía dưới,
+        // ngay bên trái nó đã là tab 2.
+        let edge = at.0 + PILL_W / 3.0;
+        assert_eq!(tab_at(edge + 2.0, at.1 + 1.0), [1]);
+        assert_eq!(tab_at(edge - 2.0, at.1 + PILL_TALL - 1.0), [2]);
     }
 
     /// Bấm vào chỗ thấy tab nào thì trúng tab đó: cạnh mép nghiêng, phía trên thuộc tab bên trái, phía

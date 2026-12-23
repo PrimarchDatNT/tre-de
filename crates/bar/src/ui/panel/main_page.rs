@@ -6,7 +6,7 @@
 
 
 use chrono::{Datelike, NaiveDate};
-use textrender::Renderer;
+use textrender::{Renderer, Rgb};
 use ui_kit::palette::{accent, CONTROL, DIM, FG, HOVER, MUTED, on_accent, RED, TILE, TRACK};
 
 use crate::model::player::{Playback, Player};
@@ -65,12 +65,17 @@ pub(super) fn main_page(
 
     power_row(c, ui, y);
     y += POWER_D;
-    if let Some(pw) = ui.confirm {
-        text(c, Text::center(pw.confirm_text(), 11.0, RED, WIDTH / 2.0, y + 14.0));
-        y += 22.0;
-    }
-    status_line(c, sys, &mut y);
-    y + PAD
+    put_power_note(c, sys, ui, y + 14.0);
+    y + 28.0
+}
+
+/// Phần dòng chữ của hàng nút nguồn, giữa ở `y`.
+fn put_power_note(c: &mut Nodes, sys: &System, ui: &Ui, y: f32) {
+    let focus = match ui.focus {
+        Some(PanelHit::Power(pw)) => Some(pw),
+        _ => None,
+    };
+    put(c, 0.0, y - 7.0, FULL, 14.0, Part::PowerNote { y, confirm: ui.confirm, focus, status: status_text(sys) });
 }
 
 /// Trang lịch của bảng gộp (bấm ngày giờ ở đầu bảng), nút nguồn vẫn ở đáy.
@@ -87,11 +92,7 @@ pub(super) fn calendar_page(c: &mut Nodes, sys: &System, extra: &Extra, ui: &Ui,
 fn pinned_power(c: &mut Nodes, sys: &System, ui: &Ui, y: f32, body: f32) -> f32 {
     // Phần ở trên đã chừa 6 px dưới nó; 14 px là vừa một dòng chữ.
     let y = (body - PAD - POWER_D).max(y + 8.0);
-    match ui.confirm {
-        Some(pw) => text(c, Text::center(pw.confirm_text(), 11.0, RED, WIDTH / 2.0, y - 7.0)),
-        // `status_line` đặt chữ ở `y + 16`.
-        None => status_line(c, sys, &mut (y - 23.0)),
-    }
+    put_power_note(c, sys, ui, y - 7.0);
     power_row(c, ui, y);
     y + POWER_D + PAD
 }
@@ -420,6 +421,20 @@ pub(super) fn month_grid(p: &mut PanelPainter, r: &mut Renderer, y: f32, year: i
         };
         p.centered(r, &date.day().to_string(), 12.0, cx, cy, color);
     }
+}
+
+pub(super) fn power_note(p: &mut PanelPainter, r: &mut Renderer, y: f32, confirm: Option<Power>, focus: Option<Power>, status: Option<&(String, Rgb)>) {
+    let (s, color) = if let Some(pw) = confirm {
+        (pw.confirm_text(), RED)
+    } else if let Some((s, color)) = status {
+        (s.as_str(), *color)
+    } else if let Some(pw) = Power::ALL.into_iter().find(|pw| p.hovered(PanelHit::Power(*pw))).or(focus) {
+        (pw.name(), MUTED)
+    } else {
+        return;
+    };
+    let s = p.fit(r, s, 11.0, WIDTH - 2.0 * PAD);
+    p.centered(r, &s, 11.0, WIDTH / 2.0, y, color);
 }
 
 pub(super) fn power_button(p: &mut PanelPainter, r: &mut Renderer, x: f32, y: f32, pw: Power, confirm: bool) {

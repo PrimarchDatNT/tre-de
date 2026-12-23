@@ -37,10 +37,8 @@ pub const TRACK: Rgb = [0x3d, 0x3d, 0x3d];
 pub const TITLE_PRESSED: Rgb = [0x46, 0x46, 0x46];
 /// Công tắc đang tắt, vòng bật/tắt đang rê chuột.
 pub const CONTROL: Rgb = [0x48, 0x48, 0x48];
-/// Chữ mờ (cửa sổ thu nhỏ, chú thích).
-pub const DIM: Rgb = [0x6a, 0x72, 0x73];
-/// Chữ mờ của màn khoá (sáng hơn một chút để đọc được trên nền tối toàn màn hình).
-pub const LOCK_DIM: Rgb = [0x7f, 0x8c, 0x8d];
+/// Chữ mờ (cửa sổ thu nhỏ, chú thích, màn khoá). Đủ tương phản 4,5:1 trên `SURFACE` cho chữ nhỏ.
+pub const DIM: Rgb = [0x7f, 0x8c, 0x8d];
 /// Chữ phụ.
 pub const MUTED: Rgb = [0xa0, 0xaa, 0xab];
 /// Chữ chính.
@@ -91,13 +89,18 @@ pub fn on_accent() -> Rgb {
     if ON_ACCENT_LIGHT.load(std::sync::atomic::Ordering::Relaxed) { FG } else { PAGE }
 }
 
-/// Chữ tối hay sáng đọc rõ hơn trên nền `c` (theo độ sáng cảm nhận, WCAG).
-pub fn on_color(c: Rgb) -> Rgb {
+/// Độ sáng cảm nhận của màu `c` (relative luminance, WCAG), 0…1.
+fn luminance(c: Rgb) -> f32 {
     let lin = |v: u8| {
         let v = v as f32 / 255.0;
         if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
     };
-    let l = 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+    0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+}
+
+/// Chữ tối hay sáng đọc rõ hơn trên nền `c` (theo độ sáng cảm nhận, WCAG).
+pub fn on_color(c: Rgb) -> Rgb {
+    let l = luminance(c);
     // Độ tương phản với chữ tối (PAGE) và chữ sáng (FG): chọn bên cao hơn.
     let (dark, light) = (0.0123_f32, 0.87_f32);
     if (l + 0.05) / (dark + 0.05) >= (light + 0.05) / (l + 0.05) { PAGE } else { FG }
@@ -192,6 +195,12 @@ mod tests {
         // Mọi màu chọn sẵn đủ sáng để chữ tối đọc rõ hơn (tương phản WCAG ≥ 4,6 so với ≤ 3,2).
         assert!(ACCENT_PRESETS.iter().all(|(_, c)| on_color(*c) == PAGE));
         assert_eq!(on_color([0x20, 0x20, 0x80]), FG, "xanh navy tự nhập: chữ sáng");
+    }
+
+    #[test]
+    fn dim_text_is_readable_on_panels() {
+        let ratio = (luminance(DIM) + 0.05) / (luminance(SURFACE) + 0.05);
+        assert!(ratio >= 4.5, "DIM trên SURFACE chỉ {ratio:.2}:1");
     }
 
     #[test]

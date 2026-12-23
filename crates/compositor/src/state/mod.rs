@@ -149,6 +149,8 @@ pub struct Comp {
     pub drag: Option<DividerRef>,
     /// Khe đang nằm dưới con trỏ.
     pub hover_divider: Option<DividerRef>,
+    /// Bề mặt nằm dưới con trỏ và gốc của nó, như đã báo cho app lần gần nhất.
+    pub(crate) pointer_on: Option<geometry::SurfaceAt>,
     pub cursor: CursorShape,
     /// Lần bấm khe gần nhất, để nhận ra bấm đúp.
     pub last_divider_click: Option<(DividerRef, Instant)>,
@@ -334,6 +336,7 @@ impl Comp {
             ipc: Ipc::default(),
             drag: None,
             hover_divider: None,
+            pointer_on: None,
             cursor: CursorShape::Default,
             last_divider_click: None,
             swallow_release: false,
@@ -398,6 +401,10 @@ impl Comp {
     pub fn divider_at(&self, pos: Point<f64, Logical>) -> Option<DividerRef> {
         // Đang phóng to tạm: các khe đang ẩn dưới cửa sổ, không kéo được.
         if self.desks.desk != Desk::Two || self.desks.zoomed().is_some() {
+            return None;
+        }
+        // Khe nằm dưới bảng đang mở: chuột là của bảng.
+        if self.top_layer_under(pos) {
             return None;
         }
         let (px, py) = (pos.x as f32, pos.y as f32);

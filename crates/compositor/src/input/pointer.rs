@@ -4,28 +4,37 @@
 
 use std::time::{Duration, Instant};
 
-use layout::Dir;
+use layout::{Dir, WinId};
 use smithay::backend::input::ButtonState;
 use smithay::input::pointer::{CursorImageStatus, MotionEvent};
-use smithay::utils::{Logical, Point, SERIAL_COUNTER};
+use smithay::utils::{Clock, Logical, Monotonic, Point, SERIAL_COUNTER};
 
 use platform::input::{BTN_LEFT, BTN_RIGHT};
 
 use crate::domain::input::Mod;
 use crate::input::grabs::Edges;
 use crate::state::desks::tile_area;
-use crate::state::Comp;
+use crate::state::decor::DecoHit;
+use crate::state::geometry::SurfaceAt;
+use crate::state::{Comp, DividerRef};
 
 /// Hai lần bấm khe cách nhau dưới chừng này thì tính là bấm đúp.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+/// Mốc thời gian cho sự kiện chuột, phím do TRE tự gửi: cùng đồng hồ với chuột thật (mili giây từ lúc máy khởi
+/// động). Lệch đồng hồ thì app đo tốc độ, bấm đúp thấy thời gian nhảy lùi.
+pub(crate) fn event_time() -> u32 {
+    Clock::<Monotonic>::new().now().as_millis()
+}
+
+/// Khe, phần trang trí, bề mặt của app và gốc của nó (xem [`Comp::under_pointer`]).
+type Under = (Option<DividerRef>, Option<(WinId, DecoHit)>, Option<SurfaceAt>);
 
 impl Comp {
     /// Con trỏ di chuyển tới `pos`. Đang kéo khe thì đổi tỉ lệ ngay; con trỏ trên khe thì app
     /// bên dưới không nhận chuột (để con trỏ hiện hình co giãn).
     pub(super) fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
-        let under = if self.lock.active() {
-            self.surface_under(pos)
-        } else if let Some(drag) = self.drag {
+        let under = if let Some(drag) = self.drag {
             let along = match drag.dir {
                 Dir::Row => pos.x,
                 Dir::Col => pos.y,
@@ -35,13 +44,11 @@ impl Comp {
             self.arrange();
             None
         } else {
-            // Menu đang mở (giữ chuột) thì khe và thanh tiêu đề không nhận chuột: bấm ra ngoài là
-            // để đóng menu.
-            let grabbed = self.seat.get_pointer().is_some_and(|p| p.is_grabbed());
-            self.hover_divider = if grabbed { None } else { self.divider_at(pos) };
-            self.decor.hover = if grabbed { None } else { self.deco_at(pos) };
-            if self.hover_divider.is_some() || self.decor.hover.is_some() { None } else { self.surface_under(pos) }
+            let (divider, deco, surface) = self.under_pointer(pos);
+            (self.hover_divider, self.decor.hover) = (divider, deco);
+            surface
         };
+        self.pointer_on = under.clone();
         // Chuột không nằm trên app nào (nền, khe, thanh tiêu đề, đang kéo): dùng hình con trỏ của
         // compositor, không giữ hình app đặt lần trước (ví dụ con trỏ chữ I).
         if under.is_none() || self.grab_cursor.is_some() {
@@ -54,12 +61,37 @@ impl Comp {
         pointer.frame(self);
     }
 
+    /// Thứ nhận chuột ở `pos`: khe giữa hai ô, phần trang trí của cửa sổ, hay bề mặt của app.
+    fn under_pointer(&self, pos: Point<f64, Logical>) -> Under {
+        // Menu đang mở (giữ chuột) thì khe và thanh tiêu đề không nhận chuột: bấm ra ngoài là để đóng menu.
+        if self.lock.active() || self.seat.get_pointer().is_some_and(|p| p.is_grabbed()) {
+            return (None, None, self.surface_under(pos));
+        }
+        let (divider, deco) = (self.divider_at(pos), self.deco_at(pos));
+        let surface = if divider.is_some() || deco.is_some() { None } else { self.surface_under(pos) };
+        (divider, deco, surface)
+    }
+
+    /// Cuối mỗi vòng sự kiện: cảnh vừa đổi (bảng mở hay đóng, cửa sổ mở, đóng, dời, sang desktop khác) mà chuột
+    /// đứng yên thì báo app nào giờ nằm dưới con trỏ. Không thì cú bấm kế tiếp vẫn gửi cho app nằm đó lúc trước.
+    pub fn sync_pointer(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else { return };
+        // Đang giữ nút hay đang kéo: chuột thuộc về thao tác đó tới khi thả.
+        if pointer.is_grabbed() || self.drag.is_some() {
+            return;
+        }
+        let (divider, deco, surface) = self.under_pointer(pointer.current_location());
+        if divider != self.hover_divider || deco != self.decor.hover || surface != self.pointer_on {
+            self.refresh_pointer_focus();
+            self.queue_redraw();
+        }
+    }
+
     /// Gửi lại vị trí con trỏ hiện tại, để bề mặt dưới con trỏ (và hình con trỏ) được cập nhật
     /// sau khi cảnh thay đổi mà chuột không động đậy (khoá, mở khoá).
     pub fn refresh_pointer_focus(&mut self) {
         let Some(pointer) = self.seat.get_pointer() else { return };
-        let time = self.start_time.elapsed().as_millis() as u32;
-        self.pointer_moved(pointer.current_location(), time);
+        self.pointer_moved(pointer.current_location(), event_time());
     }
 
     /// Nút trái được bấm hoặc thả. Trả về `true` nếu compositor dùng cú bấm này cho khe:

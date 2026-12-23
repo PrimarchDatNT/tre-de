@@ -171,6 +171,9 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   khi tắt màn laptop). Tắt một màn hình thì phải `forget_primary_output`, không thì cửa sổ đang "thuộc"
   màn hình 75 Hz đã tắt chỉ còn 1 khung/giây (Smithay chỉ đổi sang màn hình tần số thấp hơn khi diện
   tích hiện ở đó gấp đôi). Backend lồng (winit) phải tự `update_primary_outputs` sau mỗi lần vẽ.
+- **Cảnh đổi mà chuột đứng yên** (bảng mở, đóng, đổi desktop): `Comp::sync_pointer` chạy cuối mỗi vòng sự kiện, so
+  thứ nằm dưới con trỏ (`under_pointer`) với lần báo trước. Thứ gì mới nhận chuột thì thêm vào `under_pointer`,
+  đừng gọi tay ở từng chỗ. Bấm lên bảng (`panel_under`) không chọn cửa sổ ở dưới; lớp `*-catcher` thì có.
 - **Màn hình chính và màn hình phụ (0.50.0).** Màn hình chính giữ ba desktop và thanh bar; mỗi màn hình
   khác đang bật là một **màn hình phụ**: vùng cửa sổ tự do riêng theo luật Desktop 3 (`Desks::sides`,
   mỗi màn hình một `Floating`), luôn hiện, không theo desktop đang xem. Cửa sổ mới mở trên màn hình có

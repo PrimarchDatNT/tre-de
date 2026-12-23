@@ -279,7 +279,7 @@ impl Comp {
     /// Bắt đầu khoá: bỏ mọi thao tác dở (menu đang mở, đang kéo khe), lấy bàn phím chuột khỏi app.
     pub(crate) fn enter_lock(&mut self) {
         let serial = SERIAL_COUNTER.next_serial();
-        let time = self.start_time.elapsed().as_millis() as u32;
+        let time = crate::input::pointer::event_time();
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.unset_grab(self);
         }

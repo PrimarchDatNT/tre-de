@@ -137,6 +137,8 @@ impl Comp {
                 if state == ButtonState::Pressed && self.top_layer_under(pointer.current_location()) {
                     self.layer_press = Some(serial);
                 }
+                // Bấm lên bảng: cửa sổ nằm dưới bảng không được chọn, cũng không bị kéo.
+                let on_panel = self.panel_under(pointer.current_location());
                 if event.button_code() == BTN_LEFT && self.divider_button(state) {
                     return; // cú bấm dành cho khe, không gửi cho app
                 }
@@ -156,13 +158,14 @@ impl Comp {
                 if state == ButtonState::Pressed
                     && !pointer.is_grabbed()
                     && !self.lock.active()
+                    && !on_panel
                     && self.start_mod_drag(event.button_code(), serial)
                 {
                     pointer.button(self, &ButtonEvent { button: event.button_code(), state, serial, time: event.time_msec() });
                     pointer.frame(self);
                     return;
                 }
-                if state == ButtonState::Pressed && !pointer.is_grabbed() && !self.lock.active() {
+                if state == ButtonState::Pressed && !pointer.is_grabbed() && !self.lock.active() && !on_panel {
                     // Bấm vào cửa sổ nào thì chọn cửa sổ đó (đổi ô đang chọn, chuyển bàn phím).
                     if let Some(id) = self.window_id_under(pointer.current_location()) {
                         if self.desks.focused() != Some(id) {

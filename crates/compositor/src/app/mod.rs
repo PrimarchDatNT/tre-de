@@ -92,6 +92,7 @@ pub fn run() -> Result<(), Error> {
     event_loop.run(None, &mut data, |data| {
         data.state.space.refresh();
         data.state.popups.cleanup();
+        data.state.sync_pointer();
         if data.state.clients_gone.swap(false, std::sync::atomic::Ordering::Relaxed) {
             data.state.refresh_selection();
         }

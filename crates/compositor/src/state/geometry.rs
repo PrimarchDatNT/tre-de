@@ -4,7 +4,7 @@
 
 
 use layout::WinId;
-use smithay::desktop::{WindowSurfaceType, layer_map_for_output};
+use smithay::desktop::{LayerSurface, WindowSurfaceType, layer_map_for_output};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle};
 use smithay::wayland::shell::wlr_layer::{Anchor, ExclusiveZone, Layer, LayerSurfaceCachedState};
@@ -61,7 +61,8 @@ pub fn clamp_to_rects(pos: Point<f64, Logical>, geos: &[Rectangle32]) -> Point<f
     (x, pos.y.clamp(0.0, (max_y - 1.0).max(0.0))).into()
 }
 
-/// Một khe kéo được: giữa ô `index` và `index + 1` của nhóm `split`.
+/// Một bề mặt và gốc của nó trên bàn làm việc: thứ Smithay cần để gửi chuột cho app.
+pub type SurfaceAt = (WlSurface, Point<f64, Logical>);
 
 impl Comp {
     /// Vùng của màn hình chính (thanh bar, menu ứng dụng nằm trên đó).
@@ -202,14 +203,34 @@ impl Comp {
         self.enabled_outputs().into_iter().filter_map(|o| self.space.output_geometry(&o)).collect()
     }
 
-    /// Có bề mặt layer-shell lớp Overlay/Top (thanh bar) dưới điểm `pos`.
-    pub fn top_layer_under(&self, pos: Point<f64, Logical>) -> bool {
-        let Some(output) = self.main_output() else { return false };
-        let local = pos - self.space.output_geometry(&output).map_or_else(|| (0.0, 0.0).into(), |g| g.loc.to_f64());
+    /// Bề mặt layer-shell lớp `kind` nhận chuột ở `pos`: bề mặt đó, bề mặt con dưới con trỏ và gốc của nó. Cái
+    /// không nhận chuột ở đó (bảng mức) thì bỏ qua, xét cái nằm dưới.
+    fn layer_hit(&self, kind: Layer, pos: Point<f64, Logical>) -> Option<(LayerSurface, SurfaceAt)> {
+        let output = self.main_output()?;
+        let out_loc = self.space.output_geometry(&output).map_or_else(|| (0, 0).into(), |g| g.loc);
         let layers = layer_map_for_output(&output);
         let hide_bar = self.bar_hidden();
-        layers.layer_under(Layer::Overlay, local).is_some()
-            || layers.layer_under(Layer::Top, local).is_some_and(|l| !crate::render::elements::hidden_layer(l, hide_bar))
+        layers.layers_on(kind).rev().filter(|l| !crate::render::elements::hidden_layer(l, hide_bar)).find_map(|layer| {
+            let loc = layers.layer_geometry(layer)?.loc + out_loc;
+            let (surface, p) = layer.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL)?;
+            Some((layer.clone(), (surface, (p + loc).to_f64())))
+        })
+    }
+
+    /// Bề mặt layer-shell nằm trên các cửa sổ (thanh bar, bảng của nó, thông báo) nhận chuột ở `pos`.
+    fn top_layer_hit(&self, pos: Point<f64, Logical>) -> Option<(LayerSurface, SurfaceAt)> {
+        self.layer_hit(Layer::Overlay, pos).or_else(|| self.layer_hit(Layer::Top, pos))
+    }
+
+    /// Có bề mặt layer-shell lớp Overlay/Top (thanh bar) dưới điểm `pos`.
+    pub fn top_layer_under(&self, pos: Point<f64, Logical>) -> bool {
+        self.top_layer_hit(pos).is_some()
+    }
+
+    /// Như [`Self::top_layer_under`], không kể lớp trong suốt để bấm ra ngoài: cú bấm ở đó đóng bảng và vẫn
+    /// chọn cửa sổ bên dưới.
+    pub fn panel_under(&self, pos: Point<f64, Logical>) -> bool {
+        self.top_layer_hit(pos).is_some_and(|(layer, _)| !crate::render::elements::is_catcher(&layer))
     }
 
     /// Thanh bar không hiện (không vẽ, không nhận chuột): đang ở chế độ không thanh bar, hay cửa sổ
@@ -231,24 +252,14 @@ impl Comp {
 
     /// Bề mặt dưới con trỏ: lớp Overlay/Top (thanh bar) trước, rồi cửa sổ, rồi lớp Bottom/Background.
     /// Đang khoá thì chỉ có bề mặt của chương trình khoá.
-    pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+    pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<SurfaceAt> {
         if self.lock.active() {
             return self.lock_surface_under(pos);
         }
-        let Some(output) = self.main_output() else { return None };
-        let out_loc = self.space.output_geometry(&output).map_or_else(|| (0, 0).into(), |g| g.loc);
-        let layers = layer_map_for_output(&output);
-        let local = pos - out_loc.to_f64();
-        let hide_bar = self.bar_hidden();
-        let in_layer = |layer_kind| {
-            let layer = layers.layer_under(layer_kind, local).filter(|l| !crate::render::elements::hidden_layer(l, hide_bar))?;
-            let loc = layers.layer_geometry(layer)?.loc;
-            layer
-                .surface_under(local - loc.to_f64(), WindowSurfaceType::ALL)
-                .map(|(s, p)| (s, (p + loc + out_loc).to_f64()))
-        };
-        in_layer(Layer::Overlay)
-            .or_else(|| in_layer(Layer::Top))
+        self.main_output()?;
+        let layer = |kind| self.layer_hit(kind, pos).map(|(_, hit)| hit);
+        self.top_layer_hit(pos)
+            .map(|(_, hit)| hit)
             .or_else(|| {
                 self.space.element_under(pos).and_then(|(window, location)| {
                     window
@@ -256,10 +267,9 @@ impl Comp {
                         .map(|(s, p)| (s, (p + location).to_f64()))
                 })
             })
-            .or_else(|| in_layer(Layer::Bottom))
-            .or_else(|| in_layer(Layer::Background))
+            .or_else(|| layer(Layer::Bottom))
+            .or_else(|| layer(Layer::Background))
     }
-
 
     pub fn window_id_under(&self, pos: Point<f64, Logical>) -> Option<WinId> {
         if self.lock.active() {

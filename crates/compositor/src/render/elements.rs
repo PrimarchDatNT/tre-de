@@ -189,6 +189,11 @@ pub fn is_bar(layer: &LayerSurface) -> bool {
     layer.namespace() == "bar"
 }
 
+/// Lớp trong suốt phủ màn hình dưới bảng đang mở của thanh bar: bấm ra ngoài bảng là đóng bảng.
+pub fn is_catcher(layer: &LayerSurface) -> bool {
+    layer.namespace().ends_with("-catcher")
+}
+
 /// Viền màu nhấn mảnh quanh ô đang chọn ở Desktop 2.
 fn ring_elements(ring: &TileRing, out_loc: Point<i32, Logical>, scale: f64) -> Vec<OutputElement> {
     ring.ids

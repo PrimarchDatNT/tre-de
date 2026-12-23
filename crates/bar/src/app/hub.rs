@@ -123,8 +123,24 @@ impl Bar {
         damage
     }
 
+    /// Màn hình đổi tỉ lệ, độ phân giải lúc bảng đang mở: theo cỡ mới, giữ trang, chữ đang tìm, chỗ chọn.
+    fn refit_hub(&mut self) {
+        let layout = self.hub_layout();
+        if self.hub.as_ref().is_none_or(|h| h.layout == layout) {
+            return;
+        }
+        let Some(view) = self.panel.as_mut() else { return };
+        self.hub = Some(Hub::new(layout));
+        self.hub_shown = None;
+        self.menu.set_rows(layout.rows);
+        (view.width, view.height) = (layout.width as u32, layout.height as u32);
+        view.layer.set_size(view.width, view.height);
+        view.drawn = false;
+    }
+
     /// Đưa bảng gộp đang mở về state hiện tại, gửi compositor phần đổi.
     pub(super) fn render_hub(&mut self, scale: f32) {
+        self.refit_hub();
         let mut damage = self.draw_hub(scale);
         let (Some(hub), Some(view)) = (self.hub.as_ref(), self.panel.as_mut()) else { return };
         if let Some(column) = &hub.column

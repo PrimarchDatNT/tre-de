@@ -25,6 +25,12 @@ impl Bar {
     /// Phím (bấm hoặc lặp khi giữ) cho bề mặt đang giữ bàn phím: menu ứng dụng nếu đang mở, không
     /// thì trung tâm điều khiển hay bảng gộp. `repeat`: phím đang giữ.
     fn key(&mut self, event: &KeyEvent, repeat: bool) {
+        if self.key_spent == Some(event.raw_code) {
+            if repeat {
+                return;
+            }
+            self.key_spent = None;
+        }
         if self.launcher.is_some() {
             self.launcher_key(event);
         } else if self.hub_open() {

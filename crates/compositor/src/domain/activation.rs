@@ -71,12 +71,31 @@ impl Allow {
 /// trình của cửa sổ sẽ ra trước và của bên xin mã (bấm mục "mở trang web" trong menu của Slack: Slack xin
 /// mã rồi đưa cho trình duyệt). `clients`: tiến trình của mọi app đang nối Wayland. `None`: không biết, vì
 /// `tray` không tự nối Wayland (app X11 qua xwayland-satellite, Flatpak qua proxy D-Bus, biểu tượng do một
-/// tiến trình phụ giữ).
-pub fn is_tray_app(tray: u32, asking: [Option<u32>; 2], mut clients: impl Iterator<Item = u32>) -> Option<bool> {
-    if asking.contains(&Some(tray)) {
+/// tiến trình phụ giữ). Cùng app khi một bên xin là `tray`; `tray` không có cửa sổ nào (`tray_has_window`) thì
+/// cả tổ tiên hay con cháu của nó (`parent`: tiến trình cha): tiến trình phụ giữ biểu tượng mở chương trình
+/// chính, hay ngược lại. Có cửa sổ riêng thì nó chính là app, cha con của nó là app khác (terminal đã mở nó,
+/// trình duyệt nó mở). Chung tổ tiên thì không tính, mọi app đều là con của compositor.
+pub fn is_tray_app(
+    tray: u32,
+    asking: [Option<u32>; 2],
+    mut clients: impl Iterator<Item = u32>,
+    tray_has_window: bool,
+    parent: impl Fn(u32) -> Option<u32>,
+) -> Option<bool> {
+    // Đi lên tối đa 32 bậc, không tính init.
+    let descends = |child: u32, from: u32| {
+        std::iter::successors(Some(child), |&p| parent(p)).take(33).take_while(|&p| p > 1).any(|p| p == from)
+    };
+    let related = |pid| !tray_has_window && (descends(pid, tray) || descends(tray, pid));
+    if asking.into_iter().flatten().any(|pid| pid == tray || related(pid)) {
         return Some(true);
     }
     clients.any(|pid| pid == tray).then_some(false)
+}
+
+/// Tiến trình cha, từ nội dung `/proc/PID/stat`. Tên tiến trình (trong ngoặc) có thể chứa dấu cách và ngoặc.
+pub fn stat_ppid(stat: &str) -> Option<u32> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// Cho hay không (xem đầu file); `None`: không cho, cửa sổ ở yên chỗ cũ.
@@ -124,16 +143,46 @@ mod tests {
         // Vừa bấm Slack (tiến trình 10); Telegram (20) có tin mới, tự xin mã và xin ra trước.
         let ask = |tray_app| Request { since_tray_click: Some(Duration::from_millis(400)), tray_app, ..Default::default() };
         let wayland = [10, 20, 30];
-        assert_eq!(decide(&ask(is_tray_app(10, [Some(20); 2], wayland.into_iter()))), None);
-        assert_eq!(decide(&ask(is_tray_app(10, [Some(10); 2], wayland.into_iter()))), Some(Allow::Tray));
+        let orphan = |_| None;
+        assert_eq!(decide(&ask(is_tray_app(10, [Some(20); 2], wayland.into_iter(), false, orphan))), None);
+        assert_eq!(decide(&ask(is_tray_app(10, [Some(10); 2], wayland.into_iter(), false, orphan))), Some(Allow::Tray));
         // Slack xin mã cho trình duyệt (30) mở link trong menu của nó.
-        assert_eq!(decide(&ask(is_tray_app(10, [Some(30), Some(10)], wayland.into_iter()))), Some(Allow::Tray));
+        assert_eq!(decide(&ask(is_tray_app(10, [Some(30), Some(10)], wayland.into_iter(), false, orphan))), Some(Allow::Tray));
         // Biểu tượng của tiến trình không nối Wayland (99): không biết là app nào, vẫn cho.
-        assert_eq!(is_tray_app(99, [Some(20); 2], wayland.into_iter()), None);
+        assert_eq!(is_tray_app(99, [Some(20); 2], wayland.into_iter(), false, orphan), None);
         assert_eq!(decide(&ask(None)), Some(Allow::Tray));
         // App khác vẫn được theo luật khác, như đang được dùng.
         let typing = Request { newer_than_keyboard_enter: true, ..ask(Some(false)) };
         assert_eq!(decide(&typing), Some(Allow::Keyboard));
+    }
+
+    #[test]
+    fn helper_and_main_process_are_the_same_app() {
+        // Compositor 5 mở hai app 10 và 20; 10 mở tiến trình phụ 11, 11 mở 12.
+        let parent = |pid| match pid {
+            10 | 20 => Some(5),
+            11 => Some(10),
+            12 => Some(11),
+            5 => Some(1),
+            _ => None,
+        };
+        let ask = |tray, asking, has_window| is_tray_app(tray, [Some(asking), None], [10, 11, 12, 20].into_iter(), has_window, parent);
+        let same = |tray, asking| ask(tray, asking, false);
+        assert_eq!(same(10, 12), Some(true), "con cháu của tiến trình giữ biểu tượng");
+        assert_eq!(same(12, 10), Some(true), "tổ tiên của nó");
+        assert_eq!(same(10, 20), Some(false), "anh em: chỉ chung compositor");
+        assert_eq!(same(11, 20), Some(false));
+        assert_eq!(same(1, 10), None, "dừng trước init");
+        // Slack (10) đang mở cửa sổ, Brave (11) do nó mở lên: bấm khay Slack không cho Brave ra trước.
+        assert_eq!(ask(10, 11, true), Some(false), "trình duyệt app mở");
+        assert_eq!(ask(11, 10, true), Some(false), "terminal đã mở app");
+        assert_eq!(ask(10, 10, true), Some(true), "chính app đó");
+    }
+
+    #[test]
+    fn parent_is_read_past_a_name_with_spaces_and_parentheses() {
+        assert_eq!(stat_ppid("42 (Web) Content (x) S 7 42 42 0"), Some(7));
+        assert_eq!(stat_ppid("42"), None);
     }
 
     #[test]

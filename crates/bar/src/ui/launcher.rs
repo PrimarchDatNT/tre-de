@@ -90,6 +90,13 @@ impl Launcher {
         }
     }
 
+    /// Đổi số dòng thấy cùng lúc: dòng đang chọn vẫn thấy, không hở cuối danh sách.
+    pub fn set_rows(&mut self, rows: usize) {
+        self.rows = rows;
+        self.move_by(0);
+        self.scroll_by(0);
+    }
+
     /// Cuộn danh sách `delta` dòng (bánh xe chuột).
     pub fn scroll_by(&mut self, delta: i32) {
         let max = self.results.len().saturating_sub(self.rows);
@@ -288,6 +295,18 @@ mod tests {
         assert!(l.results.get(l.selected).is_none());
         l.move_by(1);
         assert_eq!(l.selected, 0, "danh sách rỗng thì đứng yên");
+    }
+
+    #[test]
+    fn changing_rows_keeps_the_selection_visible_without_a_gap() {
+        let mut l = Launcher::default();
+        l.refresh(&many_apps(), &HashMap::new());
+        let len = l.results.len();
+        l.move_by(len as i32);
+        l.set_rows(4);
+        assert_eq!(l.visible(), len - 4..len, "ít dòng đi: cuộn theo dòng đang chọn");
+        l.set_rows(ROWS);
+        assert_eq!(l.visible(), len - ROWS..len, "nhiều dòng lên: không hở cuối");
     }
 
     fn many_apps() -> Vec<App> {

@@ -234,6 +234,10 @@ struct Bar {
     head_hover: Option<HeadHit>,
     /// Bảng đang được dùng bằng bàn phím (`nav.rs`): bấm chuột thì thôi, để không hiện khung chọn.
     keyboard_nav: bool,
+    /// Phím (mã phím) vừa bấm một nút: lặp của nó không làm gì nữa tới lần bấm sau, không thì giữ phím chạy
+    /// tiếp vào trang, ô mật khẩu vừa mở (hay đóng hết cửa sổ này tới cửa sổ khác). Nhớ đúng phím đó chứ
+    /// không chỉ một cờ: bấm thêm Shift thì phím đang giữ vẫn lặp.
+    key_spent: Option<u32>,
     /// Chỗ bàn phím sẽ dừng ở lần vẽ kế tiếp, và vùng của nút đang chọn ở lần vẽ gần nhất.
     goal: Option<nav::Goal>,
     focus_at: Option<PRegion>,
@@ -407,6 +411,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         zone: Zone::Apps,
         head_hover: None,
         keyboard_nav: false,
+        key_spent: None,
         goal: None,
         focus_at: None,
         osd_timer: None,

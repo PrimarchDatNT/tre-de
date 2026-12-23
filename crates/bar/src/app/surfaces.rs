@@ -135,7 +135,8 @@ impl Bar {
     /// loạt sự kiện, handler không cần báo gì.
     pub(super) fn render_bar(&mut self) {
         // Thanh bar đang ẩn: chữ chạy trên tiêu đề cửa sổ không đáng vẽ. Hiện lại thì vẽ ngay phần đã đổi.
-        if !self.configured || self.width == 0 || self.state.bar_hidden {
+        // Khung đầu vẫn gửi: compositor chờ nó mới mở app tự khởi động.
+        if !self.configured || self.width == 0 || (self.state.bar_hidden && self.drawn.is_some()) {
             return;
         }
         let now = self.started.elapsed();

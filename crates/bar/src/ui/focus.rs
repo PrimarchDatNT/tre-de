@@ -135,15 +135,17 @@ pub fn replacement(regions: &[PRegion], at: &PRegion) -> Option<PanelHit> {
     near.iter().min_by(|a, b| distance(a).total_cmp(&distance(b))).map(|r| r.hit)
 }
 
-/// Việc của phím cách ở `hit`: bật / tắt tại chỗ, không mở trang.
-pub fn space(hit: PanelHit) -> PanelHit {
-    match hit {
-        PanelHit::WifiOpen => PanelHit::WifiToggle,
-        PanelHit::BtOpen => PanelHit::BtToggle,
-        PanelHit::NightOpen => PanelHit::NightToggle,
+/// Nút mà Enter (hay phím cách khi `space`) bấm ở `hit`; phím cách bật / tắt tại chỗ, không mở trang.
+/// Thanh trượt không bấm được như nút (bấm là kéo mức tới chỗ bấm): chỉ thanh âm lượng có việc là tắt tiếng.
+pub fn press(hit: PanelHit, space: bool) -> Option<PanelHit> {
+    Some(match hit {
         PanelHit::Volume => PanelHit::Mute,
+        _ if is_slider(hit) => return None,
+        PanelHit::WifiOpen if space => PanelHit::WifiToggle,
+        PanelHit::BtOpen if space => PanelHit::BtToggle,
+        PanelHit::NightOpen if space => PanelHit::NightToggle,
         other => other,
-    }
+    })
 }
 
 /// Phím Delete ở `hit` (trang Windows: đóng cửa sổ đó).
@@ -232,12 +234,25 @@ mod tests {
             }
             for r in &regions {
                 let known = seen.contains(&r.hit)
-                    || seen.iter().any(|h| space(*h) == r.hit || delete(*h) == Some(r.hit))
+                    || seen.iter().any(|h| press(*h, true) == Some(r.hit) || delete(*h) == Some(r.hit))
                     || is_row_button(r.hit)
                     || matches!(r.hit, PanelHit::ClipItem(_));
                 assert!(known, "trang {page}: không tới được {:?}", r.hit);
             }
         }
+    }
+
+    #[test]
+    fn enter_and_space_on_sliders_and_tiles() {
+        use PanelHit::*;
+        for space in [false, true] {
+            assert_eq!(press(Volume, space), Some(Mute));
+            assert_eq!(press(Brightness, space), None);
+            assert_eq!(press(NightTemp, space), None);
+            assert_eq!(press(Network(1), space), Some(Network(1)));
+        }
+        assert_eq!(press(WifiOpen, false), Some(WifiOpen));
+        assert_eq!(press(WifiOpen, true), Some(WifiToggle));
     }
 
     #[test]

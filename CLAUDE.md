@@ -17,7 +17,8 @@ kiện rê chuột. Vụ thanh âm lượng lag trên HP (0.44.1) cho thấy:
 - **Bảng gộp (`ui::hub`, 0.66.0) ghép ba khung, không vẽ lại chúng.** Đầu bảng, danh sách app, cột điều
   khiển mỗi thứ một `Frame` như khi đứng riêng; `Hub::render` chỉ chép các vùng vừa vẽ lại vào ảnh chung.
   Ảnh giữ lại sau khi đóng và được vẽ sẵn 0,4 giây sau khi thanh bar ẩn, nên bấm Super chỉ vẽ phần khác
-  lần trước. Thanh bar đang ẩn thì `render_bar` không làm gì.
+  lần trước. Thanh bar đang ẩn thì `render_bar` không làm gì, trừ
+  khung đầu (compositor chờ nó mới mở app tự khởi động).
 - **Dựng chạy sau mỗi loạt sự kiện nên phải rẻ:** thứ tính đắt từ state thì nhớ lại (`remember` của
   Compose), đừng tính lại mỗi lần dựng. Đã làm: chữ bỏ dấu và mã QR của mục clipboard
   (`model::clipboard::Memo`; lọc 20 mục 512 KB 50 ms → 0,2 ms), bề rộng chữ thanh bar đo
@@ -48,12 +49,13 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
 - **Nút mới tự đi tới được bằng phím.** `ui::focus` tính đường đi (mũi tên, Tab, chỗ vào trang) từ danh
   sách vùng bấm của lần vẽ gần nhất; không khai thứ tự ở đâu. Vẽ nút bằng `p.button(..)` (hay `p.ring` cho
   hình khác) thì có luôn vùng bấm lẫn khung chọn. Chỉ phải sửa `ui::focus` khi: nút nhỏ nằm trong ô khác
-  (`is_stop`, và cho nó một phím ở `space` / `delete`), nút thuộc khối Tab mới (`block`), trang mới
+  (`is_stop`, và cho nó một phím ở `press` / `delete`), nút thuộc khối Tab mới (`block`), trang mới
   (`origin`: lùi về ô nào). Test `every_button_is_reachable` bắt nút không phím nào tới được.
 - **Trang chưa vẽ thì chưa biết có nút nào:** handler ghi `Bar::goal`, `settle_focus` chọn chỗ dừng sau lần
   dựng đầu rồi dựng lại lần hai (hai lần vẽ phần đổi, không phải hai lần vẽ cả). Nút đang chọn biến mất
   (đóng cửa sổ, xoá mục) thì sang nút gần chỗ đó nhất.
-- Phím lặp (`repeat`) không được bấm nút: giữ Enter trên nút tắt máy sẽ thành bấm hai lần.
+- Phím lặp (`repeat`) không được bấm nút: giữ Enter trên nút tắt máy sẽ thành bấm hai lần. Phím đã bấm một
+  nút (`activate`, `Bar::key_spent`) thì lặp của nó bị bỏ tới khi nhả, không chạy vào trang vừa mở.
 - Thử cả phiên không cần máy thật: `Xvfb` + `xdotool`, chạy `compositor --mod super --bar target/release/bar`
   với `TRE_FAKE_SYSTEM=1` và `HOME`, `XDG_RUNTIME_DIR` riêng (không có `--bar` thì nó dùng bar đã cài; không có
   `--mod super` thì phím tắt là Alt). Mỗi phiên một số màn hình riêng, không thì phím lọt sang phiên kia.

@@ -134,13 +134,13 @@ impl Bar {
             let space = k == Keysym::space;
             if is_enter(k) || space {
                 // Giữ phím không bấm tiếp: nút tắt máy bấm hai lần mới làm, giữ Enter thì không tính.
-                if !repeat {
-                    self.activate(if space || focus::is_slider(hit) { focus::space(hit) } else { hit });
+                if let Some(target) = focus::press(hit, space).filter(|_| !repeat) {
+                    self.activate(target, event.raw_code);
                 }
                 return Step::Used;
             }
             if let Some(close) = focus::delete(hit).filter(|_| k == Keysym::Delete || k == Keysym::KP_Delete) {
-                self.activate(close);
+                self.activate(close, event.raw_code);
                 return Step::Used;
             }
         }
@@ -298,9 +298,10 @@ impl Bar {
         self.clip_results().get(self.ui.clip_selected).copied()
     }
 
-    /// Bấm `hit` bằng bàn phím. Trang vừa đổi thì bàn phím vào trang mới.
-    fn activate(&mut self, hit: PanelHit) {
+    /// Bấm `hit` bằng phím `key` (mã phím). Trang vừa đổi thì bàn phím vào trang mới.
+    fn activate(&mut self, hit: PanelHit, key: u32) {
         self.keyboard_nav = true;
+        self.key_spent = Some(key);
         if hit == PanelHit::Back {
             self.back_by_key();
             return;

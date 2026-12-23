@@ -63,7 +63,10 @@ impl Comp {
         let mut clients = Vec::new();
         handle.with_all_clients(|client| clients.push(client));
         let asking = [client_pid(surface, &self.display_handle), data.client_id.clone().and_then(pid)];
-        activation::is_tray_app(tray, asking, clients.into_iter().filter_map(pid))
+        let parent = |pid: u32| activation::stat_ppid(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?);
+        let tray_has_window =
+            self.desks.windows().any(|(_, w)| w.toplevel().and_then(|t| client_pid(t.wl_surface(), &self.display_handle)) == Some(tray));
+        activation::is_tray_app(tray, asking, clients.into_iter().filter_map(pid), tray_has_window, parent)
     }
 
     /// Đưa cửa sổ ra trước: sang desktop chứa nó, hiện lại nếu đang thu nhỏ, chọn nó. Cửa sổ ở lớp

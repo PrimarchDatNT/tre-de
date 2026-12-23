@@ -171,6 +171,12 @@ pub fn app_display_name(app_id: &str, names: &HashMap<String, String>) -> String
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
+/// `text` có đủ mọi từ của `query`, không kể dấu và hoa thường.
+pub fn has_words(text: &str, query: &str) -> bool {
+    let text = fold(text);
+    fold(query).split_whitespace().all(|word| text.contains(word))
+}
+
 /// Chữ thường, bỏ dấu (tiếng Việt và các dấu Latin hay gặp), để "trinh duyet" tìm ra "Trình duyệt".
 pub fn fold(s: &str) -> String {
     s.to_lowercase()

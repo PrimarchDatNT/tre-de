@@ -17,7 +17,7 @@ use ui_kit::Icon;
 use ui_kit::palette::{accent, DIM, FG, FIELD, LINE, MUTED, ROW_HOVER, SELECTED, SURFACE, TRACK};
 use ui_kit::retained::{Damage, Node, NodePainter, Rect};
 
-use crate::model::apps::{App, search};
+use crate::model::apps::{App, has_words, search};
 use crate::ui::bar::Fonts;
 
 /// Cỡ của menu khi có thanh bar (pixel logic).
@@ -62,11 +62,13 @@ pub struct Launcher {
     pub hover: Option<usize>,
     /// Số dòng thấy cùng lúc.
     pub rows: usize,
+    /// Chữ tìm cũng lọc khung cửa sổ của bảng gộp: ô tìm kiếm ghi vậy.
+    pub windows: bool,
 }
 
 impl Default for Launcher {
     fn default() -> Self {
-        Self { query: String::new(), results: Vec::new(), selected: 0, scroll: 0, hover: None, rows: ROWS }
+        Self { query: String::new(), results: Vec::new(), selected: 0, scroll: 0, hover: None, rows: ROWS, windows: false }
     }
 }
 
@@ -77,6 +79,12 @@ impl Launcher {
         self.selected = 0;
         self.scroll = 0;
         self.hover = None;
+    }
+
+    /// App đang chọn có đủ chữ đang tìm trong tên. Không thì nó chỉ khớp mờ (mô tả, gõ tắt): cửa sổ có đúng
+    /// chữ đó đáng mở hơn.
+    pub fn named(&self, apps: &[App]) -> bool {
+        self.results.get(self.selected).is_some_and(|&i| has_words(&apps[i].name, &self.query))
     }
 
     /// Chọn lên/xuống `delta` dòng, cuộn theo để luôn thấy dòng đang chọn.
@@ -128,7 +136,7 @@ impl Launcher {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Part {
     /// Ô tìm kiếm; `active`: bàn phím đang ở đây (có con trỏ nhập).
-    Search { query: String, active: bool },
+    Search { query: String, active: bool, windows: bool },
     /// Lời báo giữa danh sách khi không có dòng nào.
     Message { text: Option<&'static str>, cy: f32 },
     Row(Option<Row>),
@@ -155,7 +163,7 @@ pub fn compose(apps: &[App], l: &Launcher, icons: &Icons, w: f32, active: bool) 
     let mut c = Vec::with_capacity(l.rows + 3);
     let mut put = |rect, props| c.push(Node { rect, props });
     let list_h = l.rows as f32 * ROW_H;
-    put(Rect::new(PAD, PAD, w - 2.0 * PAD, SEARCH_H), Part::Search { query: l.query.clone(), active });
+    put(Rect::new(PAD, PAD, w - 2.0 * PAD, SEARCH_H), Part::Search { query: l.query.clone(), active, windows: l.windows });
     // máy nào cũng có app: danh sách rỗng là lần đọc đầu tiên lúc bar mở chưa xong
     let text = l.results.is_empty().then_some(if apps.is_empty() { "Loading apps…" } else { "No apps found" });
     let cy = LIST_Y + list_h / 2.0;
@@ -203,14 +211,15 @@ pub fn update(fonts: &mut Fonts, drawn: &mut Drawn, apps: &[App], l: &Launcher, 
 fn draw_part(fonts: &mut Fonts, p: &mut NodePainter<()>, width: f32, part: &Part) {
     let r = &mut fonts.regular;
     match part {
-        Part::Search { query, active } => {
+        Part::Search { query, active, windows } => {
             let (fx, fy, fw) = (PAD, PAD, width - 2.0 * PAD);
             p.round_rect(fx, fy, fw, SEARCH_H, 10.0, FIELD);
             let cy = fy + SEARCH_H / 2.0;
             p.text_mid(r, I_SEARCH, 15.0, fx + 14.0, cy, MUTED);
             let tx = fx + 44.0;
             let caret = if query.is_empty() {
-                p.text_mid(r, "Search apps…", 15.0, tx + 6.0, cy, DIM);
+                let hint = if *windows { "Search windows and apps…" } else { "Search apps…" };
+                p.text_mid(r, hint, 15.0, tx + 6.0, cy, DIM);
                 tx
             } else {
                 let shown = p.fit_trimmed(r, query, 15.0, fw - 60.0);
@@ -258,6 +267,17 @@ fn draw_part(fonts: &mut Fonts, p: &mut NodePainter<()>, width: f32, part: &Part
 mod tests {
     use super::*;
     use crate::model::apps::sample_apps;
+
+    #[test]
+    fn a_fuzzy_match_is_not_a_named_one() {
+        let app = |name: &str, comment: &str| App { name: name.into(), comment: comment.into(), ..sample_apps()[0].clone() };
+        let apps = [app("Terminal", "Zed's text rendering, your font"), app("Trình duyệt", "")];
+        let l = |query: &str, results: Vec<usize>| Launcher { query: query.into(), results, ..Default::default() };
+        assert!(l("term", vec![0]).named(&apps));
+        assert!(l("duyet trinh", vec![1]).named(&apps));
+        assert!(!l("zeta", vec![0]).named(&apps));
+        assert!(!l("term", vec![]).named(&apps));
+    }
 
     #[test]
     fn selection_moves_and_scrolls_to_stay_visible() {

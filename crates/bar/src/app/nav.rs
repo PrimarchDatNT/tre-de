@@ -74,6 +74,7 @@ impl Bar {
         self.ui.focus = hit;
         // Chuột đang đứng yên thôi tính là rê: tên nút nguồn phải là nút mà Enter sẽ bấm.
         self.ui.hover = None;
+        (self.win_list.hover, self.hub_at) = (None, None);
         self.goal = None;
         self.keyboard_nav = true;
     }

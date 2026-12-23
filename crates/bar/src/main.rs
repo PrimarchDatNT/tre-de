@@ -181,6 +181,17 @@ fn preview_hub(path: &str, scale: f32, page: &str, screen: Option<(f32, f32)>, d
     let apps: Vec<_> = model::apps::sample_apps().into_iter().chain(model::apps::sample_apps()).collect();
     let mut menu = ui::launcher::Launcher { rows: hub.layout.rows, ..Default::default() };
     menu.refresh(&apps, &std::collections::HashMap::new());
+    // Cửa sổ mẫu ở cả ba desktop và hai màn hình phụ, có cái thu nhỏ.
+    let state = ipc::State { desk, ..ui::bar::sample_state() };
+    let names = model::apps::name_map(&model::apps::sample_apps());
+    let windows = if hub.layout.wins > 0.0 { ui::hub_windows::items(&state, &names, "") } else { Vec::new() };
+    let mut finder = services::icons::IconFinder::for_apps();
+    let icon_names = model::apps::icon_map(&services::apps::load_all());
+    let px = (ui::bar::TAB_ICON * scale).round() as u32;
+    let tab_icons = state.windows.iter().map(|w| (w.app_id.clone(), finder.load_app_icon(&w.app_id, &icon_names, px))).collect();
+    menu.windows = hub.layout.wins > 0.0;
+    let mut list = ui::hub_windows::List::default();
+    list.sync(&windows, hub.layout.wins_h(), false);
     let view = ui::hub::View {
         desk,
         clock: &platform::time::clock(),
@@ -192,6 +203,10 @@ fn preview_hub(path: &str, scale: f32, page: &str, screen: Option<(f32, f32)>, d
         menu: &menu,
         icons: &std::collections::HashMap::new(),
         apps_active: !keyboard,
+        windows: &windows,
+        list: &list,
+        tab_icons: &tab_icons,
+        windows_active: false,
     };
     hub.render(&mut fonts, &view, ui_kit::retained::Damage::Full, scale);
     let m = (16.0 * scale) as u32;

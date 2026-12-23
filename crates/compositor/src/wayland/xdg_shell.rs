@@ -208,7 +208,7 @@ impl Comp {
         self.desks.id_of(surface.wl_surface()).filter(|&id| self.desks.is_floating(id))
     }
 
-    fn set_fullscreen(&mut self, surface: &ToplevelSurface, on: bool) {
+    pub(crate) fn set_fullscreen(&mut self, surface: &ToplevelSurface, on: bool) {
         let Some(id) = self.desks.id_of(surface.wl_surface()) else { return };
         if self.desks.set_fullscreen(id, on) {
             if !on {

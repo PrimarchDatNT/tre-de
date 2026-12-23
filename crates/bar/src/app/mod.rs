@@ -74,6 +74,7 @@ use crate::services::apps as app_files;
 use crate::ui::bar::{Fonts, HEIGHT, Hit, Region};
 use crate::services::icons::IconFinder;
 use crate::ui::hub::{HeadHit, Hub};
+use crate::ui::hub_windows::List;
 use crate::ui::launcher::{self, Launcher};
 use crate::services::mpris::{self, Mpris};
 use crate::model::player::Player;
@@ -151,6 +152,8 @@ struct PickerView {
 enum Zone {
     Apps,
     Head(HeadHit),
+    /// Khung cửa sổ đang mở; dòng đang chọn ở `win_list`.
+    Windows,
     /// Cột bên phải; nút đang chọn ở `Ui::focus`.
     Column,
 }
@@ -230,8 +233,13 @@ struct Bar {
     hub: Option<Hub>,
     hub_shown: Option<HubShown>,
     zone: Zone,
+    /// Khung cửa sổ của bảng gộp: chỗ chọn, chỗ cuộn, chỗ rê; phần lẻ của lần cuộn bàn di chuột.
+    win_list: List,
+    win_scroll: f64,
     /// Chỗ rê chuột ở đầu bảng gộp.
     head_hover: Option<HeadHit>,
+    /// Con trỏ đang ở đây trên bảng gộp; `None`: ở ngoài, hay đang dùng bàn phím.
+    hub_at: Option<(f32, f32)>,
     /// Bảng đang được dùng bằng bàn phím (`nav.rs`): bấm chuột thì thôi, để không hiện khung chọn.
     keyboard_nav: bool,
     /// Phím (mã phím) vừa bấm một nút: lặp của nó không làm gì nữa tới lần bấm sau, không thì giữ phím chạy
@@ -409,7 +417,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         hub: None,
         hub_shown: None,
         zone: Zone::Apps,
+        win_list: List::default(),
+        win_scroll: 0.0,
         head_hover: None,
+        hub_at: None,
         keyboard_nav: false,
         key_spent: None,
         goal: None,
@@ -477,9 +488,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         ui_kit::palette::set_accent(c);
                     }
                     let hidden_changed = state.bar_hidden != bar.state.bar_hidden;
+                    let windows = bar.hub_at.map(|_| bar.win_items().0);
                     bar.state = state;
                     if hidden_changed {
                         bar.bar_hidden_changed();
+                    }
+                    if windows.is_some_and(|before| before != bar.win_items().0) {
+                        bar.hub_windows_changed();
                     }
                 }
                 channel::Event::Msg(FromCompositor::Key(press)) => bar.media_key(press),

@@ -377,7 +377,7 @@ impl Bar {
         wipe_string(&mut self.password);
         self.ui = panel::Ui::default();
         (self.goal, self.focus_at, self.keyboard_nav) = (None, None, false);
-        (self.zone, self.head_hover) = (Zone::Apps, None);
+        (self.zone, self.head_hover, self.win_list.hover, self.hub_at) = (Zone::Apps, None, None, None);
         if !self.state.bar_hidden {
             self.hub = None;
         }
@@ -395,11 +395,15 @@ impl Bar {
             self.warm_menu_icons(&all);
         }
         let selected = self.menu.results.get(self.menu.selected).and_then(|&i| self.apps.get(i)).map(|a| a.id.clone());
+        let first = self.apps.is_empty();
         self.apps = all;
         // `results` trỏ vào danh sách app: đổi danh sách là lọc lại, kể cả khi menu đang đóng
         self.menu.refresh(&self.apps, &self.app_counts);
         if let Some(pos) = selected.and_then(|id| self.menu.results.iter().position(|&i| self.apps[i].id == id)) {
             self.menu.move_by(pos as i32);
+        }
+        if first {
+            self.hub_apps_ready();
         }
         self.reset_tab_icons();
         // Thanh bar ẩn từ lúc bar mở: có danh sách app rồi thì vẽ sẵn bảng gộp được.

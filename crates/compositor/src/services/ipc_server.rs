@@ -260,7 +260,16 @@ impl Comp {
         }
         match cmd {
             Command::Desk { desk } => self.desks.set_desk(Desk::from_number(desk).unwrap_or(self.desks.desk)),
-            Command::Activate { id } => self.desks.focus(id),
+            // Bảng gộp liệt kê cửa sổ của mọi desktop: sang luôn desktop của nó.
+            Command::Activate { id } => {
+                self.activate_window(id);
+                // Người dùng chọn đích danh cửa sổ này: cửa sổ toàn màn hình đang che nó thì thôi toàn màn
+                // hình (có thể có vài cái chồng nhau). Mỗi vòng bớt một cái.
+                while let Some(cover) = self.desks.covered_by(id).and_then(|c| self.desks.window(c)?.toplevel().cloned()) {
+                    self.set_fullscreen(&cover, false);
+                }
+                return;
+            }
             Command::Close { id } => {
                 if let Some(t) = self.desks.window(id).and_then(|w| w.toplevel()) {
                     t.send_close();

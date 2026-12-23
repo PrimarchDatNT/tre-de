@@ -93,6 +93,8 @@ pub struct Desks<W = Window> {
     windows: HashMap<WinId, W>,
     /// Vị trí đã giao cho từng cửa sổ đang hiện, để đặt lại khi app đổi viền của nó.
     targets: HashMap<WinId, Rectangle32>,
+    /// Cửa sổ bị ẩn vì cửa sổ toàn màn hình nào che, ở lần xếp gần nhất.
+    covers: HashMap<WinId, WinId>,
     next: WinId,
     /// Cửa sổ trên từng màn hình phụ (theo tên cổng), luật Desktop 3.
     sides: BTreeMap<String, Floating>,
@@ -124,6 +126,7 @@ impl<W> Desks<W> {
             switcher: Switcher::new(),
             windows: HashMap::new(),
             targets: HashMap::new(),
+            covers: HashMap::new(),
             next: 1,
             sides: BTreeMap::new(),
             main_area: Geo::new(0, 0, 1280, 800),
@@ -433,6 +436,7 @@ impl<W> Desks<W> {
         self.maximize_on_place.remove(&id);
         self.switcher.forget(id);
         self.targets.remove(&id);
+        self.covers.remove(&id);
         let window = self.windows.remove(&id);
         if was_focused {
             match parent {
@@ -795,12 +799,14 @@ impl<W> Desks<W> {
         // hình của nó; cửa sổ khác trên màn hình đó ẩn.
         let mut full: Vec<WinId> = self.shown_fullscreen().into_iter().collect();
         full.extend(names.iter().filter_map(|n| self.side_fullscreen(n)));
+        self.covers.clear();
         for id in full {
             let screen = self.fullscreen_screen(id, usable, screens);
             let covered = |r: &Rectangle32| {
                 let c = (r.loc.x + r.size.w / 2, r.loc.y + r.size.h / 2);
                 screen.contains(c)
             };
+            self.covers.extend(list.iter().filter(|(w, r)| *w != id && covered(r)).map(|(w, _)| (*w, id)));
             list.retain(|(w, r)| *w != id && !covered(r));
             list.push((id, screen));
         }
@@ -823,6 +829,11 @@ impl<W> Desks<W> {
     /// Cửa sổ toàn màn hình đang hiện phủ màn hình `screen` (để ẩn thanh bar trên màn hình đó).
     pub fn fullscreen_covers(&self, screen: Rectangle32) -> bool {
         self.shown_fullscreen().and_then(|id| self.targets.get(&id)).is_some_and(|r| *r == screen)
+    }
+
+    /// Cửa sổ toàn màn hình đang che `id`.
+    pub fn covered_by(&self, id: WinId) -> Option<WinId> {
+        self.covers.get(&id).copied()
     }
 
     pub fn target(&self, id: WinId) -> Option<Rectangle32> {
@@ -1323,6 +1334,30 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_window_knows_which_fullscreen_ones_cover_it() {
+        let mut d = Desks::new();
+        let (a, b, c) = (open(&mut d, "a"), open(&mut d, "b"), open(&mut d, "c"));
+        d.set_fullscreen(a, true);
+        d.set_fullscreen(b, true);
+        d.focus(c);
+        for _ in 0..2 {
+            visible(&mut d);
+            let cover = d.covered_by(c).expect("c còn bị che");
+            assert!(cover == a || cover == b);
+            assert_eq!(d.covered_by(cover), None, "cửa sổ đang che thì không bị che");
+            d.set_fullscreen(cover, false);
+        }
+        assert!(visible(&mut d).iter().any(|(w, _)| *w == c));
+        assert_eq!(d.covered_by(c), None);
+        // Cửa sổ vừa đóng không kéo cửa sổ nào ra khỏi toàn màn hình.
+        d.set_fullscreen(a, true);
+        visible(&mut d);
+        assert_eq!(d.covered_by(c), Some(a));
+        d.remove_with_parent(c, None);
+        assert_eq!(d.covered_by(c), None);
+    }
+
+    #[test]
     fn fullscreen_on_the_side_screen_covers_only_that_screen() {
         let mut d = Desks::new();
         with_side(&mut d);
@@ -1338,6 +1373,21 @@ mod tests {
         assert!(shown.contains(&(side, rect(SIDE.0, SIDE.1, SIDE.2, SIDE.3))), "{shown:?}");
         assert!(!shown.iter().any(|(w, _)| *w == other), "cửa sổ khác của màn hình phụ bị che");
         assert!(shown.iter().any(|(w, _)| *w == main), "màn hình chính vẫn hiện");
+        d.focus(other);
+        visible2(&mut d);
+        assert_eq!((d.covered_by(other), d.covered_by(main)), (Some(side), None));
+        // Cửa sổ lớp nổi nằm trên màn hình phụ: cái đang che nó là của màn hình phụ, không phải màn chính.
+        let float = d.add("float");
+        assert!(d.make_popup(float));
+        let area = geo(SIDE);
+        d.popups.committed(float, 200, 100, area);
+        d.popups.move_to(float, SIDE.0 + 50, SIDE.1 + 50, area);
+        d.set_fullscreen(main, true);
+        d.focus(float);
+        visible2(&mut d);
+        assert_eq!(d.covered_by(float), Some(side));
+        d.set_fullscreen(main, false);
+        visible2(&mut d);
         assert!(!d.fullscreen_covers(rect(FULL.0, FULL.1, FULL.2, FULL.3)), "thanh bar không ẩn");
     }
 

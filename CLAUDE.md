@@ -14,8 +14,9 @@ kiện rê chuột. Vụ thanh âm lượng lag trên HP (0.44.1) cho thấy:
   đổi state, không gọi vẽ, không khai báo phần nào cần vẽ: state đọc ở hai chỗ (nhiệt độ Night Light ở
   thanh trượt lẫn dòng "On · 4500K") nằm trong props của cả hai phần nên tự vẽ lại cả hai. Menu ứng
   dụng (`launcher`, từ 0.66.0) cũng vậy; chỉ còn cửa sổ Super+P vẽ cả, gọi tay.
-- **Bảng gộp (`ui::hub`, 0.66.0) ghép ba khung, không vẽ lại chúng.** Đầu bảng, danh sách app, cột điều
-  khiển mỗi thứ một `Frame` như khi đứng riêng; `Hub::render` chỉ chép các vùng vừa vẽ lại vào ảnh chung.
+- **Bảng gộp (`ui::hub`, 0.66.0) ghép bốn khung, không vẽ lại chúng.** Đầu bảng, khung cửa sổ
+  (`ui::hub_windows`, từ 0.67.0), danh sách app, cột điều khiển mỗi thứ một `Frame` như khi đứng riêng;
+  `Hub::render` chỉ chép các vùng vừa vẽ lại vào ảnh chung.
   Ảnh giữ lại sau khi đóng và được vẽ sẵn 0,4 giây sau khi thanh bar ẩn, nên bấm Super chỉ vẽ phần khác
   lần trước. Thanh bar đang ẩn thì `render_bar` không làm gì, trừ
   khung đầu (compositor chờ nó mới mở app tự khởi động).
@@ -50,7 +51,8 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   sách vùng bấm của lần vẽ gần nhất; không khai thứ tự ở đâu. Vẽ nút bằng `p.button(..)` (hay `p.ring` cho
   hình khác, `p.ring_polygon` cho hình mép chéo) thì có luôn vùng bấm lẫn khung chọn. Chỉ phải sửa
   `ui::focus` khi: nút nhỏ nằm trong ô khác (`is_stop`, và cho nó một phím ở `press` / `delete`), nút
-  thuộc khối Tab mới (`block`), trang mới (`origin`: lùi về ô nào). Test `every_button_is_reachable` bắt nút không phím nào tới được.
+  thuộc khối Tab mới (`block`), trang mới (`origin`: lùi về ô nào). Test `every_button_is_reachable` bắt nút
+  không phím nào tới được.
 - **Trang chưa vẽ thì chưa biết có nút nào:** handler ghi `Bar::goal`, `settle_focus` chọn chỗ dừng sau lần
   dựng đầu rồi dựng lại lần hai (hai lần vẽ phần đổi, không phải hai lần vẽ cả). Nút đang chọn biến mất
   (đóng cửa sổ, xoá mục) thì sang nút gần chỗ đó nhất.

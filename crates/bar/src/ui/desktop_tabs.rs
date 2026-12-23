@@ -13,7 +13,7 @@ use super::bar::{HEIGHT, PILL_H, PILL_Y};
 
 /// Biểu tượng nét viền của kiểu `Classic`, theo kiểu xếp cửa sổ của desktop 1 (một cửa sổ đầy màn
 /// hình), 2 (chia cột), 3 (cửa sổ nổi); cỡ, lề hai bên và khoảng cách giữa hai nút.
-const ICONS: [&str; 3] = [lucide::APP_WINDOW, lucide::COLUMNS_2, lucide::COPY];
+pub const ICONS: [&str; 3] = [lucide::APP_WINDOW, lucide::COLUMNS_2, lucide::COPY];
 const ICON: f32 = 13.0;
 const ICON_PAD: f32 = 10.0;
 const GAP: f32 = 3.0;

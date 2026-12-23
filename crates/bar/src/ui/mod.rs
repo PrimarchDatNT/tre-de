@@ -6,6 +6,7 @@ pub mod desktop_tabs;
 pub mod focus;
 pub mod glyphs;
 pub mod hub;
+pub mod hub_windows;
 pub mod launcher;
 pub mod osd;
 pub mod panel;

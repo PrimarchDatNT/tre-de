@@ -498,16 +498,23 @@ thì tạm hiện chữ cái đầu). Trên ổ cứng quay, lần bấm Super �
 **Chế độ không thanh bar** (từ 0.66.0). `Super+Shift+F` ẩn thanh bar ở cả ba desktop, cửa sổ dùng trọn
 màn hình; bấm lần nữa để hiện lại. TRE nhớ vào `bar = hidden`. Lúc này phím Super mở một **bảng gộp**
 giữa màn hình thay cho menu ứng dụng: hàng trên cùng chọn desktop, ghi pin và ngày giờ (bấm vào để xem
-lịch), bên trái là menu ứng dụng, bên phải là trung tâm điều khiển. `Super+V` mở nó ở lịch sử
-clipboard. Khi một cửa sổ tự toàn màn hình (phim, F11) che thanh bar, phím Super cũng mở bảng này. Màn
-hình nhỏ thì bảng bớt dòng app, trang dài hơn khung thì cuộn.
+lịch), bên trái là các cửa sổ đang mở (từ 0.67.0), ở giữa là menu ứng dụng, bên phải là trung tâm điều
+khiển. `Super+V` mở nó ở lịch sử clipboard. Khi một cửa sổ tự toàn màn hình (phim, F11) che thanh bar,
+phím Super cũng mở bảng này. Màn hình nhỏ thì bảng bớt dòng app, trang dài hơn khung thì cuộn; hẹp quá
+(dưới 978 px) thì bỏ khung cửa sổ.
+
+Khung cửa sổ nhóm theo desktop (đang xem trước, rồi 1 → 3), sau đó theo từng màn hình phụ; bấm một dòng để
+chuyển tới (đang có cửa sổ khác toàn màn hình che nó thì cửa sổ đó thôi toàn màn hình), nút `×` hiện khi rê
+chuột để đóng.
 
 Bảng làm cho bàn phím là chính (chuột vẫn dùng được như thường):
 
 | Phím | Việc |
 |---|---|
-| gõ chữ | Tìm app, bàn phím đang ở đâu cũng được (trừ khi trang bên phải đang có ô chữ: mật khẩu Wi-Fi, tìm clipboard, mã màu) |
-| `Tab` / `Shift+Tab` | Đi từng khối: danh sách app → các ô → thanh trượt → nhạc → app chạy nền → nút nguồn → desktop → ngày giờ |
+| gõ chữ | Tìm app và cửa sổ, bàn phím đang ở đâu cũng được (trừ khi trang bên phải đang có ô chữ: mật khẩu Wi-Fi, tìm clipboard, mã màu). Không app nào có tên chứa chữ đó mà có cửa sổ khớp thì `Enter` chuyển tới cửa sổ |
+| `Tab` / `Shift+Tab` | Đi từng khối: danh sách app → các ô → thanh trượt → nhạc → app chạy nền → nút nguồn → desktop → ngày giờ → cửa sổ |
+| `←` ở danh sách app | Sang khung cửa sổ, dòng ngang tầm; `↑` `↓` đi giữa các cửa sổ, `→` về danh sách app |
+| `Delete` ở khung cửa sổ | Đóng cửa sổ đang chọn |
 | mũi tên | Đi từng nút; tới mép thì sang khung bên cạnh (`→` từ danh sách app vào nút ngang tầm dòng đang chọn, `↑` ở dòng đầu lên hàng desktop) |
 | `Enter` | Bấm nút đang chọn: mở app, mở trang, sang desktop |
 | `Space` | Bật / tắt ngay tại chỗ, không mở trang: Wi-Fi, Bluetooth, Night Light, tắt tiếng |

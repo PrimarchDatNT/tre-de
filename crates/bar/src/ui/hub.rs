@@ -1,21 +1,25 @@
 //! Bảng gộp giữa màn hình, mở bằng Super khi không có thanh bar: đầu bảng chọn desktop và ghi pin, ngày giờ;
-//! bên trái danh sách app (`launcher`), bên phải trung tâm điều khiển (`panel`).
+//! bên trái các cửa sổ đang mở (`hub_windows`, khi màn hình đủ rộng), giữa danh sách app (`launcher`), bên
+//! phải trung tâm điều khiển (`panel`).
 //!
 //! Mỗi khung là một ảnh vẽ lại theo phần như khi nó đứng riêng; [`Hub::render`] chỉ chép các vùng vừa vẽ lại
-//! của từng khung vào ảnh chung. Đi một dòng app thì hai dòng được vẽ và chép, hai khung kia không động tới.
+//! của từng khung vào ảnh chung. Đi một dòng app thì hai dòng được vẽ và chép, các khung kia không động tới.
 //! Ảnh giữ lại sau khi đóng: mở lần sau chỉ vẽ phần đổi so với lần trước.
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
+use std::collections::HashMap;
+
 use chrono::{Datelike, NaiveDate};
 use textrender::{Canvas, Rgb};
-use ui_kit::Region;
+use ui_kit::{Icon, Region};
 use ui_kit::palette::{FG, HOVER, LINE, MUTED, RED, SELECTED, SURFACE, accent};
 use ui_kit::retained::{Damage, Frame, Node, NodePainter, PixelRect, Pointer, Rect};
 
 use super::bar::Fonts;
 use super::desktop_tabs::{self, DeskTab, PILL_TALL, PILL_W};
 use super::glyphs::battery_icon;
+use super::hub_windows::{self, Item, List, WINS_W, WinHit};
 use super::launcher::{self, Icons, Launcher};
 use super::panel::{self, PRegion};
 use crate::model::apps::App;
@@ -37,6 +41,8 @@ const OVERLAP: f32 = 14.0;
 const SEAM: f32 = 10.0;
 /// Danh sách app rộng nhất.
 const APPS_W: f32 = 568.0;
+/// Danh sách app hẹp hơn chừng này thì bỏ khung cửa sổ.
+const APPS_MIN: f32 = 340.0;
 
 /// Bố cục theo cỡ màn hình, pixel logic.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,6 +51,8 @@ pub struct Layout {
     pub height: f32,
     /// Số dòng app.
     pub rows: usize,
+    /// Bề rộng khung cửa sổ; 0: màn hình hẹp, không có.
+    pub wins: f32,
 }
 
 impl Layout {
@@ -54,9 +62,11 @@ impl Layout {
         let most = APPS_Y + launcher::height(ROWS);
         let rows = launcher::rows_in((h - 2.0 * MARGIN - 2.0).min(most) - APPS_Y).min(ROWS);
         let full = APPS_W - OVERLAP + panel::WIDTH;
-        let width = (w - 2.0 * MARGIN).min(full).max(panel::WIDTH + 240.0);
+        let room = w - 2.0 * MARGIN;
+        let wins = if room >= WINS_W + APPS_MIN - OVERLAP + panel::WIDTH { WINS_W } else { 0.0 };
+        let width = room.min(wins + full).max(panel::WIDTH + 240.0);
         // Đáy cách nút nguồn 14 px như lề của cột bên phải.
-        Self { width, height: APPS_Y + launcher::height(rows) + 2.0, rows }
+        Self { width, height: APPS_Y + launcher::height(rows) + 2.0, rows, wins }
     }
 
     fn column_x(&self) -> f32 {
@@ -64,7 +74,12 @@ impl Layout {
     }
 
     fn apps_w(&self) -> f32 {
-        self.column_x() + OVERLAP
+        self.column_x() + OVERLAP - self.wins
+    }
+
+    /// Chiều cao khung cửa sổ: dưới đường kẻ của đầu bảng tới đáy.
+    pub fn wins_h(&self) -> f32 {
+        self.height - HEAD_H - 1.0
     }
 
     /// Chiều cao phần thân của cột bên phải.
@@ -135,6 +150,11 @@ pub struct View<'a> {
     pub icons: &'a Icons,
     /// Bàn phím đang ở danh sách app.
     pub apps_active: bool,
+    /// Khung cửa sổ: danh sách đã lọc, chỗ chọn, biểu tượng theo `app_id`, bàn phím đang ở đó.
+    pub windows: &'a [Item],
+    pub list: &'a List,
+    pub tab_icons: &'a HashMap<String, Option<Icon>>,
+    pub windows_active: bool,
 }
 
 fn compose_head(fonts: &mut Fonts, v: &View, width: f32, scale: f32) -> Vec<Node<HeadPart>> {
@@ -215,6 +235,7 @@ fn draw_head(fonts: &mut Fonts, p: &mut NodePainter<HeadHit>, part: &HeadPart) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Spot {
     Head(Option<HeadHit>),
+    Windows(Option<WinHit>),
     /// Danh sách app; toạ độ dọc của menu.
     Apps(f32),
     /// Cột bên phải; toạ độ của trang.
@@ -229,6 +250,7 @@ pub struct Hub {
     /// Ảnh BGRA đã bo góc gửi compositor.
     pub argb: Vec<u8>,
     head: Option<HeadFrame>,
+    windows: Option<Frame<hub_windows::Part, WinHit>>,
     apps: Option<launcher::Drawn>,
     /// Cột bên phải: trang vẽ trọn chiều cao của nó, cuộn khi dài hơn khung.
     pub column: Option<panel::Frame>,
@@ -246,6 +268,7 @@ impl Hub {
             canvas: Canvas::new(1, 1, SURFACE),
             argb: Vec::new(),
             head: None,
+            windows: None,
             apps: None,
             column: None,
             scroll: 0.0,
@@ -298,6 +321,9 @@ impl Hub {
         if y < HEAD_H {
             let regions: Vec<Region<HeadHit>> = self.head.as_ref().map(|h| h.regions()).unwrap_or_default();
             Spot::Head(ui_kit::hit_test(&regions, x, y))
+        } else if x < self.layout.wins {
+            let regions: Vec<Region<WinHit>> = self.windows.as_ref().map(|w| w.regions()).unwrap_or_default();
+            Spot::Windows(ui_kit::hit_test(&regions, x, y - HEAD_H - 1.0))
         } else if x < self.layout.column_x() + SEAM {
             Spot::Apps(y - APPS_Y)
         } else {
@@ -313,10 +339,10 @@ impl Hub {
         let full = (w, h) != self.size() || scale != self.scale || accent() != self.accent || self.argb.is_empty();
         if full {
             self.canvas = Canvas::new(w, h, SURFACE);
-            (self.scale, self.accent, self.head, self.apps) = (scale, accent(), None, None);
+            (self.scale, self.accent, self.head, self.windows, self.apps) = (scale, accent(), None, None, None);
         }
         let px = |v: f32| (v * scale).round() as i32;
-        // Đường kẻ dưới đầu bảng thuộc về đầu bảng; hai khung dưới bắt đầu ngay sau nó.
+        // Đường kẻ dưới đầu bảng thuộc về đầu bảng; các khung dưới bắt đầu ngay sau nó.
         let top = px(HEAD_H) + scale.round().max(1.0) as i32;
         let seam = px(self.layout.column_x()) + px(SEAM);
         let mut out = Vec::new();
@@ -334,6 +360,23 @@ impl Hub {
         copy(&mut self.canvas, &head.canvas, &damage, (0, 0), PixelRect { x: 0, y: 0, w, h: top as u32 }, &mut out);
         self.head = Some(head);
 
+        let left = px(self.layout.wins);
+        if left > 0 {
+            let nodes = hub_windows::compose(v.windows, v.list, v.tab_icons, v.windows_active, !v.menu.query.trim().is_empty(), self.layout.wins_h());
+            let size = (left as u32, h - top as u32);
+            let draw = |p: &mut NodePainter<WinHit>, part: &hub_windows::Part| hub_windows::draw_part(fonts, p, part);
+            let (windows, damage) = match self.windows.take() {
+                Some(mut windows) => {
+                    let damage = windows.update(nodes, size, scale, v.list.hover, draw);
+                    (windows, damage)
+                }
+                None => (Frame::new(nodes, size, scale, SURFACE, v.list.hover, draw), Damage::Full),
+            };
+            let area = PixelRect { x: 0, y: top, w: size.0, h: size.1 };
+            copy(&mut self.canvas, &windows.canvas, &damage, (0, top), area, &mut out);
+            self.windows = Some(windows);
+        }
+
         let apps_w = self.layout.apps_w();
         let (apps, damage) = match self.apps.take() {
             Some(mut apps) => {
@@ -342,8 +385,8 @@ impl Hub {
             }
             None => (launcher::draw(fonts, v.apps, v.menu, v.icons, apps_w, v.apps_active, scale), Damage::Full),
         };
-        let area = PixelRect { x: 0, y: top, w: seam as u32, h: h - top as u32 };
-        copy(&mut self.canvas, &apps.canvas, &damage, (0, px(APPS_Y)), area, &mut out);
+        let area = PixelRect { x: left, y: top, w: (seam - left) as u32, h: h - top as u32 };
+        copy(&mut self.canvas, &apps.canvas, &damage, (left, px(APPS_Y)), area, &mut out);
         self.apps = Some(apps);
 
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
@@ -443,6 +486,11 @@ mod tests {
         apps_active: bool,
         moves: i32,
         scroll: f32,
+        /// Khung cửa sổ: state từ compositor, chỗ chọn, chữ tìm, bàn phím đang ở đó.
+        wins: ipc::State,
+        list: List,
+        query: &'static str,
+        wins_active: bool,
     }
 
     fn today() -> NaiveDate {
@@ -450,7 +498,8 @@ mod tests {
     }
 
     fn state(page: &str) -> State {
-        State { sample: Sample::new(page), desk: 2, clock: "21:36", head: None.into(), apps_active: true, moves: 0, scroll: 0.0 }
+        let wins = crate::ui::bar::sample_state();
+        State { sample: Sample::new(page), desk: 2, clock: "21:36", head: None.into(), apps_active: true, moves: 0, scroll: 0.0, wins, list: List::default(), query: "", wins_active: false }
     }
 
     /// Đưa `hub` về state `s`, như `app::hub` làm sau mỗi loạt sự kiện.
@@ -466,9 +515,12 @@ mod tests {
             }
         };
         let apps: Vec<App> = (0..2).flat_map(|_| crate::model::apps::sample_apps()).collect();
-        let mut menu = Launcher { rows: hub.layout.rows, ..Default::default() };
+        let mut menu = Launcher { rows: hub.layout.rows, windows: hub.layout.wins > 0.0, query: s.query.into(), ..Default::default() };
         menu.refresh(&apps, &HashMap::new());
         menu.move_by(s.moves);
+        let windows = if hub.layout.wins > 0.0 { hub_windows::items(&s.wins, &HashMap::new(), s.query) } else { Vec::new() };
+        let mut list = s.list.clone();
+        list.sync(&windows, hub.layout.wins_h(), s.wins_active);
         hub.scale = scale;
         hub.scroll = 0.0;
         hub.scroll_by(s.scroll);
@@ -483,6 +535,10 @@ mod tests {
             menu: &menu,
             icons: &HashMap::new(),
             apps_active: s.apps_active,
+            windows: &windows,
+            list: &list,
+            tab_icons: &HashMap::new(),
+            windows_active: s.wins_active,
         };
         hub.render(fonts, &view, column, scale)
     }
@@ -494,7 +550,7 @@ mod tests {
         let Some(mut fonts) = Fonts::load() else { return };
         type Edit = fn(&mut State);
         // (việc, sửa state, phần ảnh vẽ lại nhiều nhất).
-        let steps: [(&str, Edit, f32); 17] = [
+        let steps: [(&str, Edit, f32); 25] = [
             ("không đổi gì", |_| {}, 0.0),
             ("xuống một dòng", |s| s.moves = 1, 0.16),
             ("bàn phím sang cột phải", |s| (s.apps_active, s.sample.ui.focus) = (false, Some(PanelHit::WifiOpen)), 0.2),
@@ -512,6 +568,15 @@ mod tests {
             ("rê chuột khi đang cuộn", |s| s.sample.ui.hover = Some(PanelHit::DisplayRevert), 0.1),
             ("trang ngắn", |s| s.sample = Sample::new("night"), 0.45),
             ("về trang chính", |s| s.sample = Sample::new("hub"), 0.45),
+            // Khung cửa sổ: một dòng ~2% bảng, cả khung ~23%.
+            ("bàn phím sang khung cửa sổ", |s| (s.apps_active, s.wins_active) = (false, true), 0.08),
+            ("xuống một cửa sổ", |s| s.list.selected = Some((4, 1)), 0.045),
+            ("rê một cửa sổ", |s| s.list.hover = Some(WinHit::Row(1)), 0.025),
+            ("rê nút ×", |s| s.list.hover = Some(WinHit::Close(1)), 0.025),
+            ("đổi cửa sổ đang chọn", |s| s.wins.focused = Some(3), 0.045),
+            ("đóng một cửa sổ", |s| s.wins.windows.retain(|w| w.id != 4), 0.45),
+            ("tìm", |s| s.query = "fire", 0.8),
+            ("không cửa sổ nào khớp", |s| s.query = "zzzz", 0.8),
         ];
         for screen in [Some((1920.0, 1080.0)), Some((1093.0, 614.0)), Some((800.0, 480.0))] {
             for scale in [1.0, 1.25, 1.5, 2.0] {
@@ -565,9 +630,24 @@ mod tests {
     #[test]
     fn layout_fits_the_screen() {
         let full = Layout::fit(Some((1920.0, 1080.0)));
-        assert_eq!(full, Layout { width: 914.0, height: 606.0, rows: 9 }, "đúng cỡ mockup");
+        assert_eq!(full, Layout { width: 1190.0, height: 606.0, rows: 9, wins: WINS_W }, "ba cột đầy đủ");
         assert_eq!(Layout::fit(None), full);
         assert_eq!(Layout::fit(Some((1366.0, 768.0))), full, "lapHP");
+        // Đủ chỗ cho danh sách app rộng 340 thì có khung cửa sổ.
+        for (w, h, width, wins) in [
+            (1707.0, 1067.0, 1190.0, WINS_W),
+            (1280.0, 800.0, 1190.0, WINS_W),
+            (1024.0, 600.0, 1008.0, WINS_W),
+            (978.0, 600.0, 962.0, WINS_W),
+            (977.0, 600.0, 914.0, 0.0),
+            (900.0, 520.0, 884.0, 0.0),
+        ] {
+            let l = Layout::fit(Some((w, h)));
+            let width = f32::min(width, w - 2.0 * MARGIN);
+            assert_eq!((l.width, l.wins), (width, wins), "{w}×{h}");
+            assert!(l.height <= h - 2.0 * MARGIN, "{w}×{h}: {l:?}");
+            assert!(l.wins == 0.0 || l.apps_w() >= APPS_MIN, "{w}×{h}: {l:?}");
+        }
         for (w, h) in [(1093.0, 614.0), (1024.0, 600.0), (853.0, 480.0), (960.0, 540.0)] {
             let l = Layout::fit(Some((w, h)));
             assert!(l.width <= w - 2.0 * MARGIN && l.height <= h - 2.0 * MARGIN && l.rows >= 5, "{w}×{h}: {l:?}");
@@ -579,15 +659,34 @@ mod tests {
         let Some(mut fonts) = Fonts::load() else { return };
         let mut hub = Hub::new(Layout::fit(None));
         show(&mut fonts, &mut hub, &state("hub"), 1.0);
+        // Ảnh danh sách app nằm ngay bên phải khung cửa sổ.
+        let apps = &hub.apps.as_ref().unwrap().canvas;
+        let (left, top, w) = (WINS_W as usize, APPS_Y as usize, apps.width as usize * 3);
+        for y in 0..(apps.height as usize).min(hub.canvas.height as usize - top) {
+            let at = ((y + top) * hub.canvas.width as usize + left) * 3;
+            // Bỏ phần lề phải bị cột bên phải đè.
+            let shared = w - (OVERLAP - SEAM) as usize * 3;
+            assert_eq!(hub.canvas.pixels[at..at + shared], apps.pixels[y * w..y * w + shared], "dòng {y}");
+        }
         assert_eq!(hub.spot(20.0, 20.0), Spot::Head(Some(HeadHit::Desk(1))));
         assert_eq!(hub.spot(150.0, 29.0), Spot::Head(Some(HeadHit::Desk(3))));
-        assert_eq!(hub.spot(890.0, 29.0), Spot::Head(Some(HeadHit::Date)));
+        assert_eq!(hub.spot(1166.0, 29.0), Spot::Head(Some(HeadHit::Date)));
         assert_eq!(hub.spot(400.0, 29.0), Spot::Head(None));
         let menu = Launcher { results: vec![0; 20], rows: 9, ..Default::default() };
         // Dòng app đầu tiên ở y = 124…176 của mockup.
-        assert_eq!(hub.spot(100.0, 150.0), Spot::Apps(90.0));
+        assert_eq!(hub.spot(376.0, 150.0), Spot::Apps(90.0));
+        assert_eq!(hub.spot(277.0, 150.0), Spot::Apps(90.0), "ngay bên phải khung cửa sổ");
         assert_eq!(menu.row_at(90.0), Some(0));
-        let Spot::Column(x, y) = hub.spot(580.0, 90.0) else { panic!("cột phải") };
+        // Khung cửa sổ: đầu nhóm ở y = 72…100, dòng đầu (cửa sổ 3) ở 100…138.
+        assert_eq!(hub.spot(100.0, 85.0), Spot::Windows(None), "đầu nhóm không bấm được");
+        assert_eq!(hub.spot(100.0, 119.0), Spot::Windows(Some(WinHit::Row(3))));
+        assert_eq!(hub.spot(245.0, 119.0), Spot::Windows(Some(WinHit::Row(3))), "chưa rê tới thì chưa có nút ×");
+        let mut s = state("hub");
+        s.list.hover = Some(WinHit::Row(3));
+        show(&mut fonts, &mut hub, &s, 1.0);
+        assert_eq!(hub.spot(245.0, 119.0), Spot::Windows(Some(WinHit::Close(3))));
+        assert_eq!(hub.spot(100.0, 119.0), Spot::Windows(Some(WinHit::Row(3))));
+        let Spot::Column(x, y) = hub.spot(856.0, 90.0) else { panic!("cột phải") };
         assert_eq!(ui_kit::hit_test(&hub.column.as_ref().unwrap().regions(), x, y), Some(PanelHit::WifiToggle));
     }
 

@@ -2,15 +2,16 @@
 //! khung của nó. Bên trong là chính menu ứng dụng và trung tâm điều khiển: cùng state (`menu`, `ui`), cùng
 //! việc khi bấm; ở đây chỉ lo sự kiện nào vào khung nào.
 //!
-//! Bàn phím ở một trong ba khung ([`Zone`]). Gõ chữ ở đâu cũng là tìm app, trừ khi trang bên phải đang có
-//! ô chữ. Tab đi vòng: danh sách app → từng khối bên phải → hàng desktop → ngày giờ → danh sách app; mũi
-//! tên đi qua lại giữa các khung khi tới mép.
+//! Bàn phím ở một trong bốn khung ([`Zone`]). Gõ chữ ở đâu cũng là tìm app và cửa sổ, trừ khi trang bên
+//! phải đang có ô chữ. Tab đi vòng: danh sách app → từng khối bên phải → hàng desktop → ngày giờ → khung cửa
+//! sổ → danh sách app; mũi tên đi qua lại giữa các khung khi tới mép. Màn hình hẹp hay không có cửa sổ nào
+//! thì vòng đó bỏ khung cửa sổ.
 
 use std::time::Duration;
 
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym};
-use smithay_client_toolkit::seat::pointer::PointerEventKind;
+use smithay_client_toolkit::seat::pointer::{AxisScroll, PointerEventKind};
 
 use platform::input::BTN_LEFT;
 use ui_kit::nav::Dir;
@@ -20,6 +21,7 @@ use ui_kit::wl;
 use crate::model::scroll::axis_amount;
 use crate::ui::focus;
 use crate::ui::hub::{HeadHit, Hub, Layout, Spot, View};
+use crate::ui::hub_windows::{self, Item, List, WinHit};
 use crate::ui::launcher::Launcher;
 use crate::ui::panel::{self, Page};
 
@@ -48,7 +50,8 @@ impl Bar {
         if self.hub.as_ref().is_none_or(|h| h.layout != layout) {
             self.hub = Some(Hub::new(layout));
         }
-        self.menu = Launcher { rows: layout.rows, ..Default::default() };
+        self.menu = Launcher { rows: layout.rows, windows: layout.wins > 0.0, ..Default::default() };
+        (self.win_list, self.win_scroll) = (List::default(), 0.0);
         self.menu.refresh(&self.apps, &self.app_counts);
         self.menu_scroll = 0.0;
         self.zone = Zone::Apps;
@@ -99,6 +102,12 @@ impl Bar {
             }
             self.hub_shown = Some(shown);
         }
+        let windows = self.win_items_for(hub.layout);
+        self.win_list.sync(&windows, hub.layout.wins_h(), self.zone == Zone::Windows);
+        // Khung cửa sổ vừa trống (đóng cửa sổ cuối, màn hình hẹp lại): bàn phím về danh sách app.
+        if self.zone == Zone::Windows && windows.is_empty() {
+            self.zone = Zone::Apps;
+        }
         let head = Pointer {
             hover: self.head_hover,
             focus: match self.zone {
@@ -117,6 +126,10 @@ impl Bar {
             menu: &self.menu,
             icons: &self.app_icons,
             apps_active: self.zone == Zone::Apps,
+            windows: &windows,
+            list: &self.win_list,
+            tab_icons: &self.tab_icons,
+            windows_active: self.zone == Zone::Windows,
         };
         let damage = hub.render(&mut self.fonts, &view, damage, scale);
         self.hub = Some(hub);
@@ -129,10 +142,17 @@ impl Bar {
         if self.hub.as_ref().is_none_or(|h| h.layout == layout) {
             return;
         }
-        let Some(view) = self.panel.as_mut() else { return };
+        if self.panel.is_none() {
+            return;
+        }
         self.hub = Some(Hub::new(layout));
         self.hub_shown = None;
         self.menu.set_rows(layout.rows);
+        self.menu.windows = layout.wins > 0.0;
+        let windows = self.win_items_for(layout);
+        self.win_list.sync(&windows, layout.wins_h(), false);
+        self.win_list.reveal(&windows, layout.wins_h());
+        let Some(view) = self.panel.as_mut() else { return };
         (view.width, view.height) = (layout.width as u32, layout.height as u32);
         view.layer.set_size(view.width, view.height);
         view.drawn = false;
@@ -204,7 +224,8 @@ impl Bar {
             }
             PointerEventKind::Leave { .. } => {
                 view.slider = None;
-                (self.head_hover, self.menu.hover, self.ui.hover) = (None, None, None);
+                (self.head_hover, self.menu.hover, self.ui.hover, self.win_list.hover) = (None, None, None, None);
+                self.hub_at = None;
             }
             PointerEventKind::Press { button: BTN_LEFT, .. } => {
                 let spot = hub.spot(x, y);
@@ -216,6 +237,18 @@ impl Bar {
                             self.head_click(hit);
                         }
                     }
+                    Spot::Windows(hit) => match hit {
+                        Some(WinHit::Row(id)) => {
+                            self.activate_window(id);
+                            return;
+                        }
+                        Some(WinHit::Close(id)) => {
+                            self.link.send(ipc::Command::Close { id });
+                            // Dòng này vừa chọn bằng phím thì con trỏ chưa tính là đang rê ở đây.
+                            self.hub_hover(x, y);
+                        }
+                        None => {}
+                    },
                     Spot::Apps(y) => {
                         self.zone = Zone::Apps;
                         if let Some(pos) = self.menu.row_at(y) {
@@ -236,6 +269,13 @@ impl Bar {
             PointerEventKind::Release { button: BTN_LEFT, .. } => view.slider = None,
             PointerEventKind::Axis { vertical, .. } => match hub.spot(x, y) {
                 Spot::Head(_) => {}
+                Spot::Windows(_) => {
+                    if self.win_wheel(&vertical) {
+                        // Vẽ ngay để biết dòng nào giờ nằm dưới con trỏ.
+                        self.render_panel();
+                        self.hub_hover(x, y);
+                    }
+                }
                 Spot::Apps(_) => {
                     if self.menu_wheel(&vertical) {
                         self.hub_hover(x, y);
@@ -260,19 +300,38 @@ impl Bar {
     /// Tô chỗ dưới con trỏ, ở khung nào thì chỉ khung đó.
     fn hub_hover(&mut self, x: f32, y: f32) {
         let (Some(hub), Some(view)) = (self.hub.as_ref(), self.panel.as_ref()) else { return };
-        let (head, menu, column) = match hub.spot(x, y) {
-            Spot::Head(hit) => (hit, None, None),
-            Spot::Apps(y) => (None, self.menu.row_at(y), None),
-            Spot::Column(x, y) => (None, None, panel::hit_test(&view.regions, x, y)),
+        let (head, windows, menu, column) = match hub.spot(x, y) {
+            Spot::Head(hit) => (hit, None, None, None),
+            Spot::Windows(hit) => (None, hit, None, None),
+            Spot::Apps(y) => (None, None, self.menu.row_at(y), None),
+            Spot::Column(x, y) => (None, None, None, panel::hit_test(&view.regions, x, y)),
         };
-        (self.head_hover, self.menu.hover, self.ui.hover) = (head, menu, column);
+        (self.head_hover, self.win_list.hover, self.menu.hover, self.ui.hover) = (head, windows, menu, column);
+        self.hub_at = Some((x, y));
+    }
+
+    /// Khung cửa sổ vừa đổi (mở, đóng, sang desktop khác, đổi tiêu đề lúc đang tìm): vẽ ngay rồi tô dòng giờ nằm dưới con trỏ. Không thì bấm × lần nữa ở nguyên
+    /// chỗ đó là chuyển tới cửa sổ vừa dồn lên, chứ không đóng nó.
+    pub(super) fn hub_windows_changed(&mut self) {
+        let Some((x, y)) = self.hub_at else { return };
+        self.render_panel();
+        self.hub_hover(x, y);
     }
 
     /// Phím trên bảng gộp. `repeat`: phím đang giữ.
     pub(super) fn hub_key(&mut self, event: &KeyEvent, repeat: bool) {
+        let before = self.menu.query.clone();
+        self.zone_key(event, repeat);
+        if self.menu.query != before {
+            self.query_changed();
+        }
+    }
+
+    fn zone_key(&mut self, event: &KeyEvent, repeat: bool) {
         let k = event.keysym;
         let used = match self.zone {
             Zone::Apps => self.apps_key(event, repeat),
+            Zone::Windows => self.windows_key(event, repeat),
             Zone::Head(at) => self.head_key(event, at, repeat),
             Zone::Column => match self.column_key(event, repeat) {
                 Step::Used => true,
@@ -309,6 +368,101 @@ impl Bar {
         }
     }
 
+    /// Cửa sổ trong khung bên trái của bảng bố cục `layout`, theo chữ đang tìm; không có khung thì rỗng.
+    fn win_items_for(&self, layout: Layout) -> Vec<Item> {
+        if layout.wins == 0.0 {
+            return Vec::new();
+        }
+        hub_windows::items(&self.state, &self.app_names, &self.menu.query)
+    }
+
+    /// Cửa sổ trong khung của bảng đang mở và chiều cao khung.
+    pub(super) fn win_items(&self) -> (Vec<Item>, f32) {
+        self.hub.as_ref().map_or((Vec::new(), 0.0), |h| (self.win_items_for(h.layout), h.layout.wins_h()))
+    }
+
+    /// Danh sách app vừa đọc xong lần đầu: chữ gõ trong lúc chờ chưa chọn được khung cho bàn phím.
+    pub(super) fn hub_apps_ready(&mut self) {
+        if self.panel.as_ref().is_some_and(|v| v.hub) && self.zone == Zone::Apps && !self.menu.query.is_empty() {
+            self.query_changed();
+        }
+    }
+
+    /// Chữ tìm vừa đổi: khung cửa sổ về đầu. Không app nào có tên khớp ([`Launcher::named`]) mà có cửa sổ khớp
+    /// thì bàn phím sang cửa sổ đầu tiên, để Enter mở nó.
+    fn query_changed(&mut self) {
+        (self.win_list, self.win_scroll) = (List::default(), 0.0);
+        self.zone = Zone::Apps;
+        if !self.apps.is_empty() && !self.menu.named(&self.apps) {
+            self.go_to_window(0);
+        }
+    }
+
+    /// Bàn phím sang cửa sổ thứ `pos` của khung; khung trống thì đứng yên, trả về `false`.
+    fn go_to_window(&mut self, pos: usize) -> bool {
+        let (items, h) = self.win_items();
+        if items.is_empty() {
+            return false;
+        }
+        self.go_to(Zone::Windows);
+        self.win_list.select(&items, pos, h);
+        true
+    }
+
+    /// Chuyển tới cửa sổ `id`, đóng bảng.
+    fn activate_window(&mut self, id: u64) {
+        self.link.send(ipc::Command::Activate { id });
+        self.close_panel();
+    }
+
+    /// Lăn chuột trên khung cửa sổ, một nấc một mục. `true`: khung vừa cuộn.
+    fn win_wheel(&mut self, vertical: &AxisScroll) -> bool {
+        self.win_scroll += axis_amount(vertical.value120, vertical.discrete, vertical.absolute) / 120.0;
+        let rows = self.win_scroll.trunc();
+        if rows == 0.0 {
+            return false;
+        }
+        self.win_scroll -= rows;
+        let (items, h) = self.win_items();
+        self.win_list.scroll_by(&items, rows as i32, h);
+        true
+    }
+
+    fn windows_key(&mut self, event: &KeyEvent, repeat: bool) -> bool {
+        let k = event.keysym;
+        let (items, h) = self.win_items();
+        self.win_list.sync(&items, h, true);
+        self.win_list.hover = None;
+        let Some((id, pos)) = self.win_list.selected else { return false };
+        let delete = matches!(k, Keysym::Delete | Keysym::KP_Delete);
+        if is_enter(k) || delete {
+            // Giữ phím không bấm tiếp: giữ Delete không đóng hết cửa sổ này tới cửa sổ khác.
+            if !repeat {
+                self.key_spent = Some(event.raw_code);
+                if delete {
+                    self.link.send(ipc::Command::Close { id });
+                } else {
+                    self.activate_window(id);
+                }
+            }
+            return true;
+        }
+        match (tab_of(k), arrow_of(k)) {
+            (Some(false), _) | (None, Some(Dir::Right)) => self.go_to(Zone::Apps),
+            (Some(true), _) => self.go_to(Zone::Head(HeadHit::Date)),
+            (None, Some(Dir::Up)) if pos == 0 => {
+                if !repeat {
+                    self.go_to(Zone::Head(HeadHit::Desk(self.state.desk)));
+                }
+            }
+            (None, Some(Dir::Up)) => self.win_list.select(&items, pos - 1, h),
+            (None, Some(Dir::Down)) => self.win_list.select(&items, pos + 1, h),
+            (None, Some(Dir::Left)) => {}
+            (None, None) => return false,
+        }
+        true
+    }
+
     fn go_to(&mut self, zone: Zone) {
         self.zone = zone;
         self.focus_on(None);
@@ -330,10 +484,21 @@ impl Bar {
         let k = event.keysym;
         match tab_of(k) {
             Some(false) => self.go_to_column(None),
-            Some(true) => self.go_to(Zone::Head(HeadHit::Date)),
+            Some(true) => {
+                if !self.go_to_window(0) {
+                    self.go_to(Zone::Head(HeadHit::Date));
+                }
+            }
             None => match arrow_of(k) {
                 Some(Dir::Right) => self.go_to_column(self.menu.selected_y().or(Some(0.0))),
-                Some(Dir::Left) => {}
+                Some(Dir::Left) => {
+                    let (items, h) = self.win_items();
+                    // Danh sách app bắt đầu cao hơn khung cửa sổ 1 px.
+                    let y = self.menu.selected_y().map_or(0.0, |y| y + 1.0);
+                    if let Some(pos) = self.win_list.nearest(&items, y, h) {
+                        self.go_to_window(pos);
+                    }
+                }
                 Some(Dir::Up) if self.menu.selected == 0 => {
                     if !repeat {
                         self.go_to(Zone::Head(HeadHit::Desk(self.state.desk)));
@@ -359,7 +524,11 @@ impl Bar {
             return true;
         }
         match (tab_of(k), arrow_of(k)) {
-            (Some(false), _) if date => self.go_to(Zone::Apps),
+            (Some(false), _) if date => {
+                if !self.go_to_window(0) {
+                    self.go_to(Zone::Apps);
+                }
+            }
             (Some(false), _) => self.go_to(Zone::Head(HeadHit::Date)),
             (Some(true), _) if date => self.go_to(Zone::Head(HeadHit::Desk(self.state.desk))),
             (Some(true), _) => {
@@ -370,7 +539,11 @@ impl Bar {
                 }
             }
             (None, Some(Dir::Down)) if date => self.go_to_column(None),
-            (None, Some(Dir::Down)) => self.go_to(Zone::Apps),
+            (None, Some(Dir::Down)) => {
+                if !self.go_to_window(0) {
+                    self.go_to(Zone::Apps);
+                }
+            }
             (None, Some(dir @ (Dir::Left | Dir::Right))) => {
                 if let Some(next) = at.next(dir == Dir::Left) {
                     self.zone = Zone::Head(next);

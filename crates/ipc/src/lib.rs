@@ -203,7 +203,7 @@ pub struct Toggle {
 pub enum Command {
     /// Chuyển sang desktop 1, 2 hoặc 3.
     Desk { desk: u8 },
-    /// Chọn một cửa sổ.
+    /// Chọn một cửa sổ, sang desktop của nó nếu cần.
     Activate { id: u64 },
     /// Xin app đóng một cửa sổ.
     Close { id: u64 },

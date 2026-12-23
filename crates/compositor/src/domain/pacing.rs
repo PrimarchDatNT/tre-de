@@ -122,6 +122,13 @@ impl Pacing {
     }
 }
 
+/// Màn hình đang vẽ liên tục: khung trước hiện chưa tới một chu kỳ (`since_vblank`). Lần vẽ lúc này bắt đầu sát vblank
+/// ([`Pacing::delay`]), việc nặng không báo trước (ảnh đầu tiên của một bảng lớn, 3–9 ms) là lỡ nhịp. Màn hình đang
+/// yên thì không có nhịp nào để lỡ: làm luôn cho hiện sớm nhất.
+pub fn steady(since_vblank: Option<Duration>, frame: Duration) -> bool {
+    since_vblank.is_some_and(|t| t < frame)
+}
+
 /// Trong một nhịp nghỉ ([`Rest`]), các lần vẽ không đổi gì đã tốn chừng này thì thôi vẽ sớm. Bình thường mỗi lần
 /// 0,06–0,17 ms và mỗi nhịp có 1–4 cụm commit (7 trace phiên thật, 12-2026) nên không chạm tới. Phải có mức trần:
 /// app bị che kín mà vẽ không chờ báo vẽ commit liên tục, lần nào cũng ra cảnh không đổi. Tính theo thời gian chứ
@@ -220,6 +227,17 @@ mod tests {
         assert!((ms(q.delay(HZ60, t0)) - 4.67).abs() < 0.01);
         let t2 = t0 + GPU_HOLD + Duration::from_secs(3);
         assert!(ms(q.delay(HZ60, t2)) > 8.0, "hết lúc giữ vài giây thì gần như về mức thường");
+    }
+
+    #[test]
+    fn a_new_panel_waits_a_frame_only_while_the_screen_is_moving() {
+        // Trace 23-12-2026: bảng gộp 14 MB tới 10 ms sau vblank, chép 7,8 ms + GPU 4,2 ms là quá vblank kế tiếp.
+        assert!(steady(Some(Duration::from_millis(10)), HZ60));
+        // Màn hình đứng yên, chưa hiện khung nào: chép và vẽ ngay.
+        assert!(!steady(Some(Duration::from_millis(40)), HZ60));
+        assert!(!steady(None, HZ60));
+        // Cùng 12 ms sau khung trước: 60 Hz còn trong nhịp, 100 Hz thì đã nghỉ.
+        assert!(steady(Some(Duration::from_millis(12)), HZ60) && !steady(Some(Duration::from_millis(12)), HZ100));
     }
 
     #[test]

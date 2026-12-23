@@ -35,7 +35,7 @@ use smithay::wayland::presentation::Refresh;
 
 use super::input_thread::Plane;
 use super::{Allocator, Exporter, Feedback, Udev, udev_of, upload};
-use crate::domain::pacing::{Rest, until_vblank};
+use crate::domain::pacing::{Rest, steady, until_vblank};
 use crate::domain::stats::Pending;
 use crate::render::cursor::{PointerLook, cursor_elements};
 use crate::render::elements::{CLEAR, OutputElement, Scene};
@@ -54,6 +54,9 @@ pub(super) struct Screen {
     lock_frame_pending: bool,
     /// Có thay đổi chưa vẽ (xem `Comp::queue_redraw`).
     dirty: bool,
+    /// Vừa chép trước ảnh của một bảng hay cửa sổ mới mở (`Udev::import_ahead`): vẽ ngay sau vblank tới, không đợi.
+    /// Khung có nó nặng hơn các khung vừa đo (GPU ghép lại cả màn hình).
+    hurry: bool,
     /// Người dùng tắt màn hình này (`set_output_enabled`): không vẽ gì lên nó, cắm lại hay đổi chế
     /// độ vẫn giữ tắt cho tới khi bật lại.
     pub(super) off: bool,
@@ -163,6 +166,7 @@ impl Screen {
             frame_pending: false,
             lock_frame_pending: false,
             dirty: true,
+            hurry: false,
             off: false,
             scheduled: None,
             rest: None,
@@ -306,6 +310,22 @@ impl Udev {
         }
     }
 
+    /// Chép ngay ảnh đầu tiên của các bề mặt mới mở, ngoài lần vẽ. Màn hình đang chờ vblank thì vẽ chúng ngay sau đó.
+    pub(super) fn import_ahead(&mut self, surfaces: &[WlSurface]) {
+        let started = Instant::now();
+        let bytes: u64 = surfaces.iter().map(|s| upload::import_tree(&mut self.renderer, s)).sum();
+        // Phần chép của GPU chạy luôn, không chờ lệnh vẽ của khung sau.
+        // SAFETY: context của renderer đang được chọn.
+        if let Err(e) = self.renderer.with_context(|gl| unsafe { gl.Flush() }) {
+            eprintln!("Không chọn được context GPU: {e}");
+        }
+        self.ahead.0 += started.elapsed();
+        self.ahead.1 += bytes;
+        for screen in self.screens.values_mut().filter(|s| s.frame_pending) {
+            screen.hurry = true;
+        }
+    }
+
     /// Lần vẽ vừa rồi của `crtc` (mất `busy`) không đổi gì trên màn hình: nghỉ tới vblank ước tính kế tiếp. Đang nghỉ (lần vẽ
     /// sớm cũng không đổi gì) thì giữ nguyên giờ hết nghỉ, không thì app commit liên tục đẩy lùi nó mãi.
     fn start_rest(&mut self, crtc: crtc::Handle, busy: Duration) {
@@ -372,7 +392,8 @@ pub(super) fn frame_finish(state: &mut Comp, crtc: crtc::Handle, metadata: Optio
         Ok(_) => {}
         Err(e) => eprintln!("Lỗi sau khi hiện khung hình: {e:?}"),
     }
-    let next = screen.dirty.then(|| screen.pacing.delay(screen.frame_time(), now));
+    let hurry = std::mem::take(&mut screen.hurry);
+    let next = screen.dirty.then(|| if hurry { Duration::ZERO } else { screen.pacing.delay(screen.frame_time(), now) });
     let shown_locked = std::mem::take(&mut screen.lock_frame_pending).then(|| screen.output.clone());
     if let Some(output) = shown_locked {
         state.lock_frame_shown(&output);
@@ -384,20 +405,27 @@ pub(super) fn frame_finish(state: &mut Comp, crtc: crtc::Handle, metadata: Optio
 
 /// Chép lên GPU ảnh của các app đã gửi khung mới từ lần vẽ trước (`upload`), một lần cho mọi commit
 /// trong khoảng đó. Chỉ app đang hiện trên một màn hình; app đang ẩn (desk khác) giữ lại, hiện lên thì
-/// chép (lúc đó vẫn được tính vào số liệu). Trả thời gian và số byte đã chép.
-fn import_pending(state: &mut Comp) -> (Duration, u64) {
-    let Some(udev) = udev_of(&mut state.backend) else { return (Duration::ZERO, 0) };
+/// chép (lúc đó vẫn được tính vào số liệu). Trả thời gian và số byte đã chép, và các bảng để lại khung sau.
+///
+/// `steady`: màn hình đang vẽ liên tục. Lúc đó lần vẽ bắt đầu sát vblank, không đủ chỗ chép ảnh đầu tiên của một
+/// bảng lớn vừa mở: khung này ra đúng nhịp mà chưa có bảng, `render_screen` chép nó ngay sau đó. Cửa sổ thì không để
+/// lại được: chỗ của nó đã xếp, thiếu ảnh là hở một ô trống.
+fn import_pending(state: &mut Comp, steady: bool) -> (Duration, u64, Vec<WlSurface>) {
+    let nothing = (Duration::ZERO, 0, Vec::new());
+    let Some(udev) = udev_of(&mut state.backend) else { return nothing };
     if udev.imports.is_empty() {
-        return (Duration::ZERO, 0);
+        return nothing;
     }
     let pending = std::mem::take(&mut udev.imports);
     let (shown, hidden): (Vec<WlSurface>, Vec<WlSurface>) =
         pending.into_iter().filter(|s| s.is_alive()).partition(|s| state.shown_on_screen(s));
-    let Some(udev) = udev_of(&mut state.backend) else { return (Duration::ZERO, 0) };
+    let (held, shown): (Vec<WlSurface>, Vec<WlSurface>) =
+        shown.into_iter().partition(|s| steady && upload::first_big(s) && state.layer_on_screen(s));
+    let Some(udev) = udev_of(&mut state.backend) else { return nothing };
     udev.imports.extend(hidden);
     let started = Instant::now();
     let bytes = shown.iter().map(|s| upload::import_tree(&mut udev.renderer, s)).sum();
-    (started.elapsed(), bytes)
+    (started.elapsed(), bytes, held)
 }
 
 /// Chờ fence của khung vừa đưa lên (không chặn): xong thì ghi GPU xong sau CPU bao lâu vào số liệu và
@@ -438,18 +466,19 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     let started = Instant::now();
     // Bỏ `watch` (thoát sớm) cũng là báo lần vẽ đã xong.
     let watch = udev.watchdog.as_ref().map(|w| w.begin());
+    let steady = udev.screens.get(&crtc).is_some_and(|s| steady(s.last_vblank.map(|t| t.elapsed()), s.frame_time()));
     // Báo luồng input chỗ con trỏ và các màn hình trước phần có thể kẹt (chép ảnh, vẽ): kẹt thì nó
     // tự dời con trỏ từ đây.
     let share = udev.cursor_share.clone();
     let pointer_pos = state.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
     share.frame_start(pointer_pos, state.enabled_output_rects(), state.output_rect());
-    let (import, uploaded) = import_pending(state);
+    let (import, uploaded, held) = import_pending(state, steady);
     let overlay = state.overlay_elements();
     state.prepare_decorations();
     let shape = state.cursor;
     let (hide_bar, mirror_of) = (state.bar_hidden(), state.mirror_source());
     let Some(udev) = udev_of(&mut state.backend) else { return };
-    let Udev { renderer, screens, cursor, cursor_buffers, loop_handle, .. } = udev;
+    let Udev { renderer, screens, cursor, cursor_buffers, loop_handle, ahead, .. } = udev;
     let Some(screen) = screens.get_mut(&crtc) else { return };
     screen.dirty = false;
     let output = screen.output.clone();
@@ -463,7 +492,7 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     // Vạch xanh trên khe đang kéo: desktop nằm trên màn hình đầu tiên (toạ độ 0, 0).
     let overlay = if out_geo.loc == (0, 0).into() { overlay } else { Vec::new() };
     // Cửa sổ và thanh bar, hoặc màn khoá.
-    let scene = Scene { space: &state.space, lock: &state.lock, decor: &state.deco_cache, hide_bar, mirror_of };
+    let scene = Scene { space: &state.space, lock: &state.lock, decor: &state.deco_cache, hide_bar, mirror_of, held: &held };
     match scene.elements(renderer, &output, overlay) {
         Ok(scene) => elements.extend(scene),
         Err(e) => {
@@ -551,12 +580,14 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     }
 
     // Số liệu: chỉ vài mốc thời gian vào bộ đệm vòng có sẵn (`domain::stats`).
+    // Phần chép trước lần vẽ thuộc về khung đầu tiên đưa lên sau đó.
+    let (ahead_time, ahead_bytes) = if queued { std::mem::take(ahead) } else { Default::default() };
     let rendered = crate::domain::stats::Rendered {
         started,
         done: Instant::now(),
         stall: watch.and_then(|w| w.finish()),
-        import,
-        uploaded,
+        import: import + ahead_time,
+        uploaded: uploaded + ahead_bytes,
         refresh: frame_time,
         queued,
         direct: planes.0,
@@ -587,8 +618,16 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
         state.lock_frame_shown(&output);
     }
     let Some(udev) = udev_of(&mut state.backend) else { return };
+    if !held.is_empty() {
+        udev.import_ahead(&held);
+        if let Some(screen) = udev.screens.get_mut(&crtc) {
+            screen.dirty = true;
+        }
+    }
     if failed {
         udev.schedule_render(crtc, frame_time);
+    } else if !queued && !held.is_empty() {
+        udev.schedule_render(crtc, Duration::ZERO);
     } else if !queued {
         udev.start_rest(crtc, done.saturating_duration_since(started));
     }

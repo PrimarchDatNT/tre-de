@@ -75,11 +75,16 @@ impl CompositorHandler for Comp {
                 }
                 self.reposition(id);
             }
-            // Chép ảnh lên GPU đầu lần vẽ tới, gộp với các commit khác trước lần vẽ đó.
-            self.backend.queue_import(&root);
         }
         self.handle_xdg_commit(surface);
         self.handle_layer_commit(surface);
+        // Chép ảnh lên GPU đầu lần vẽ tới, gộp với các commit khác trước lần vẽ đó. Sau khi xếp chỗ: cửa sổ vừa mở đã biết
+        // mình có đang hiện không.
+        if !is_sync_subsurface(surface) {
+            let root = root_surface(surface);
+            let shown = self.shown_on_screen(&root);
+            self.backend.queue_import(&root, shown);
+        }
         // Khung thật: màn hình đang nghỉ sau lần vẽ không đổi gì vẫn vẽ ngay (vòng sự kiện xử lý tin của app chỉ gọi
         // `queue_recheck`, phải chờ hết nhịp nghỉ). Commit cũng không chỉ tới lúc xử lý tin của app: commit bị chốt
         // chờ GPU của app (`new_surface`) được áp dụng sau, từ nguồn sự kiện của chốt. Không hẹn vẽ ở
@@ -94,9 +99,12 @@ impl Comp {
     /// được nhập ảnh ngay lúc commit; app ẩn có vẽ cũng không tốn công chép ảnh.
     pub(crate) fn shown_on_screen(&self, root: &WlSurface) -> bool {
         let window = self.space.elements().any(|w| w.toplevel().is_some_and(|t| t.wl_surface() == root));
-        window
-            || self.popups.find_popup(root).is_some()
-            || self.space.outputs().any(|o| layer_map_for_output(o).layer_for_surface(root, WindowSurfaceType::TOPLEVEL).is_some())
+        window || self.popups.find_popup(root).is_some() || self.layer_on_screen(root)
+    }
+
+    /// `root` là bề mặt layer-shell (thanh bar, bảng, menu) của một màn hình.
+    pub(crate) fn layer_on_screen(&self, root: &WlSurface) -> bool {
+        self.space.outputs().any(|o| layer_map_for_output(o).layer_for_surface(root, WindowSurfaceType::TOPLEVEL).is_some())
     }
 }
 

@@ -8,6 +8,9 @@
 //! đầu lần vẽ chép một lần cho mọi commit từ lần vẽ trước, tính vào thời gian dựng cảnh để
 //! `domain::pacing` chừa đủ chỗ.
 //!
+//! Riêng ảnh đầu tiên của một bề mặt lớn ([`first_big`]) chép ngoài lần vẽ, lúc luồng chính đang chờ vblank
+//! (`frames::Udev::import_ahead`): nhịp vẽ không đoán trước được nó, chép trong lần vẽ là lỡ nhịp.
+//!
 //! Smithay gộp vùng đổi của các commit bằng cách nối danh sách (`DamageBag::damage_since`), và GLES chép
 //! từng hình chữ nhật một: ba commit cùng đổi cả cửa sổ thành ba lần chép cả cửa sổ (đo trên HP: 22 ms
 //! thay vì 7 ms). Nên lúc nhập, Smithay gọi qua [`Merged`]: bỏ hình nằm trong hình khác, và chép một
@@ -33,12 +36,28 @@ use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Buffer as BufferCoord, Physical, Rectangle, Size, Transform};
-use smithay::wayland::compositor::{SurfaceData, TraversalAction, with_surface_tree_downward};
+use smithay::wayland::compositor::{SurfaceData, TraversalAction, with_states, with_surface_tree_downward};
 use smithay::wayland::shm::with_buffer_contents;
 
 /// Lần commit có ảnh đã chép gần nhất của một bề mặt (để biết lần chép sau chép bao nhiêu).
 #[derive(Default)]
 struct Uploaded(Mutex<Option<CommitCounter>>);
+
+/// Ảnh wl_shm từ cỡ này trở lên mà chép trọn trong lần vẽ là khung đó dễ lỡ nhịp.
+const BIG: u64 = 2 << 20;
+
+/// `root` vừa có ảnh đầu tiên (bảng, cửa sổ vừa mở), cỡ lớn, chưa chép lên GPU: phải chép cả ảnh và GPU phải cấp
+/// chỗ mới (bảng gộp ở màn 4K: 14 MB, 3–9 ms). Các lần sau chỉ chép phần đổi.
+pub(super) fn first_big(root: &WlSurface) -> bool {
+    with_states(root, |states| {
+        if states.data_map.get::<Uploaded>().is_some_and(|seen| seen.0.lock().unwrap().is_some()) {
+            return false;
+        }
+        let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() else { return false };
+        let data = data.lock().unwrap();
+        data.buffer().is_some_and(|b| with_buffer_contents(b, |_, _, b| b.stride.max(0) as u64 * b.height.max(0) as u64 >= BIG).unwrap_or(false))
+    })
+}
 
 /// Chép ảnh mới của `root` và các bề mặt con (nếu có), trả số byte ảnh wl_shm đã chép (ước lượng
 /// theo vùng đổi; dmabuf của app vẽ bằng GPU không phải chép nên không tính).

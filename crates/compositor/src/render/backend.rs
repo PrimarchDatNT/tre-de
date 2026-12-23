@@ -25,8 +25,8 @@ pub trait Backend: Any {
     fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool;
     /// App vừa gửi khung mới (`surface` là bề mặt gốc): nhớ để đầu lần vẽ tới chép ảnh của nó lên GPU
     /// (app vẽ bằng CPU như Telegram, Konsole), một lần cho mọi commit từ lần vẽ trước. Backend tự vẽ
-    /// liên tục (winit) thì để Smithay tự nhập lúc dựng cảnh.
-    fn queue_import(&mut self, _surface: &WlSurface) {}
+    /// liên tục (winit) thì để Smithay tự nhập lúc dựng cảnh. `shown`: đang hiện trên một màn hình (không phải ở desktop khác).
+    fn queue_import(&mut self, _surface: &WlSurface, _shown: bool) {}
     /// Ctrl+Alt+F1…F12: sang TTY khác (chỉ khi chạy trên phần cứng).
     fn change_vt(&mut self, vt: i32);
     /// Đổi được màu màn hình (bảng gamma của card) cho Night Light không.

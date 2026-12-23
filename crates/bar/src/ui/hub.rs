@@ -550,7 +550,7 @@ mod tests {
         let Some(mut fonts) = Fonts::load() else { return };
         type Edit = fn(&mut State);
         // (việc, sửa state, phần ảnh vẽ lại nhiều nhất).
-        let steps: [(&str, Edit, f32); 25] = [
+        let steps: [(&str, Edit, f32); 26] = [
             ("không đổi gì", |_| {}, 0.0),
             ("xuống một dòng", |s| s.moves = 1, 0.16),
             ("bàn phím sang cột phải", |s| (s.apps_active, s.sample.ui.focus) = (false, Some(PanelHit::WifiOpen)), 0.2),
@@ -573,6 +573,7 @@ mod tests {
             ("xuống một cửa sổ", |s| s.list.selected = Some((4, 1)), 0.045),
             ("rê một cửa sổ", |s| s.list.hover = Some(WinHit::Row(1)), 0.025),
             ("rê nút ×", |s| s.list.hover = Some(WinHit::Close(1)), 0.025),
+            ("rê nút chuyển desktop", |s| s.list.hover = Some(WinHit::Move(1, 3)), 0.025),
             ("đổi cửa sổ đang chọn", |s| s.wins.focused = Some(3), 0.045),
             ("đóng một cửa sổ", |s| s.wins.windows.retain(|w| w.id != 4), 0.45),
             ("tìm", |s| s.query = "fire", 0.8),
@@ -685,6 +686,8 @@ mod tests {
         s.list.hover = Some(WinHit::Row(3));
         show(&mut fonts, &mut hub, &s, 1.0);
         assert_eq!(hub.spot(245.0, 119.0), Spot::Windows(Some(WinHit::Close(3))));
+        let moves = [197.0, 222.0].map(|x| hub.spot(x, 119.0));
+        assert!(matches!(moves, [Spot::Windows(Some(WinHit::Move(3, a))), Spot::Windows(Some(WinHit::Move(3, b)))] if a < b), "{moves:?}");
         assert_eq!(hub.spot(100.0, 119.0), Spot::Windows(Some(WinHit::Row(3))));
         let Spot::Column(x, y) = hub.spot(856.0, 90.0) else { panic!("cột phải") };
         assert_eq!(ui_kit::hit_test(&hub.column.as_ref().unwrap().regions(), x, y), Some(PanelHit::WifiToggle));

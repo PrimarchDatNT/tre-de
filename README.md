@@ -268,7 +268,9 @@ khung nào thì chừa 3 ms): 60 Hz đợi 10 ms như trước, 100 Hz đợi 4 
 lần (Telegram mở chat có emoji động
 gửi ~90 lần/giây, không theo nhịp màn hình; trước đây lần nào cũng chép, có lần chép không bao giờ
 được hiện), và thời gian chép tính vào thời gian dựng cảnh. Cửa sổ ở desktop khác không chép tới khi
-hiện. Cảnh y hệt khung đang hiện (app chỉ gửi tin không đổi gì trên
+hiện. Ảnh đầu tiên của một bảng hay cửa sổ lớn vừa mở (bảng gộp ở màn 4K: 14 MB, 3–9 ms) thì chép trong lúc
+chờ vblank rồi vẽ ngay sau đó; bảng tới lúc màn hình đang chuyển động mà không kịp thì khung đó ra đúng nhịp
+không có nó, bảng hiện ở khung sau. Cảnh y hệt khung đang hiện (app chỉ gửi tin không đổi gì trên
 màn hình, như trả lời frame callback) thì không vẽ lại: trước đây mỗi khung video bị đưa lên hai lần
 (video 24 khung/giây thành 48 lần/giây). Sau một lần xét cảnh không có gì đổi, compositor nghỉ tới lần làm mới
 kế tiếp rồi mới báo app vẽ tiếp, để app vẽ mà không đổi gì trên màn hình (cửa sổ bị che) không làm nó xét
@@ -504,8 +506,8 @@ phím Super cũng mở bảng này. Màn hình nhỏ thì bảng bớt dòng app
 (dưới 978 px) thì bỏ khung cửa sổ.
 
 Khung cửa sổ nhóm theo desktop (đang xem trước, rồi 1 → 3), sau đó theo từng màn hình phụ; bấm một dòng để
-chuyển tới (đang có cửa sổ khác toàn màn hình che nó thì cửa sổ đó thôi toàn màn hình), nút `×` hiện khi rê
-chuột để đóng.
+chuyển tới (đang có cửa sổ khác toàn màn hình che nó thì cửa sổ đó thôi toàn màn hình). Rê chuột vào một dòng
+thì hiện nút `×` để đóng và các nút số để chuyển cửa sổ sang desktop đó (từ 0.68.0); bảng ở lại để dọn tiếp.
 
 Bảng làm cho bàn phím là chính (chuột vẫn dùng được như thường):
 
@@ -515,6 +517,7 @@ Bảng làm cho bàn phím là chính (chuột vẫn dùng được như thườ
 | `Tab` / `Shift+Tab` | Đi từng khối: danh sách app → các ô → thanh trượt → nhạc → app chạy nền → nút nguồn → desktop → ngày giờ → cửa sổ |
 | `←` ở danh sách app | Sang khung cửa sổ, dòng ngang tầm; `↑` `↓` đi giữa các cửa sổ, `→` về danh sách app |
 | `Delete` ở khung cửa sổ | Đóng cửa sổ đang chọn |
+| `Ctrl+1` / `2` / `3` ở khung cửa sổ | Chuyển cửa sổ đang chọn sang Desktop 1 / 2 / 3, chỗ chọn đi theo nó |
 | mũi tên | Đi từng nút; tới mép thì sang khung bên cạnh (`→` từ danh sách app vào nút ngang tầm dòng đang chọn, `↑` ở dòng đầu lên hàng desktop) |
 | `Enter` | Bấm nút đang chọn: mở app, mở trang, sang desktop |
 | `Space` | Bật / tắt ngay tại chỗ, không mở trang: Wi-Fi, Bluetooth, Night Light, tắt tiếng |

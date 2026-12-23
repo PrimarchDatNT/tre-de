@@ -171,6 +171,11 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   khi tắt màn laptop). Tắt một màn hình thì phải `forget_primary_output`, không thì cửa sổ đang "thuộc"
   màn hình 75 Hz đã tắt chỉ còn 1 khung/giây (Smithay chỉ đổi sang màn hình tần số thấp hơn khi diện
   tích hiện ở đó gấp đôi). Backend lồng (winit) phải tự `update_primary_outputs` sau mỗi lần vẽ.
+- **Mở bảng không được làm lỡ nhịp (0.68.0).** Ảnh đầu tiên của bề mặt lớn chép ngoài lần vẽ (`Udev::import_ahead`,
+  `upload::first_big`), vì nhịp vẽ không đoán trước được nó; bảng tới lúc màn hình đang vẽ liên tục thì để lại khung
+  sau (`Scene::held`). Phía bar: lớp `*-catcher` gắn ảnh cùng lượt với bảng (`fill_catchers`), vì calloop gửi đi
+  ngay sau khi xử lý xong sự kiện, trước khi `render_*` chạy. Phần không tránh được: thôi đưa thẳng ảnh app lên màn
+  hình là kernel Intel (gen 10+) chờ thêm một vblank để tắt FBC (`intel_fbc.c`, WA #1198; trace 23-12-2026: 14/14 lần).
 - **Cảnh đổi mà chuột đứng yên** (bảng mở, đóng, đổi desktop): `Comp::sync_pointer` chạy cuối mỗi vòng sự kiện, so
   thứ nằm dưới con trỏ (`under_pointer`) với lần báo trước. Thứ gì mới nhận chuột thì thêm vào `under_pointer`,
   đừng gọi tay ở từng chỗ. Bấm lên bảng (`panel_under`) không chọn cửa sổ ở dưới; lớp `*-catcher` thì có.

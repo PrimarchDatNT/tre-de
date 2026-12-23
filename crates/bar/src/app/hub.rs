@@ -247,6 +247,11 @@ impl Bar {
                             // Dòng này vừa chọn bằng phím thì con trỏ chưa tính là đang rê ở đây.
                             self.hub_hover(x, y);
                         }
+                        // Bảng ở lại để dọn tiếp cửa sổ khác; danh sách mới tới thì `hub_windows_changed` tô lại.
+                        Some(WinHit::Move(id, desk)) => {
+                            self.link.send(ipc::Command::MoveWindow { id, desk });
+                            self.hub_hover(x, y);
+                        }
                         None => {}
                     },
                     Spot::Apps(y) => {
@@ -447,6 +452,16 @@ impl Bar {
             }
             return true;
         }
+        // Ctrl+1 / 2 / 3: dòng đang chọn sang desktop đó, chỗ chọn đi theo nó. Không dùng Shift: gõ tìm "user@…" mà
+        // không app nào khớp thì bàn phím đã tự sang đây, `@` phải là chữ.
+        if let Some(desk) = desk_key(event.raw_code).filter(|_| self.mods.ctrl && !self.mods.alt) {
+            // Nhả Ctrl trước phím số thì lặp của nó không thành chữ ở ô tìm.
+            if !repeat {
+                self.key_spent = Some(event.raw_code);
+                self.link.send(ipc::Command::MoveWindow { id, desk });
+            }
+            return true;
+        }
         match (tab_of(k), arrow_of(k)) {
             (Some(false), _) | (None, Some(Dir::Right)) => self.go_to(Zone::Apps),
             (Some(true), _) => self.go_to(Zone::Head(HeadHit::Date)),
@@ -554,4 +569,9 @@ impl Bar {
         }
         true
     }
+}
+
+/// Phím số 1 / 2 / 3 ở hàng trên (mã phím evdev, không theo bố cục bàn phím): số desktop.
+fn desk_key(raw_code: u32) -> Option<u8> {
+    (2..=4).contains(&raw_code).then(|| raw_code as u8 - 1)
 }

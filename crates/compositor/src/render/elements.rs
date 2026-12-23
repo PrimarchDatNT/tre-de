@@ -15,6 +15,7 @@ use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::space::Space;
 use smithay::desktop::{LayerSurface, Window, layer_map_for_output};
 use smithay::output::Output;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as ToplevelState;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale};
 use smithay::wayland::shell::wlr_layer::Layer;
@@ -48,6 +49,8 @@ pub struct Scene<'a> {
     /// Đang soi gương: màn hình chính. Các màn hình khác vẽ thêm bề mặt layer-shell của nó (thanh bar,
     /// hình nền), vì mỗi bề mặt layer-shell chỉ thuộc một màn hình.
     pub mirror_of: Option<Output>,
+    /// Bề mặt layer-shell chưa vẽ ở khung này: ảnh của nó còn đang chờ chép lên GPU (`backend::udev`).
+    pub held: &'a [WlSurface],
 }
 
 impl Scene<'_> {
@@ -55,7 +58,7 @@ impl Scene<'_> {
     /// cùng. Đang khoá thì chỉ có bề mặt của chương trình khoá.
     pub fn elements(&self, renderer: &mut GlesRenderer, output: &Output, overlay: Vec<SolidColorRenderElement>) -> Result<Vec<OutputElement>, String> {
         let mirror_of = self.mirror_of.as_ref().filter(|m| *m != output);
-        scene_elements(renderer, output, mirror_of, self.space, self.lock, overlay, self.decor, self.hide_bar)
+        scene_elements(renderer, output, mirror_of, self.space, self.lock, overlay, self.decor, self.hide_bar, self.held)
     }
 }
 
@@ -69,6 +72,7 @@ fn scene_elements(
     overlay: Vec<SolidColorRenderElement>,
     decor: &DecoCache,
     hide_bar: bool,
+    held: &[WlSurface],
 ) -> Result<Vec<OutputElement>, String> {
     let scale = output.current_scale().fractional_scale();
     let mut elements = Vec::new();
@@ -107,7 +111,7 @@ fn scene_elements(
         }
     }
     let layer_elements = |renderer: &mut GlesRenderer, list: Vec<(&LayerSurface, Rectangle<i32, Logical>)>, elements: &mut Vec<OutputElement>| {
-        for (layer, geo) in list.into_iter().filter(|(l, _)| !hidden_layer(l, hide_bar)) {
+        for (layer, geo) in list.into_iter().filter(|(l, _)| !hidden_layer(l, hide_bar) && !held.contains(l.wl_surface())) {
             let els: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
                 layer.render_elements(renderer, geo.loc.to_physical_precise_round(scale), Scale::from(scale), 1.0);
             elements.extend(els.into_iter().map(OutputElement::Surface));

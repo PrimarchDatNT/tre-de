@@ -106,7 +106,8 @@ pub struct Rendered {
     /// Lúc bắt đầu và lúc xong (đã đưa khung lên, hoặc biết là không có gì đổi).
     pub started: Instant,
     pub done: Instant,
-    /// Phần đầu lần vẽ chép ảnh của app vẽ bằng CPU lên GPU, và số byte đã chép.
+    /// Thời gian chép ảnh của app vẽ bằng CPU lên GPU, và số byte đã chép: phần đầu lần vẽ, cộng phần đã chép trước
+    /// lần vẽ (`import_ahead`; phần này không nằm trong `started`..`done`).
     pub import: Duration,
     pub uploaded: u64,
     /// Chu kỳ làm mới của màn hình.

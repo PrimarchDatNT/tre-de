@@ -121,6 +121,8 @@ struct LauncherView {
     /// Bề mặt trong suốt phủ màn hình: bấm vào là đóng menu.
     catcher: LayerSurface,
     catcher_viewport: Option<WpViewport>,
+    /// Cỡ compositor vừa cho `catcher`, chưa gắn ảnh (`fill_catchers`).
+    catcher_size: Option<(u32, u32)>,
     /// Lần vẽ gần nhất và ảnh BGRA đã bo góc gửi compositor (như bảng điều khiển).
     frame: Option<(launcher::Drawn, Vec<u8>)>,
 }
@@ -176,6 +178,8 @@ struct PanelView {
     /// Bề mặt trong suốt phủ màn hình: bấm vào là đóng bảng.
     catcher: LayerSurface,
     catcher_viewport: Option<WpViewport>,
+    /// Cỡ compositor vừa cho `catcher`, chưa gắn ảnh (`fill_catchers`).
+    catcher_size: Option<(u32, u32)>,
     /// Thanh trượt đang kéo.
     slider: Option<PRegion>,
     /// Lần vẽ gần nhất (ảnh, các phần đã vẽ) và ảnh BGRA đã bo góc gửi compositor: lần sau chỉ vẽ lại
@@ -594,6 +598,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         bar.load_tab_icons();
         bar.render_launcher();
         bar.render_panel();
+        bar.fill_catchers();
         bar.render_bar();
         bar.render_osd();
     }

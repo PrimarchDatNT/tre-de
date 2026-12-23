@@ -155,15 +155,15 @@ impl LayerShellHandler for Bar {
             view.configured = true;
             return;
         }
-        if let Some(view) = self.launcher.as_ref().filter(|v| &v.catcher == layer) {
-            fill_transparent(&mut self.pool, &view.catcher, view.catcher_viewport.as_ref(), configure.new_size);
+        if let Some(view) = self.launcher.as_mut().filter(|v| &v.catcher == layer) {
+            view.catcher_size = Some(configure.new_size);
             return;
         }
         let Some(view) = self.panel.as_mut() else { return };
         if layer == &view.layer {
             view.configured = true;
         } else if layer == &view.catcher {
-            fill_transparent(&mut self.pool, &view.catcher, view.catcher_viewport.as_ref(), configure.new_size);
+            view.catcher_size = Some(configure.new_size);
         }
     }
 }

@@ -81,6 +81,8 @@ pub struct Udev {
     /// Bề mặt gốc có ảnh mới chưa chép lên GPU (`upload`), chép đầu lần vẽ tới; app đang ẩn thì giữ lại
     /// tới khi hiện.
     imports: Vec<WlSurface>,
+    /// Thời gian và số byte đã chép ngoài lần vẽ (`import_ahead`), chưa ghi vào số liệu của khung nào.
+    ahead: (Duration, u64),
     /// Canh lần vẽ: vẽ lâu thì ghi lại luồng chính đang chờ gì (lý do của dòng "Giật hình").
     watchdog: Option<watchdog::Watchdog>,
     /// Chung với luồng input: chỗ con trỏ, các màn hình, mặt phẳng con trỏ (luồng input dời con trỏ
@@ -122,9 +124,13 @@ impl Backend for Udev {
         ok
     }
 
-    fn queue_import(&mut self, surface: &WlSurface) {
+    fn queue_import(&mut self, surface: &WlSurface, shown: bool) {
         if !self.imports.contains(surface) {
             self.imports.push(surface.clone());
+        }
+        // Khung trước còn chờ vblank: luồng chính rảnh tới lúc đó. App đang ẩn thì hiện lên mới chép.
+        if shown && self.screens.values().any(|s| s.frame_pending) && upload::first_big(surface) {
+            self.import_ahead(std::slice::from_ref(surface));
         }
     }
 
@@ -449,6 +455,7 @@ pub fn init_udev(event_loop: &mut EventLoop<'static, LoopData>, data: &mut LoopD
         whitepoint: [1.0; 3],
         gamma_error: false,
         imports: Vec::new(),
+        ahead: Default::default(),
         watchdog: watchdog::Watchdog::spawn(),
         cursor_share,
     });

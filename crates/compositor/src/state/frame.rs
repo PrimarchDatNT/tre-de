@@ -215,7 +215,7 @@ impl Comp {
 
     /// Cảnh hiện tại để vẽ.
     pub fn scene(&self) -> Scene<'_> {
-        Scene { space: &self.space, lock: &self.lock, decor: &self.deco_cache, hide_bar: self.bar_hidden(), mirror_of: self.mirror_source() }
+        Scene { space: &self.space, lock: &self.lock, decor: &self.deco_cache, hide_bar: self.bar_hidden(), mirror_of: self.mirror_source(), held: &[] }
     }
 
     /// Vẽ màn hình `output` vào một ảnh ẩn rồi đọc điểm ảnh ra (để chụp màn hình): rộng × cao
@@ -226,7 +226,7 @@ impl Comp {
         self.prepare_decorations();
         let pointer = PointerLook { status: &self.cursor_status, shape: self.cursor, pos, dnd_icon: self.dnd_icon.as_ref() };
         let (hide_bar, mirror_of) = (self.bar_hidden(), self.mirror_source());
-        let scene = Scene { space: &self.space, lock: &self.lock, decor: &self.deco_cache, hide_bar, mirror_of };
+        let scene = Scene { space: &self.space, lock: &self.lock, decor: &self.deco_cache, hide_bar, mirror_of, held: &[] };
         self.backend.capture(output, &scene, include_cursor.then_some(&pointer))
     }
 }

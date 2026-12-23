@@ -360,9 +360,26 @@ impl Bar {
             regions: Vec::new(),
             catcher,
             catcher_viewport,
+            catcher_size: None,
             slider: None,
             frame: None,
         });
+    }
+
+    /// Gắn ảnh cho lớp trong suốt quanh menu hay bảng vừa mở. Gọi sau khi menu, bảng đã vẽ, để hai ảnh tới compositor
+    /// cùng một lượt: gắn ngay lúc nhận cỡ thì nó được gửi đi trước, compositor đưa lên một khung chỉ có lớp trong
+    /// suốt rồi bảng phải chờ thêm 1–2 vblank (kernel Intel chờ một vblank khi thôi đưa thẳng ảnh của app lên).
+    pub(super) fn fill_catchers(&mut self) {
+        if let Some(view) = self.launcher.as_mut().filter(|v| v.configured)
+            && let Some(size) = view.catcher_size.take()
+        {
+            fill_transparent(&mut self.pool, &view.catcher, view.catcher_viewport.as_ref(), size);
+        }
+        if let Some(view) = self.panel.as_mut().filter(|v| v.configured)
+            && let Some(size) = view.catcher_size.take()
+        {
+            fill_transparent(&mut self.pool, &view.catcher, view.catcher_viewport.as_ref(), size);
+        }
     }
 
     pub(super) fn close_panel(&mut self) {
@@ -482,7 +499,7 @@ impl Bar {
         layer.set_size(launcher::WIDTH as u32, launcher::HEIGHT as u32);
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.commit();
-        self.launcher = Some(LauncherView { layer, viewport, configured: false, catcher, catcher_viewport, frame: None });
+        self.launcher = Some(LauncherView { layer, viewport, configured: false, catcher, catcher_viewport, catcher_size: None, frame: None });
     }
 
     /// Việc trước khi hiện danh sách app: đọc lại nó ở luồng nền, và cho luồng tìm biểu tượng đi nhanh.

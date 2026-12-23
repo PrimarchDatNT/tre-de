@@ -174,8 +174,10 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
 - **Mở bảng không được làm lỡ nhịp (0.68.0).** Ảnh đầu tiên của bề mặt lớn chép ngoài lần vẽ (`Udev::import_ahead`,
   `upload::first_big`), vì nhịp vẽ không đoán trước được nó; bảng tới lúc màn hình đang vẽ liên tục thì để lại khung
   sau (`Scene::held`). Phía bar: lớp `*-catcher` gắn ảnh cùng lượt với bảng (`fill_catchers`), vì calloop gửi đi
-  ngay sau khi xử lý xong sự kiện, trước khi `render_*` chạy. Phần không tránh được: thôi đưa thẳng ảnh app lên màn
-  hình là kernel Intel (gen 10+) chờ thêm một vblank để tắt FBC (`intel_fbc.c`, WA #1198; trace 23-12-2026: 14/14 lần).
+  ngay sau khi xử lý xong sự kiện, trước khi `render_*` chạy. Đo trên phiên thật 23-12-2026, mở từ lúc ảnh app đang
+  được đưa thẳng lên màn hình: 0.67.1 lỡ 2 nhịp (4/4 lần); 0.68.0 lỡ 1 nhịp trên app thường (10/10), 0 nhịp trên mpv
+  toàn màn hình 60 khung/giây (10/10). Nhịp còn lại khớp với việc kernel Intel (gen 10+) chờ một vblank để tắt FBC
+  (`intel_fbc.c`, WA #1198); mpv không bị, có lẽ vì buffer của nó không dùng FBC (chưa kiểm, debugfs cần root).
 - **Cảnh đổi mà chuột đứng yên** (bảng mở, đóng, đổi desktop): `Comp::sync_pointer` chạy cuối mỗi vòng sự kiện, so
   thứ nằm dưới con trỏ (`under_pointer`) với lần báo trước. Thứ gì mới nhận chuột thì thêm vào `under_pointer`,
   đừng gọi tay ở từng chỗ. Bấm lên bảng (`panel_under`) không chọn cửa sổ ở dưới; lớp `*-catcher` thì có.

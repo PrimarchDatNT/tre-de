@@ -95,9 +95,15 @@ impl<H> From<Option<H>> for Pointer<H> {
 /// Khung quanh chỗ đang chọn bằng bàn phím: hình, bo góc, màu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Ring {
-    rect: Rect,
-    radius: f32,
+    shape: Shape,
     color: Rgb,
+}
+
+/// Hình của khung: chữ nhật và bo góc, hay bốn đỉnh `(x, y, bo góc)` cho nút mép chéo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    Round(Rect, f32),
+    Polygon([(f32, f32, f32); 4]),
 }
 
 /// Độ dày của khung, và bo góc khi node không tự khai ([`NodePainter::ring`]).
@@ -136,7 +142,12 @@ impl<'a, H: Copy + PartialEq> NodePainter<'a, H> {
     /// nhấn). Khung nằm trong mép hình này; `color` khác màu nhấn khi hình tô bằng màu nhấn.
     #[allow(clippy::too_many_arguments)]
     pub fn ring(&mut self, hit: H, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Rgb) {
-        self.rings.push((hit, Ring { rect: Rect::new(x, y, w, h), radius, color }));
+        self.rings.push((hit, Ring { shape: Shape::Round(Rect::new(x, y, w, h), radius), color }));
+    }
+
+    /// Như [`Self::ring`], cho hình không phải chữ nhật (xem [`Painter::polygon`]).
+    pub fn ring_polygon(&mut self, hit: H, corners: [(f32, f32, f32); 4], color: Rgb) {
+        self.rings.push((hit, Ring { shape: Shape::Polygon(corners), color }));
     }
 
     pub fn region(&mut self, x: f32, y: f32, w: f32, h: f32, hit: H) {
@@ -165,7 +176,7 @@ impl<'a, H: Copy + PartialEq> NodePainter<'a, H> {
         }
         let (x0, y0) = (region.x0.max(rect.x), region.y0.max(rect.y));
         let (x1, y1) = (region.x1.min(rect.x + rect.w), region.y1.min(rect.y + rect.h));
-        (x1 > x0 && y1 > y0).then(|| Ring { rect: Rect::new(x0, y0, x1 - x0, y1 - y0), radius: RING_RADIUS, color: palette::accent() })
+        (x1 > x0 && y1 > y0).then(|| Ring { shape: Shape::Round(Rect::new(x0, y0, x1 - x0, y1 - y0), RING_RADIUS), color: palette::accent() })
     }
 
     /// Vùng bấm đã ghi.
@@ -335,8 +346,10 @@ fn paint<P, H: Copy + PartialEq>(
     let mut p = NodePainter::new(canvas, scale, at.hover);
     draw(&mut p, &node.props);
     if let Some(ring) = at.focus.and_then(|f| p.ring_of(f, node.rect)) {
-        let Rect { x, y, w, h } = ring.rect;
-        p.round_stroke(x, y, w, h, ring.radius, RING, ring.color);
+        match ring.shape {
+            Shape::Round(Rect { x, y, w, h }, radius) => p.round_stroke(x, y, w, h, radius, RING, ring.color),
+            Shape::Polygon(corners) => p.polygon_stroke(&corners, RING, ring.color),
+        }
     }
     (p.regions, p.asked)
 }

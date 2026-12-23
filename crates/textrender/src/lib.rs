@@ -30,7 +30,7 @@ use std::path::Path;
 
 use harfrust::{Buffer, ShapeOptions, ShaperFont};
 use skrifa::{DrawMemory, GlyphId, HintOptions, PathSink, RasterTarget, ScalerFont};
-use zeno::{Command, Fill, Format, Join, Mask, Point, Stroke};
+use zeno::{Command, Fill, Format, Join, Mask, Placement, Point, Stroke};
 
 /// Một font đã nạp.
 #[derive(Clone)]
@@ -842,30 +842,30 @@ impl Canvas {
     /// `(x, y, bo)`: góc được bo từ chỗ cách đỉnh `bo` dọc theo mỗi cạnh (góc vuông thì `bo` là bán
     /// kính), nhiều nhất nửa cạnh; 0 là góc nhọn. Góc lõm cũng bo được.
     pub fn fill_polygon(&mut self, corners: &[(f32, f32, f32)], color: Rgb) {
-        /// Tay đòn của đường cong bậc ba gần đúng một phần tư đường tròn.
-        const KAPPA: f32 = 0.552_284_8;
-        let n = corners.len();
-        if n < 3 {
-            return;
-        }
-        let mut cmds = Vec::with_capacity(2 * n + 1);
-        for (i, &(x, y, bo)) in corners.iter().enumerate() {
-            // Điểm cách đỉnh `bo` trên cạnh tới đỉnh `to`, và tay đòn của đường cong từ điểm đó.
-            let along = |to: (f32, f32, f32)| {
-                let (dx, dy) = (to.0 - x, to.1 - y);
-                let len = dx.hypot(dy).max(f32::EPSILON);
-                let t = bo.min(len / 2.0) / len;
-                (Point::new(x + dx * t, y + dy * t), Point::new(x + dx * t * (1.0 - KAPPA), y + dy * t * (1.0 - KAPPA)))
-            };
-            let (from, from_arm) = along(corners[(i + n - 1) % n]);
-            let (to, to_arm) = along(corners[(i + 1) % n]);
-            cmds.push(if i == 0 { Command::MoveTo(from) } else { Command::LineTo(from) });
-            if bo > 0.0 {
-                cmds.push(Command::CurveTo(from_arm, to_arm, to));
-            }
-        }
-        cmds.push(Command::Close);
+        let Some(cmds) = polygon_path(corners) else { return };
         let (data, at) = Mask::new(&cmds).style(Fill::NonZero).render();
+        self.blend_mask(&data, at, color);
+    }
+
+    /// Viền dày `t` nằm trong mép đa giác của [`Canvas::fill_polygon`].
+    pub fn stroke_polygon(&mut self, corners: &[(f32, f32, f32)], t: f32, color: Rgb) {
+        let Some(cmds) = polygon_path(corners) else { return };
+        let (mut data, at) = Mask::new(&cmds).style(Fill::NonZero).render();
+        // Nét dày 2t nằm đè giữa mép, giữ phần trong hình tô là còn đúng viền dày t: khỏi tự tính
+        // đa giác thụt vào.
+        let (line, on) = Mask::new(&cmds).style(Stroke::new(2.0 * t).join(Join::Miter)).render();
+        for (i, cover) in data.iter_mut().enumerate() {
+            // Hai ảnh độ phủ đặt lệch nhau: tra theo toạ độ chung.
+            let x = at.left + (i as u32 % at.width.max(1)) as i32 - on.left;
+            let y = at.top + (i as u32 / at.width.max(1)) as i32 - on.top;
+            let inside = x >= 0 && y >= 0 && (x as u32) < on.width && (y as u32) < on.height;
+            *cover = (*cover).min(if inside { line[(y as u32 * on.width + x as u32) as usize] } else { 0 });
+        }
+        self.blend_mask(&data, at, color);
+    }
+
+    /// Trộn `color` vào ảnh theo độ phủ `data` đặt ở `at`, trộn màu tuyến tính.
+    fn blend_mask(&mut self, data: &[u8], at: Placement, color: Rgb) {
         let fg = color.map(to_linear);
         for (row, line) in data.chunks_exact(at.width.max(1) as usize).enumerate() {
             let y = at.top + row as i32;
@@ -1219,6 +1219,34 @@ pub fn from_linear(c: f32) -> u8 {
     (s * 255.0).round() as u8
 }
 
+/// Đường bao của đa giác bo góc (xem [`Canvas::fill_polygon`]); ít hơn ba đỉnh thì không có hình.
+fn polygon_path(corners: &[(f32, f32, f32)]) -> Option<Vec<Command>> {
+    /// Tay đòn của đường cong bậc ba gần đúng một phần tư đường tròn.
+    const KAPPA: f32 = 0.552_284_8;
+    let n = corners.len();
+    if n < 3 {
+        return None;
+    }
+    let mut cmds = Vec::with_capacity(2 * n + 1);
+    for (i, &(x, y, bo)) in corners.iter().enumerate() {
+        // Điểm cách đỉnh `bo` trên cạnh tới đỉnh `to`, và tay đòn của đường cong từ điểm đó.
+        let along = |to: (f32, f32, f32)| {
+            let (dx, dy) = (to.0 - x, to.1 - y);
+            let len = dx.hypot(dy).max(f32::EPSILON);
+            let t = bo.min(len / 2.0) / len;
+            (Point::new(x + dx * t, y + dy * t), Point::new(x + dx * t * (1.0 - KAPPA), y + dy * t * (1.0 - KAPPA)))
+        };
+        let (from, from_arm) = along(corners[(i + n - 1) % n]);
+        let (to, to_arm) = along(corners[(i + 1) % n]);
+        cmds.push(if i == 0 { Command::MoveTo(from) } else { Command::LineTo(from) });
+        if bo > 0.0 {
+            cmds.push(Command::CurveTo(from_arm, to_arm, to));
+        }
+    }
+    cmds.push(Command::Close);
+    Some(cmds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1253,6 +1281,20 @@ mod tests {
         b.fill_round_rect(4.0, 4.0, 32.0, 32.0, 10.0, [255, 255, 255]);
         let worst = a.pixels.iter().zip(&b.pixels).map(|(a, b)| (to_linear(*a) - to_linear(*b)).abs()).fold(0.0, f32::max);
         assert!(worst < 0.2, "lệch {worst}");
+    }
+
+    /// Viền đa giác chéo không chờm ra ngoài hình tô, chừa ruột.
+    #[test]
+    fn polygon_stroke_stays_inside() {
+        let shape = [(10.0, 4.0, 0.0), (36.0, 4.0, 3.0), (30.0, 28.0, 0.0), (4.0, 28.0, 3.0)];
+        let mut fill = Canvas::new(40, 32, [0, 0, 0]);
+        let mut line = fill.clone();
+        fill.fill_polygon(&shape, [255, 255, 255]);
+        line.stroke_polygon(&shape, 2.0, [255, 255, 255]);
+        assert!(line.pixels.iter().zip(&fill.pixels).all(|(l, f)| l <= f), "viền chờm ra ngoài hình");
+        let at = |x: usize, y: usize| line.pixels[(y * 40 + x) * 3];
+        assert_eq!((at(20, 4), at(20, 5), at(20, 27), at(20, 16)), (255, 255, 255, 0));
+        assert_eq!(at(20, 6), 0, "dày đúng 2");
     }
 
     fn square(x: f32, y: f32, w: f32) -> Vec<Command> {

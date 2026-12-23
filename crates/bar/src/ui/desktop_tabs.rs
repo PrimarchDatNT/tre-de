@@ -163,11 +163,40 @@ impl DeskTab {
         (at(x0), at(x1))
     }
 
+    /// Bốn đỉnh của tab chéo trong thanh bar có góc trên trái ở (`ox`, `oy`).
+    fn outline(&self, s: &Slant, (ox, oy): (f32, f32), scale: f32) -> [(f32, f32, f32); 4] {
+        let (top, bottom) = (s.top(), if s.full { line_top(scale) } else { PILL_Y + PILL_H });
+        let (left_top, right_top) = self.shifts(s, top);
+        let (left_bottom, right_bottom) = self.shifts(s, bottom);
+        // Mép ngoài đứng thẳng không có khe, bo góc riêng.
+        let edge = |straight: Option<f32>, outer: bool| straight.filter(|_| outer).map_or((s.gap / 2.0, s.bo), |bo| (0.0, bo));
+        let (left_gap, left_bo) = edge(s.left, self.d == 1);
+        let (right_gap, right_bo) = edge(s.right, self.d == 3);
+        let (left, right) = (ox + self.x + left_gap, ox + self.x + self.w - right_gap);
+        [
+            (left + left_top, oy + top, left_bo),
+            (right + right_top, oy + top, right_bo),
+            (right + right_bottom, oy + bottom, right_bo),
+            (left + left_bottom, oy + bottom, left_bo),
+        ]
+    }
+
+    /// Góc thanh bar (đã chia [`PILL_ZOOM`]) để tab rơi đúng vào viên đứng riêng ở (`x`, `y`).
+    fn pill_origin((x, y): (f32, f32)) -> (f32, f32) {
+        (x / PILL_ZOOM - pill()[0].x, y / PILL_ZOOM - PILL_Y)
+    }
+
+    /// Hình của tab trong viên đứng riêng ở (`x`, `y`), như [`Self::draw_pill`] vẽ.
+    pub fn pill_outline(&self, at: (f32, f32), scale: f32) -> [(f32, f32, f32); 4] {
+        let s = slant(self.style).expect("viên đứng riêng là kiểu chéo");
+        self.outline(&s, Self::pill_origin(at), scale * PILL_ZOOM).map(|(x, y, bo)| (x * PILL_ZOOM, y * PILL_ZOOM, bo * PILL_ZOOM))
+    }
+
     /// Vẽ tab của viên đứng riêng có góc trên trái ở (`x`, `y`).
-    pub fn draw_pill(&self, p: &mut Painter, r: &mut Renderer, (x, y): (f32, f32), active: bool, hovered: bool) {
+    pub fn draw_pill(&self, p: &mut Painter, r: &mut Renderer, at: (f32, f32), active: bool, hovered: bool) {
         let k = p.scale * PILL_ZOOM;
         let mut zoomed = Painter::new(p.canvas, k);
-        self.draw(&mut zoomed, r, (x / PILL_ZOOM - pill()[0].x, y / PILL_ZOOM - PILL_Y), active, hovered);
+        self.draw(&mut zoomed, r, Self::pill_origin(at), active, hovered);
     }
 
     /// Vẽ tab vào thanh bar có góc trên trái ở (`ox`, `oy`). `r`: font giao diện.
@@ -191,23 +220,7 @@ impl DeskTab {
             (false, true) => TAB_HOVER,
             (false, false) => TILE,
         };
-        let (top, bottom) = (s.top(), if s.full { line_top(p.scale) } else { PILL_Y + PILL_H });
-        let (left_top, right_top) = self.shifts(&s, top);
-        let (left_bottom, right_bottom) = self.shifts(&s, bottom);
-        // Mép ngoài đứng thẳng không có khe, bo góc riêng.
-        let edge = |straight: Option<f32>, outer: bool| straight.filter(|_| outer).map_or((s.gap / 2.0, s.bo), |bo| (0.0, bo));
-        let (left_gap, left_bo) = edge(s.left, self.d == 1);
-        let (right_gap, right_bo) = edge(s.right, self.d == 3);
-        let (left, right) = (ox + self.x + left_gap, ox + self.x + self.w - right_gap);
-        p.polygon(
-            &[
-                (left + left_top, oy + top, left_bo),
-                (right + right_top, oy + top, right_bo),
-                (right + right_bottom, oy + bottom, right_bo),
-                (left + left_bottom, oy + bottom, left_bo),
-            ],
-            bg,
-        );
+        p.polygon(&self.outline(&s, (ox, oy), p.scale), bg);
         // Biểu tượng: mọi đỉnh nằm đúng lưới điểm ảnh, để cạnh sắc ở tỉ lệ 1.
         let k = p.scale;
         let unit = FILLED_ICON * k / 24.0;

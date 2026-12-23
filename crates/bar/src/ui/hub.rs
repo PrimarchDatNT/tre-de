@@ -177,7 +177,10 @@ fn draw_head(fonts: &mut Fonts, p: &mut NodePainter<HeadHit>, part: &HeadPart) {
             let hovered = p.hovered(hit);
             tab.draw_pill(p, r, PILL_AT, *active, hovered);
             let w = PILL_W / 3.0;
-            p.button_on(*active, PILL_AT.0 + (tab.d - 1) as f32 * w, PILL_AT.1, w, PILL_TALL, 6.0, hit);
+            p.region(PILL_AT.0 + (tab.d - 1) as f32 * w, PILL_AT.1, w, PILL_TALL, hit);
+            // Khung theo mép chéo của tab, không theo vùng bấm chữ nhật.
+            let outline = tab.pill_outline(PILL_AT, p.scale);
+            p.ring_polygon(hit, outline, if *active { FG } else { accent() });
         }
         HeadPart::Title(desk) => {
             p.text_mid(r, &format!("Desktop {desk}"), 18.0, TITLE_X, HEAD_H / 2.0, FG);
@@ -490,13 +493,15 @@ mod tests {
         let Some(mut fonts) = Fonts::load() else { return };
         type Edit = fn(&mut State);
         // (việc, sửa state, phần ảnh vẽ lại nhiều nhất).
-        let steps: [(&str, Edit, f32); 15] = [
+        let steps: [(&str, Edit, f32); 17] = [
             ("không đổi gì", |_| {}, 0.0),
             ("xuống một dòng", |s| s.moves = 1, 0.16),
             ("bàn phím sang cột phải", |s| (s.apps_active, s.sample.ui.focus) = (false, Some(PanelHit::WifiOpen)), 0.2),
             ("đi giữa hai ô", |s| s.sample.ui.focus = Some(PanelHit::BtOpen), 0.05),
             ("kéo âm lượng", |s| s.sample.sys.audio.as_mut().unwrap().volume = 0.2, 0.03),
             ("lên đầu bảng", |s| (s.sample.ui.focus, s.head.focus) = (None, Some(HeadHit::Desk(3))), 0.06),
+            ("sang tab đang chọn", |s| s.head.focus = Some(HeadHit::Desk(2)), 0.03),
+            ("sang tab đầu", |s| s.head.focus = Some(HeadHit::Desk(1)), 0.03),
             ("sang desktop khác", |s| s.desk = 3, 0.03),
             ("rê ngày giờ", |s| s.head = Some(HeadHit::Date).into(), 0.03),
             ("phút sau", |s| s.clock = "21:37", 0.03),
@@ -530,6 +535,28 @@ mod tests {
                     let most = if screen == Some((1920.0, 1080.0)) { most } else { most * 2.2 };
                     assert!(area <= most, "{what}: vẽ lại {:.0}% bảng", area * 100.0);
                 }
+            }
+        }
+    }
+
+    /// Khung bàn phím của ba tab desktop chỉ đổi điểm ảnh trong hình chéo của tab.
+    #[test]
+    fn desk_focus_ring_follows_the_slant() {
+        let Some(mut fonts) = Fonts::load() else { return };
+        for scale in [1.0, 1.5] {
+            let mut s = state("hub");
+            let mut hub = Hub::new(Layout::fit(None));
+            show(&mut fonts, &mut hub, &s, scale);
+            let plain = hub.canvas.pixels.clone();
+            for tab in desktop_tabs::pill() {
+                s.head.focus = Some(HeadHit::Desk(tab.d));
+                show(&mut fonts, &mut hub, &s, scale);
+                let mut shape = Canvas::new(hub.canvas.width, hub.canvas.height, [0, 0, 0]);
+                ui_kit::Painter::new(&mut shape, scale).polygon(&tab.pill_outline(PILL_AT, scale), [255, 255, 255]);
+                let changed: Vec<bool> = plain.chunks(3).zip(hub.canvas.pixels.chunks(3)).map(|(a, b)| a != b).collect();
+                assert!(changed.contains(&true), "tab {}: không có khung", tab.d);
+                let outside = changed.iter().zip(shape.pixels.chunks(3)).filter(|(c, p)| **c && p[0] == 0).count();
+                assert_eq!(outside, 0, "tab {} ở tỉ lệ {scale}: khung chờm ra ngoài hình tab", tab.d);
             }
         }
     }

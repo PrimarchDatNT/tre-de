@@ -103,6 +103,13 @@ impl<'a> Painter<'a> {
         self.canvas.fill_polygon(&px, color);
     }
 
+    /// Viền dày `t` nằm trong mép của [`Painter::polygon`].
+    pub fn polygon_stroke(&mut self, corners: &[(f32, f32, f32)], t: f32, color: Rgb) {
+        let k = self.scale;
+        let px: Vec<_> = corners.iter().map(|&(x, y, bo)| (x * k, y * k, bo * k)).collect();
+        self.canvas.stroke_polygon(&px, t * k, color);
+    }
+
     /// Cắt bớt chữ cho vừa `max`, thêm "…" (xem [`text::fit`]).
     pub fn fit(&self, r: &mut Renderer, s: &str, size: f32, max: f32) -> String {
         text::fit(r, s, size, max, self.scale)

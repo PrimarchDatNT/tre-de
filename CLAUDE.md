@@ -48,9 +48,9 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
 
 - **Nút mới tự đi tới được bằng phím.** `ui::focus` tính đường đi (mũi tên, Tab, chỗ vào trang) từ danh
   sách vùng bấm của lần vẽ gần nhất; không khai thứ tự ở đâu. Vẽ nút bằng `p.button(..)` (hay `p.ring` cho
-  hình khác) thì có luôn vùng bấm lẫn khung chọn. Chỉ phải sửa `ui::focus` khi: nút nhỏ nằm trong ô khác
-  (`is_stop`, và cho nó một phím ở `press` / `delete`), nút thuộc khối Tab mới (`block`), trang mới
-  (`origin`: lùi về ô nào). Test `every_button_is_reachable` bắt nút không phím nào tới được.
+  hình khác, `p.ring_polygon` cho hình mép chéo) thì có luôn vùng bấm lẫn khung chọn. Chỉ phải sửa
+  `ui::focus` khi: nút nhỏ nằm trong ô khác (`is_stop`, và cho nó một phím ở `press` / `delete`), nút
+  thuộc khối Tab mới (`block`), trang mới (`origin`: lùi về ô nào). Test `every_button_is_reachable` bắt nút không phím nào tới được.
 - **Trang chưa vẽ thì chưa biết có nút nào:** handler ghi `Bar::goal`, `settle_focus` chọn chỗ dừng sau lần
   dựng đầu rồi dựng lại lần hai (hai lần vẽ phần đổi, không phải hai lần vẽ cả). Nút đang chọn biến mất
   (đóng cửa sổ, xoá mục) thì sang nút gần chỗ đó nhất.

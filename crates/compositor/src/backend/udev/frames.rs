@@ -2,6 +2,7 @@
 //! Vẽ từng màn hình theo nhịp làm mới: hẹn vẽ khi có thay đổi, vẽ, đưa khung lên (DRM), và khi màn
 //! hình hiện xong (vblank) thì báo app (presentation-time) và hẹn khung sau.
 
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use smithay::backend::drm::compositor::{FrameFlags, PrimaryPlaneElement};
@@ -12,7 +13,7 @@ use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::renderer::element::utils::select_dmabuf_feedback;
 use smithay::backend::renderer::element::{Element, Id, RenderElementStates, default_primary_scanout_output_compare};
 use smithay::backend::renderer::sync::SyncPoint;
-use smithay::backend::renderer::utils::CommitCounter;
+use smithay::backend::renderer::utils::{CommitCounter, RendererSurfaceStateUserData};
 use smithay::desktop::utils::{
     OutputPresentationFeedback, surface_presentation_feedback_flags_from_states, surface_primary_scanout_output,
     update_surface_primary_scanout_output,
@@ -28,7 +29,7 @@ use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_pre
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::GlobalId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Buffer as BufferCoords, Clock, Monotonic, Physical, Rectangle, Scale, Transform};
+use smithay::utils::{Buffer as BufferCoords, Clock, Logical, Monotonic, Physical, Rectangle, Scale, Size, Transform};
 use smithay::wayland::compositor::SurfaceData;
 use smithay::wayland::dmabuf::{DmabufFeedback, DmabufFeedbackBuilder};
 use smithay::wayland::presentation::Refresh;
@@ -137,10 +138,42 @@ impl ScreenFeedback {
     }
 }
 
+/// Thôi được đưa thẳng quá chừng này thì app về định dạng thường: thứ đè lên nó không phải bảng mở một lúc.
+const SCANOUT_HOLD: Duration = Duration::from_secs(30);
+
+/// Tỉ lệ, cỡ ảnh và cỡ trên màn hình (viewport) của một bề mặt.
+type Shape = (i32, Size<i32, Logical>, Size<i32, Logical>);
+
+/// Bề mặt đang được báo định dạng `scanout`: hình dạng lúc khung cần nó gần nhất, và lúc bắt đầu thôi cần.
+#[derive(Default)]
+struct Scanout(Mutex<Option<(Shape, Option<Instant>)>>);
+
+/// Có báo định dạng `scanout` cho một bề mặt không. `wanted`: khung vừa vẽ cần nó. Khung không cần mà ảnh vẫn nguyên hình
+/// dạng (bảng hay thông báo mở đè lên) thì giữ `scanout` thêm [`SCANOUT_HOLD`]: mỗi lần được báo định dạng khác, Mesa
+/// (EGL) bỏ mọi bộ đệm của app rồi cấp phát lại, nên mở rồi đóng một bảng từng làm app khựng hai lần. Đếm từ khung đầu
+/// tiên không cần, không từ khung cần cuối cùng: màn hình có thể đã đứng yên lâu trước đó.
+fn keep_scanout(wanted: bool, shape: Option<Shape>, now: Instant, last: &mut Option<(Shape, Option<Instant>)>) -> bool {
+    *last = match *last {
+        _ if wanted => shape.map(|s| (s, None)),
+        Some((s, lost)) if Some(s) == shape && lost.is_none_or(|at| now - at < SCANOUT_HOLD) => Some((s, lost.or(Some(now)))),
+        _ => None,
+    };
+    wanted || last.is_some()
+}
+
 /// Báo định dạng ảnh cho các app có hình trên màn hình `output` sau một lần vẽ (`states`: phần tử nào
 /// đã được đưa thẳng lên màn hình, phần tử nào thử mà không được). Smithay chỉ gửi khi khác lần trước.
 fn send_dmabuf_feedback(space: &Space<Window>, output: &Output, states: &RenderElementStates, feedback: &ScreenFeedback) {
-    let select = |surface: &WlSurface, _: &SurfaceData| select_dmabuf_feedback(surface, states, &feedback.render, &feedback.scanout);
+    let now = Instant::now();
+    let select = |surface: &WlSurface, data: &SurfaceData| {
+        let wanted = std::ptr::eq(select_dmabuf_feedback(surface, states, &feedback.render, &feedback.scanout), &feedback.scanout);
+        let shape = data.data_map.get::<RendererSurfaceStateUserData>().and_then(|s| {
+            let s = s.lock().unwrap();
+            Some((s.buffer_scale(), s.buffer_size()?, s.surface_size()?))
+        });
+        let last = data.data_map.get_or_insert_threadsafe(Scanout::default);
+        if keep_scanout(wanted, shape, now, &mut last.0.lock().unwrap()) { &feedback.scanout } else { &feedback.render }
+    };
     for window in space.elements() {
         if space.outputs_for_element(window).contains(output) {
             window.send_dmabuf_feedback(output, surface_primary_scanout_output, select);
@@ -630,5 +663,42 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
         udev.schedule_render(crtc, Duration::ZERO);
     } else if !queued {
         udev.start_rest(crtc, done.saturating_duration_since(started));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panel_over_an_app_does_not_make_it_reallocate() {
+        let (full, t0) = (Some((1, Size::from((3840, 2400)), Size::from((1707, 1067)))), Instant::now());
+        let at = |secs| t0 + Duration::from_secs(secs);
+        let mut last = None;
+        assert!(!keep_scanout(false, full, t0, &mut last), "chưa lần nào được đưa thẳng");
+        assert!(keep_scanout(true, full, t0, &mut last), "đang được đưa thẳng");
+        assert!(keep_scanout(false, full, at(600), &mut last), "bảng mở sau khi màn hình đứng yên 10 phút");
+        assert!(keep_scanout(false, full, at(629), &mut last), "bảng còn mở");
+        assert!(keep_scanout(true, full, at(630), &mut last), "bảng đóng");
+        assert!(keep_scanout(false, full, at(700), &mut last), "lần mở sau đếm lại từ đầu");
+        assert!(keep_scanout(false, full, at(715), &mut last), "vẫn bị đè, màn hình vẽ liên tục");
+        assert!(!keep_scanout(false, full, at(730), &mut last), "bị đè lâu: về định dạng thường");
+        assert!(!keep_scanout(false, full, at(731), &mut last));
+    }
+
+    #[test]
+    fn a_new_shape_ends_the_hold() {
+        let (buffer, on_screen, t0) = (Size::from((1920, 1200)), Size::from((1707, 1067)), Instant::now());
+        for (name, shape) in [
+            ("đổi cỡ ảnh", Some((1, Size::from((960, 600)), on_screen))),
+            ("video thu nhỏ bằng viewport, ảnh nguyên cỡ", Some((1, buffer, Size::from((640, 400))))),
+            ("sang màn hình tỉ lệ khác, cỡ logic như cũ", Some((2, buffer, on_screen))),
+            ("bề mặt đã gỡ ảnh", None),
+        ] {
+            let mut last = None;
+            assert!(keep_scanout(true, Some((1, buffer, on_screen)), t0, &mut last));
+            assert!(!keep_scanout(false, shape, t0, &mut last), "{name}");
+            assert!(!keep_scanout(false, Some((1, buffer, on_screen)), t0, &mut last), "{name}: về hình cũ mà chưa được đưa thẳng lại");
+        }
     }
 }

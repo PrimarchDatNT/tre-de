@@ -279,7 +279,8 @@ cảnh liên tục; app gửi khung mới, hay có phím, chuột trong lúc ngh
 tục). Compositor báo cho từng app định dạng ảnh nào màn hình hiện
 thẳng được (linux-dmabuf feedback, khi phần tử của app được hoặc suýt được đưa thẳng lên màn hình):
 video, game toàn màn hình đổi sang định dạng đó và lên thẳng màn hình (direct scanout), không qua bước
-dựng cảnh. App gửi buffer GPU mà GPU chưa vẽ xong thì compositor chưa nhận khung đó, chờ vẽ xong
+dựng cảnh. Bảng hay thông báo mở đè lên chưa quá 30 giây thì app vẫn giữ định dạng đó (0.68.1; trước đó mỗi lần mở, đóng là app phải
+cấp phát lại bộ đệm ảnh, khựng vài khung). App gửi buffer GPU mà GPU chưa vẽ xong thì compositor chưa nhận khung đó, chờ vẽ xong
 mới nhận (như anvil, niri): app vẽ chậm chỉ làm khung của chính nó hiện trễ một nhịp, con trỏ và cửa sổ
 khác vẫn đúng nhịp. Cửa sổ không đè lên gì (thanh bar, cửa sổ khác) thì card màn hình đọc thẳng ảnh của app
 (mặt phẳng phủ), GPU không phải ghép. Brave, Telegram được báo là đang sát cạnh vẫn chừa ~10 px trong suốt quanh

@@ -178,6 +178,11 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   được đưa thẳng lên màn hình: 0.67.1 lỡ 2 nhịp (4/4 lần); 0.68.0 lỡ 1 nhịp trên app thường (10/10), 0 nhịp trên mpv
   toàn màn hình 60 khung/giây (10/10). Nhịp còn lại khớp với việc kernel Intel (gen 10+) chờ một vblank để tắt FBC
   (`intel_fbc.c`, WA #1198); mpv không bị, có lẽ vì buffer của nó không dùng FBC (chưa kiểm, debugfs cần root).
+- **Đừng đổi định dạng ảnh báo cho app khi chỉ có bảng mở đè lên (0.68.1).** Mỗi lần nhận linux-dmabuf feedback mới,
+  Mesa EGL bỏ mọi bộ đệm của app rồi cấp phát lại (`platform_wayland.c`, `received_dmabuf_feedback`). Trước đó mở bảng
+  là báo `render`, đóng là báo lại `scanout`: 5–6 khung đầu sau khi đóng mỗi khung tốn 2–4 ms (tạo framebuffer cho bộ
+  đệm mới) và app vẽ chậm (claude-sessions 24-12-2026: 18 nhịp lỡ trong 10 lần đóng). Giờ `frames::keep_scanout` giữ
+  `scanout` thêm 30 giây nếu app còn nguyên cỡ ảnh, cỡ trên màn hình và tỉ lệ; lâu hơn thì về `render`.
 - **Cảnh đổi mà chuột đứng yên** (bảng mở, đóng, đổi desktop): `Comp::sync_pointer` chạy cuối mỗi vòng sự kiện, so
   thứ nằm dưới con trỏ (`under_pointer`) với lần báo trước. Thứ gì mới nhận chuột thì thêm vào `under_pointer`,
   đừng gọi tay ở từng chỗ. Bấm lên bảng (`panel_under`) không chọn cửa sổ ở dưới; lớp `*-catcher` thì có.

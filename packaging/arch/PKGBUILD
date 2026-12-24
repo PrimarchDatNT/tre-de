@@ -3,7 +3,7 @@
 # Sau khi cài: đăng xuất, chọn phiên "TRE" ở màn hình đăng nhập.
 
 pkgname=tre-desktop
-pkgver=0.68.1
+pkgver=0.69.0
 pkgrel=1
 pkgdesc="TRE: desktop viết bằng Rust, compositor Wayland tự viết, ba desktop, thanh bar, màn khoá, màn hình đăng nhập"
 arch=('x86_64' 'aarch64')
@@ -141,6 +141,9 @@ package() {
   install -Dm755 packaging/tre-login-shell "$pkgdir/usr/lib/tre/login-shell"
   install -Dm755 packaging/tre-session "$pkgdir/usr/bin/tre-session"
   install -Dm644 packaging/tre.desktop "$pkgdir/usr/share/wayland-sessions/tre.desktop"
+  # Biểu tượng TRE (Icon=tre): bản màu và bản một màu để theme tự tô.
+  install -Dm644 packaging/icons/tre.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/tre.svg"
+  install -Dm644 packaging/icons/tre-symbolic.svg "$pkgdir/usr/share/icons/hicolor/symbolic/apps/tre-symbolic.svg"
   install -Dm644 packaging/tre-session.target "$pkgdir/usr/lib/systemd/user/tre-session.target"
   install -Dm644 packaging/mako.conf "$pkgdir/usr/share/tre/mako.conf"
   # "Mở bằng…", in… của KDE; hộp chọn tệp của tre-portal (xdg-desktop-portal chọn cổng theo tên phiên).

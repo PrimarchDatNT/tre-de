@@ -1,3 +1,5 @@
+<img src="packaging/icons/tre.svg" alt="Biểu tượng TRE" width="96">
+
 # TRE
 
 Distro nhẹ dựa trên CachyOS, phần riêng là giao diện: một thanh bar và ba desktop. Tên đọc là "tre"
@@ -26,8 +28,9 @@ crates/
   platform/    Phần dùng chung không dính giao diện: thư mục XDG, đọc file `.desktop` / `kdeglobals`,
                tìm chương trình trong PATH, giờ và ngày, giữ mật khẩu và xoá trắng khi bỏ.
   ui-kit/      Bộ phận giao diện dùng chung: bảng màu (một tên cho mỗi màu), `Painter` vẽ chữ và hình
-               theo pixel logic, nạp font, biểu tượng, bo góc, vùng bấm, ghi PNG; tính năng `wayland`
-               thêm phần smithay-client-toolkit chung cho thanh bar và màn khoá.
+               theo pixel logic, nạp font, biểu tượng, hình biểu tượng TRE (`logo`), bo góc,
+               vùng bấm, ghi PNG; tính năng `wayland` thêm phần smithay-client-toolkit chung cho
+               thanh bar và màn khoá.
   ipc/         Giao thức compositor ↔ bar: mỗi dòng một tin JSON qua Unix socket; tìm socket của phiên.
   compositor/  Compositor Wayland tự viết trên Smithay 0.7 (`tre`). Chỉ chạy trên Linux.
     domain/      luật thuần và dữ liệu: cấu hình, app tự khởi động, terminal, số liệu khung hình,
@@ -117,7 +120,8 @@ kẹt thì chỉ cần đóng cửa sổ đó.
 
 **Màn hình đăng nhập TRE (tuỳ chọn).** Thay Plasma Login, SDDM… bằng màn hình đăng nhập của TRE,
 chạy trên greetd: hiện sau vài giây kể cả trên ổ cứng quay (Plasma Login mất khoảng 30 giây vì phải
-nạp KWin, Plasma, PipeWire), giao diện giống màn khoá.
+nạp KWin, Plasma, PipeWire), giao diện giống màn khoá, thêm biểu tượng TRE phía trên đồng hồ (màn hình
+quá thấp thì bỏ).
 
 ```sh
 sudo pacman -S greetd

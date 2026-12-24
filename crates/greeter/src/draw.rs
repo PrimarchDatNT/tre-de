@@ -1,20 +1,23 @@
 //! Vẽ màn hình đăng nhập lên một ảnh bằng CPU. Dùng chung cho bản chạy thật và bản xem trước PNG.
 //! Toạ độ tính bằng pixel logic, nhân `scale` khi vẽ.
 //!
-//! Bố cục giống màn khoá: đồng hồ lớn và ngày ở giữa, bên dưới là chữ cái đầu của tên trong một vòng
-//! tròn, tên người dùng (có nút đổi người khi máy có nhiều tài khoản), ô mật khẩu (mỗi ký tự một
-//! chấm), dòng trạng thái. Góc dưới bên trái là phiên sẽ mở (bấm để đổi), góc dưới bên phải là nút
+//! Bố cục giống màn khoá, thêm biểu tượng TRE ở trên cùng: đồng hồ lớn và ngày ở giữa, bên dưới là
+//! chữ cái đầu của tên trong một vòng tròn, tên người dùng (có nút đổi người khi máy có nhiều tài
+//! khoản), ô mật khẩu (mỗi ký tự một chấm), dòng trạng thái. Góc dưới bên trái là phiên sẽ mở (bấm để đổi), góc dưới bên phải là nút
 //! khởi động lại và tắt máy (bấm hai lần mới chạy).
 
 use textrender::{Canvas, Renderer};
 use ui_kit::palette::{accent, DIM, FG, HOVER, MUTED, on_accent, PAGE, RAISE, RED, YELLOW};
-use ui_kit::{Painter, Region, fonts, lucide};
+use ui_kit::{Painter, Region, fonts, logo, lucide};
 
 const FIELD_W: f32 = 300.0;
 const FIELD_H: f32 = 44.0;
 const DOT: f32 = 8.0;
 const DOT_PITCH: f32 = 14.0;
 const AVATAR: f32 = 64.0;
+const LOGO: f32 = 56.0;
+/// Từ đáy biểu tượng tới đỉnh khối đồng hồ.
+const LOGO_GAP: f32 = 28.0;
 /// Cách mép màn hình của các nút ở hai góc dưới.
 const EDGE: f32 = 24.0;
 /// Cao của nút phiên và nút nguồn.
@@ -140,6 +143,10 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
 
     // Khối giữa cao chừng 360 px, đặt lệch lên trên một chút cho cân mắt.
     let top = (h / 2.0 - 215.0).max(16.0);
+    // Màn hình thấp quá thì bỏ biểu tượng, giữ chỗ cho ô mật khẩu.
+    if top >= LOGO + LOGO_GAP + 16.0 {
+        logo::draw(&mut p, cx - LOGO / 2.0, top - LOGO_GAP - LOGO, LOGO);
+    }
     let clock_base = top + 64.0;
     p.clock(light, v.time, 88.0, cx, clock_base, *mono, FG);
     let date_base = clock_base + 36.0;

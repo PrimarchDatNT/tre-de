@@ -7,6 +7,7 @@
 //! - [`text`]: đo, cắt bớt chữ, đặt đường chân chữ;
 //! - [`fonts`]: nạp font giao diện (font chung của KDE, Google Sans, RobotoMono Nerd Font, font dự phòng);
 //! - [`lucide`]: biểu tượng giao diện (ký tự của font Lucide);
+//! - [`logo`]: biểu tượng TRE;
 //! - [`fontconfig`]: tìm file font theo họ và độ đậm như app Qt, GTK;
 //! - [`icon`]: ảnh biểu tượng RGBA và cách vẽ thu nhỏ;
 //! - [`shape`]: bo góc cả ảnh, trộn ảnh trong suốt;
@@ -20,6 +21,7 @@
 pub mod fontconfig;
 pub mod fonts;
 pub mod icon;
+pub mod logo;
 pub mod lucide;
 pub mod nav;
 pub mod painter;

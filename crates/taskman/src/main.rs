@@ -6,7 +6,8 @@
 //! trình mà kết thúc là mất cả phiên (compositor, systemd, Xwayland) phải bấm Del lần hai.
 //!
 //! ```sh
-//! taskman                     # mở cửa sổ
+//! taskman                     # mở cửa sổ (bản chạy chờ đang giữ chỗ: nhờ compositor hiện nó)
+//! taskman --standby [--show]  # chạy chờ, mỗi byte ở stdin là một lần hiện cửa sổ (compositor mở kiểu này)
 //! taskman --preview anh.png [--width 1440] [--height 900] [--scale 2] [--state busy|idle|confirm]
 //! ```
 
@@ -87,6 +88,7 @@ fn main() {
     let mut preview_path = None;
     let (mut width, mut height, mut scale) = (draw::WIDTH as u32, draw::HEIGHT as u32, 1.0f32);
     let mut state = String::from("idle");
+    let (mut standby, mut show) = (false, false);
     let number = |v: Option<String>, name: &str| -> f32 {
         v.and_then(|v| v.parse().ok()).unwrap_or_else(|| {
             eprintln!("{name} cần một số");
@@ -99,6 +101,8 @@ fn main() {
             "--width" => width = number(args.next(), "--width") as u32,
             "--height" => height = number(args.next(), "--height") as u32,
             "--scale" => scale = number(args.next(), "--scale"),
+            "--standby" => standby = true,
+            "--show" => show = true,
             "--state" => state = args.next().unwrap_or_default(),
             other => {
                 eprintln!("Không hiểu tham số: {other}");
@@ -116,19 +120,19 @@ fn main() {
         preview(&path, width, height, scale, &state);
         return;
     }
-    run();
+    run(standby, show || !standby);
 }
 
 #[cfg(target_os = "linux")]
-fn run() {
-    if let Err(e) = app::run() {
+fn run(standby: bool, show: bool) {
+    if let Err(e) = app::run(standby, show) {
         eprintln!("Trình quản lý tiến trình dừng vì lỗi: {e}");
         std::process::exit(1);
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn run() {
+fn run(_standby: bool, _show: bool) {
     eprintln!("Trình quản lý tiến trình chỉ chạy thật trên Linux (Wayland). Trên máy này dùng: taskman --preview anh.png");
     std::process::exit(1);
 }

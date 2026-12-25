@@ -213,6 +213,8 @@ pub enum Command {
     Minimize { id: u64 },
     /// Mở terminal.
     Terminal,
+    /// Hiện trình quản lý tiến trình (`tre-taskman` chạy lần hai trong lúc bản chạy chờ đang giữ chỗ).
+    Taskman,
     /// Khoá màn hình.
     Lock,
     /// Khoá màn hình rồi tắt màn hình; bấm phím hay chạm chuột thì sáng lại, hiện màn khoá. Lệnh duy

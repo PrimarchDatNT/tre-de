@@ -1,5 +1,6 @@
 //! Việc với bên ngoài compositor: chương trình con, IPC cho thanh bar, D-Bus chụp màn hình, dịch vụ
-//! khay ứng dụng chạy nền, socket X11 cho app X11, báo tre-prefetch app vừa mở, giữ nóng kho khoá.
+//! khay ứng dụng chạy nền, socket X11 cho app X11, báo tre-prefetch app vừa mở, giữ nóng kho khoá,
+//! trình quản lý tiến trình chạy chờ sẵn.
 
 pub mod prefetch;
 pub mod process;
@@ -9,6 +10,8 @@ pub mod ipc_server;
 pub mod screenshot;
 #[cfg(target_os = "linux")]
 pub mod secret_warm;
+#[cfg(target_os = "linux")]
+pub mod taskman;
 #[cfg(target_os = "linux")]
 pub mod tray_watcher;
 #[cfg(target_os = "linux")]

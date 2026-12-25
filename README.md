@@ -26,7 +26,8 @@ crates/
                hoặc điểm con RGB) → trộn màu sRGB, tuyến tính hoặc kiểu DirectWrite. Mặc định giống
                hệt terminal của Zed (có test so từng điểm ảnh với ảnh chụp Zed).
   platform/    Phần dùng chung không dính giao diện: thư mục XDG, đọc file `.desktop` / `kdeglobals`,
-               tìm chương trình trong PATH, giờ và ngày, giữ mật khẩu và xoá trắng khi bỏ.
+               tìm chương trình trong PATH, giờ và ngày, giữ mật khẩu và xoá trắng khi bỏ, giữ bộ nhớ
+               của chương trình trong RAM.
   ui-kit/      Bộ phận giao diện dùng chung: bảng màu (một tên cho mỗi màu), `Painter` vẽ chữ và hình
                theo pixel logic, nạp font, biểu tượng, hình biểu tượng TRE (`logo`), bo góc,
                vùng bấm, ghi PNG; tính năng `wayland` thêm phần smithay-client-toolkit chung cho
@@ -158,11 +159,17 @@ compositor lỡ nhịp vẽ. Luật đưa compositor, xwayland-satellite, màn k
 (nice -12, như kwin_wayland, sway, niri); compositor tự đặt nice 0 cho app nó mở. Cài xong chạy
 `sudo systemctl restart ananicy-cpp` để nạp luật.
 
-**Compositor giữ bộ nhớ của nó trong RAM** (`mlockall`, `crates/compositor/src/app/memlock.rs`): máy
+**Compositor giữ bộ nhớ của nó trong RAM** (`mlockall`, `crates/platform/src/memlock.rs`): máy
 thiếu RAM thì kernel không đẩy code, thư viện đồ hoạ hay dữ liệu của compositor ra swap / khỏi bộ nhớ
 đệm, nên màn hình không đứng vài giây chờ đọc lại từ ổ (đo trên HP có ổ HDD lúc build Rust và RAM còn
 0,4 GB). Gói đặt quyền `cap_ipc_lock` cho `/usr/bin/tre` (`getcap /usr/bin/tre` để xem); thiếu quyền
-thì log phiên ghi một dòng và compositor chạy như cũ. `TRE_NO_MLOCK=1` để tắt.
+thì log phiên ghi một dòng và compositor chạy như cũ. `TRE_NO_MLOCK=1` để tắt. Thanh bar cũng vậy (0.70.0): RAM
+và swap cùng hết thì bấm Super vẫn hiện bảng, không phải chờ nạp lại từ swap.
+
+**Trình quản lý tiến trình mở được cả khi hết RAM** (`tre-taskman`, Ctrl+Shift+Esc): từ 0.70.0 nó chạy chờ sẵn từ
+lúc vào phiên (`--standby`, `crates/compositor/src/services/taskman.rs`), đã nạp font, vẽ thử và khoá hết trong RAM;
+phím tắt chỉ bảo nó hiện cửa sổ, đóng cửa sổ thì nó về chờ tiếp. Mở một chương trình mới lúc đó có khi không bao giờ
+xong: kernel vứt code của nó khỏi RAM trước khi nó kịp chạy.
 
 **Compositor đi trước app khi máy bận** (`crates/compositor/src/backend/udev/realtime.rs`, như KWin):
 luồng chính chạy SCHED_RR mức 1, luồng input mức 2, và context GPU xin mức ưu tiên cao, nên app chạy

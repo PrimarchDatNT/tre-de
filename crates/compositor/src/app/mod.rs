@@ -4,7 +4,6 @@
 #[cfg(target_os = "linux")]
 mod accent_cli;
 #[cfg(target_os = "linux")]
-mod memlock;
 pub mod cli;
 pub mod output_cli;
 #[cfg(not(target_os = "linux"))]
@@ -51,7 +50,7 @@ pub fn run() -> Result<(), Error> {
         return result;
     }
     init_logging();
-    memlock::lock_memory();
+    platform::memlock::lock_memory("compositor");
     let setup = Setup::read()?;
     // Màu nhấn trong cấu hình: viền cửa sổ, vạch chia ô (bar tự đọc của nó).
     ui_kit::palette::set_accent(setup.config.accent.unwrap_or(ui_kit::palette::ACCENT_DEFAULT));

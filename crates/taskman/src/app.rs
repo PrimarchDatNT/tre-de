@@ -9,6 +9,11 @@
 //!   cả bộ nhớ cấp sau này (MCL_FUTURE).
 //! - `oom_score_adj = -1000`: OOM killer không bao giờ chọn nó.
 //!
+//! Chạy chờ (`--standby`, compositor mở lúc vào phiên): làm hết mọi việc trên, vẽ thử một khung ở tỉ lệ
+//! của màn hình rồi khoá bộ nhớ, chưa tạo cửa sổ. Mỗi byte ở stdin là một lần hiện cửa sổ, đóng cửa sổ
+//! thì về chờ tiếp, stdin đóng (compositor thoát) thì thoát. Mở mới lúc RAM đã hết thì có khi không
+//! bao giờ xong (xem `services/taskman.rs` của compositor).
+//!
 //! Không có quyền nào trong ba cái thì vẫn chạy bình thường, chỉ mất phần bảo hiểm đó.
 //!
 //! Thứ tự lúc mở: mọi việc có thể mở tiến trình con (nạp font chạy `fc-match`) và kết nối Wayland
@@ -17,13 +22,16 @@
 //! Sau đó chương trình không mở tiến trình con nào nữa.
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::os::fd::AsFd;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
+use smithay_client_toolkit::reexports::calloop::generic::Generic;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
+use smithay_client_toolkit::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::protocol::{
@@ -39,19 +47,17 @@ use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shell::xdg::window::{
     Window, WindowConfigure, WindowDecorations, WindowHandler,
 };
-use smithay_client_toolkit::shm::slot::SlotPool;
+use smithay_client_toolkit::shm::slot::{Buffer, SlotPool};
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 
 use platform::input::BTN_LEFT;
+use platform::memlock::CAP_IPC_LOCK;
 use ui_kit::wl;
 
 use crate::draw::{Sort, Tone};
 use crate::kill::{self, Decision, Step, pidfd::PidFd};
 use crate::list::{List, Wheel};
 use crate::{draw, proc};
-
-/// Bit của CAP_IPC_LOCK trong tập capability (linux/capability.h).
-const CAP_IPC_LOCK: u32 = 14;
 
 /// Hai lần đọc /proc cách nhau ít nhất chừng này (F5 ngay sau lần đọc mỗi giây thì bỏ qua): %CPU
 /// tính trên khoảng quá ngắn chỉ có vài tick, nhảy lung tung.
@@ -176,15 +182,44 @@ fn set_oom_score_adj() -> std::io::Result<()> {
     result
 }
 
+/// Bộ nhớ đã xin thì giữ luôn, không trả kernel: mỗi khung hình dùng một ảnh vài MB, trả rồi xin lại
+/// thì lúc máy hết RAM lần vẽ nào cũng phải chờ.
+fn keep_heap() {
+    // An toàn: mallopt chỉ đổi cách glibc giữ bộ nhớ của tiến trình này.
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_MAX, 0);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, -1);
+    }
+}
+
 /// Khoá bộ nhớ của mình trong RAM. MCL_FUTURE (khoá cả bộ nhớ cấp sau này) chỉ khi có
 /// CAP_IPC_LOCK: không có thì lần cấp thêm vượt RLIMIT_MEMLOCK sẽ thất bại (chương trình dừng).
+/// Không dùng MCL_ONFAULT: nạp sẵn cả phần code chưa chạy tới (đường kết thúc tiến trình).
 fn lock_memory() {
-    let capeff = std::fs::read_to_string("/proc/self/status").ok();
-    let full = capeff.as_deref().and_then(proc::capeff).is_some_and(|c| proc::has_cap(c, CAP_IPC_LOCK));
+    let full = platform::memlock::can_lock_all();
     let flags = if full { libc::MCL_CURRENT | libc::MCL_FUTURE } else { libc::MCL_CURRENT };
     // An toàn: mlockall chỉ đổi cách kernel giữ trang của tiến trình này.
     if unsafe { libc::mlockall(flags) } != 0 {
         eprintln!("tre-taskman: mlockall không chạy được (thiếu capability), vẫn tiếp tục");
+    }
+}
+
+/// Đọc stdin của bản chạy chờ: `Some(true)` là hiện cửa sổ, `Some(false)` là compositor đã thoát.
+fn read_wake(mut stdin: impl Read) -> Option<bool> {
+    match stdin.read(&mut [0u8; 64]) {
+        Ok(n) => Some(n > 0),
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => None,
+        Err(_) => Some(false),
+    }
+}
+
+/// Bản khác đang chạy: nhờ compositor hiện cửa sổ của nó. Ngoài TRE thì không có ai để nhờ.
+fn ask_compositor() {
+    let Some(path) = ipc::discover() else { return };
+    let sent = std::os::unix::net::UnixStream::connect(path).and_then(|mut s| s.write_all(ipc::encode(&ipc::Command::Taskman).as_bytes()));
+    if let Err(e) = sent {
+        eprintln!("tre-taskman: đang chạy rồi, không nhờ được compositor hiện cửa sổ ({e})");
     }
 }
 
@@ -291,12 +326,19 @@ struct App {
     output_state: OutputState,
     scale: f32,
     loop_handle: LoopHandle<'static, App>,
+    qh: QueueHandle<App>,
 
+    /// Không có khi đang chạy chờ.
     window: Option<Window>,
+    /// Đồng hồ mỗi giây (đọc /proc, vẽ lại) đang chạy; chỉ chạy khi có cửa sổ.
+    ticking: bool,
     configured: bool,
     width: u32,
     height: u32,
+    /// Đóng cửa sổ: thoát, hoặc về chạy chờ.
     exit: bool,
+    /// Compositor đã thoát (stdin của bản chạy chờ đóng): thoát hẳn.
+    orphan: bool,
     /// Đã khoá bộ nhớ (sau khung hình đầu).
     locked: bool,
 
@@ -328,16 +370,23 @@ struct App {
     pending: Vec<Pending>,
 }
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(standby: bool, show: bool) -> Result<(), Box<dyn std::error::Error>> {
     // Một cửa sổ mỗi lúc: spam Ctrl+Shift+Esc không mở thêm cửa sổ nữa.
     let _lock = match single_instance() {
         Instance::First(file) => Some(file),
-        Instance::Running => return Ok(()),
+        Instance::Running => {
+            // Bản chạy chờ thì không nhờ: compositor vừa mở nó, nhờ lại là chạy vòng.
+            if !standby {
+                ask_compositor();
+            }
+            return Ok(());
+        }
         Instance::Unknown => {
             eprintln!("tre-taskman: không tạo được file khoá, vẫn mở cửa sổ (có thể mở trùng)");
             None
         }
     };
+    keep_heap();
     // Nạp font có thể chạy `fc-match`: làm trước `survive`, để tiến trình con không thừa hưởng
     // nice -10 và oom_score_adj -1000.
     let Some(fonts) = draw::Fonts::load() else {
@@ -345,7 +394,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let conn = Connection::connect_to_env()?;
-    let (globals, event_queue) = registry_queue_init(&conn)?;
+    let (globals, mut event_queue) = registry_queue_init(&conn)?;
     let qh = event_queue.handle();
     let compositor = CompositorState::bind(&globals, &qh)?;
     let shm = Shm::bind(&globals, &qh)?;
@@ -378,11 +427,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         output_state,
         scale: 1.0,
         loop_handle: event_loop.handle(),
+        qh,
         window: None,
+        ticking: false,
         configured: false,
         width: draw::WIDTH as u32,
         height: draw::HEIGHT as u32,
         exit: false,
+        orphan: false,
         locked: false,
         fonts,
         mem: proc::Mem::default(),
@@ -402,33 +454,108 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         pending: Vec::new(),
     };
 
-    let surface = app.compositor.create_surface(&qh);
-    // Cửa sổ toplevel cỡ cố định (min = max): compositor cho nổi trên mọi desktop như hộp công
-    // cụ JetBrains Toolbox, không theo rule xếp ô, và vẽ thanh tiêu đề cho nó (server-side).
-    let window = app.xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
-    window.set_title("Task Manager");
-    window.set_app_id("tre-taskman");
-    window.set_min_size(Some((app.width, app.height)));
-    window.set_max_size(Some((app.width, app.height)));
-    window.commit();
-    app.window = Some(window);
-    app.rescan();
-
-    app.loop_handle.insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, app| {
-        app.rescan();
-        app.force_pending();
-        app.redraw();
-        TimeoutAction::ToDuration(Duration::from_secs(1))
-    })?;
+    if standby {
+        // Hỏi tỉ lệ màn hình rồi vẽ thử một khung, để lần hiện đầu không phải nạp hay xin thêm gì.
+        event_queue.roundtrip(&mut app)?;
+        app.warm_up();
+        let stdin = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+        app.loop_handle.insert_source(Generic::new(stdin, Interest::READ, Mode::Level), |_, stdin, app| {
+            match read_wake(&**stdin) {
+                Some(true) => app.show(),
+                Some(false) => (app.exit, app.orphan) = (true, true),
+                None => {}
+            }
+            Ok(PostAction::Continue)
+        })?;
+    }
+    if show {
+        app.show();
+    }
 
     WaylandSource::new(conn.clone(), event_queue).insert(event_loop.handle())?;
-    while !app.exit {
-        event_loop.dispatch(None, &mut app)?;
+    loop {
+        while !app.exit {
+            event_loop.dispatch(None, &mut app)?;
+        }
+        if app.orphan || !standby {
+            return Ok(());
+        }
+        app.hide();
     }
-    Ok(())
 }
 
 impl App {
+    /// Tạo cửa sổ và bắt đầu đọc /proc mỗi giây. Đang có cửa sổ thì thôi (đưa nó ra trước là việc của
+    /// compositor).
+    fn show(&mut self) {
+        if self.window.is_some() {
+            return;
+        }
+        let surface = self.compositor.create_surface(&self.qh);
+        // Cửa sổ toplevel cỡ cố định (min = max): compositor cho nổi trên mọi desktop như hộp công
+        // cụ JetBrains Toolbox, không theo rule xếp ô, và vẽ thanh tiêu đề cho nó (server-side).
+        let window = self.xdg.create_window(surface, WindowDecorations::RequestServer, &self.qh);
+        window.set_title("Task Manager");
+        window.set_app_id("tre-taskman");
+        window.set_min_size(Some((self.width, self.height)));
+        window.set_max_size(Some((self.width, self.height)));
+        window.commit();
+        self.window = Some(window);
+        self.rescan();
+        if self.ticking {
+            return;
+        }
+        let every = Duration::from_secs(1);
+        let timer = self.loop_handle.insert_source(Timer::from_duration(every), move |_, _, app| {
+            app.ticking = app.window.is_some();
+            if !app.ticking {
+                return TimeoutAction::Drop;
+            }
+            app.rescan();
+            app.force_pending();
+            app.redraw();
+            TimeoutAction::ToDuration(every)
+        });
+        match timer {
+            Ok(_) => self.ticking = true,
+            Err(e) => eprintln!("tre-taskman: không hẹn được giờ đọc lại mỗi giây ({e})"),
+        }
+    }
+
+    /// Đóng cửa sổ và về chạy chờ: lần hiện sau bắt đầu như mới mở (sắp theo RAM, chưa chọn gì). Hẹn
+    /// SIGKILL cũng bỏ, như khi đóng cửa sổ là thoát.
+    fn hide(&mut self) {
+        self.window = None;
+        self.configured = false;
+        self.exit = false;
+        self.forget();
+    }
+
+    /// Bỏ những gì chỉ có nghĩa trong một lần mở cửa sổ.
+    fn forget(&mut self) {
+        self.list = List::new(Sort::Ram);
+        self.wheel = Wheel::default();
+        self.prev_ticks.clear();
+        self.prev_total = 0;
+        self.last_scan = None;
+        self.reordered = None;
+        self.confirm = kill::Confirm::default();
+        self.status = kill::Status::default();
+        self.pending.clear();
+    }
+
+    /// Vẽ thử ở tỉ lệ của màn hình (font, hình chữ, ảnh, bộ đệm SHM đều được cấp và chạm tới) rồi khoá
+    /// hết trong RAM. Hai khung: khung thứ hai tới khi compositor còn giữ bộ đệm của khung đầu.
+    fn warm_up(&mut self) {
+        let scales = self.output_state.outputs().filter_map(|o| self.output_state.info(&o)).map(|i| i.scale_factor);
+        self.scale = scales.max().unwrap_or(1).max(1) as f32;
+        self.rescan();
+        drop((self.render(), self.render()));
+        self.forget();
+        self.locked = true;
+        lock_memory();
+    }
+
     fn rows(&self) -> usize {
         draw::rows_for(self.height as f32)
     }
@@ -671,11 +798,8 @@ impl App {
         self.redraw();
     }
 
-    fn redraw(&mut self) {
-        let Some(window) = &self.window else { return };
-        if !self.configured {
-            return;
-        }
+    /// Vẽ khung hình lúc này vào một bộ đệm của `pool`; `None` nếu không cấp được.
+    fn render(&mut self) -> Option<Buffer> {
         let now = Instant::now();
         let v = draw::View {
             mem: &self.mem,
@@ -689,8 +813,16 @@ impl App {
         };
         let canvas = draw::draw(&mut self.fonts, &v, self.width, self.height, self.scale);
         // Cửa sổ có thanh tiêu đề do compositor vẽ: góc vuông, đục; chép thẳng RGB sang XRGB.
-        let Some(buffer) = wl::opaque_buffer(&mut self.pool, &canvas) else { return };
-        let (w, h) = (canvas.width as i32, canvas.height as i32);
+        wl::opaque_buffer(&mut self.pool, &canvas)
+    }
+
+    fn redraw(&mut self) {
+        if self.window.is_none() || !self.configured {
+            return;
+        }
+        let Some(buffer) = self.render() else { return };
+        let Some(window) = &self.window else { return };
+        let (w, h) = (buffer.stride() / 4, buffer.height());
         let surface = window.wl_surface();
         wl::set_scale(surface, None, (self.width as i32, self.height as i32), self.scale);
         surface.damage_buffer(0, 0, w, h);
@@ -831,4 +963,18 @@ impl ProvidesRegistryState for App {
         &mut self.registry_state
     }
     smithay_client_toolkit::registry_handlers![OutputState, SeatState];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standby_shows_on_a_byte_and_ends_with_the_compositor() {
+        let (stdin, mut compositor) = std::io::pipe().unwrap();
+        compositor.write_all(b"\n\n").unwrap();
+        assert_eq!(read_wake(&stdin), Some(true), "bấm hai lần liền: một lần hiện");
+        drop(compositor);
+        assert_eq!(read_wake(&stdin), Some(false), "stdin đóng: compositor đã thoát");
+    }
 }

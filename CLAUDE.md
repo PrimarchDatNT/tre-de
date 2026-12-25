@@ -123,9 +123,20 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
 - **Thiếu RAM thì compositor bị đẩy khỏi RAM (0.54.0).** `tools/stress.sh` trên HP (ổ HDD) với hai bản
   build và 4 GB bị giữ (RAM còn 0,4 GB): compositor còn 24 MB trong RAM, dựng cảnh đứng 0,2–3,4 s chờ
   đọc lại code / thư viện từ swap hay ổ (`folio_wait_bit_common`, `blk_mq_get_tag`); ưu tiên CPU (nice,
-  ananicy) không giữ được bộ nhớ. Từ 0.54.0 compositor `mlockall` (`app/memlock.rs`, cần `cap_ipc_lock`
+  ananicy) không giữ được bộ nhớ. Từ 0.54.0 compositor `mlockall` (`platform::memlock`, cần `cap_ipc_lock`
   đặt trong PKGBUILD): cùng phép thử nặng hơn (áp lực RAM 78%) không còn lần nào chờ ổ, lâu nhất 68 ms
   (chờ CPU); giá là ~75 MB RAM luôn bị giữ (`VmLck` báo lớn hơn nhiều vì tính cả vùng mới đặt chỗ).
+
+- **RAM và swap cùng hết: Super và Ctrl+Shift+Esc vẫn phải chạy (0.70.0).** Vụ 25-12-2026 (`shellcheck` 8 GB trên
+  nền Gradle 22 GB, swap còn 148 KB, kernel giết tiến trình hơn một phút): compositor đã khoá nên đứng lâu nhất
+  65 ms, nhưng bar có 119 trên 167 MB nằm trong swap và tre-taskman kẹt ngay lúc nạp (2,4 MB trong RAM). Đo trong
+  một cgroup cạn RAM: mở tre-taskman mới 20 giây chưa hiện (2.423 lần đọc lại code từ ổ); chỉ giữ file của nó
+  trong RAM thì 54–121 ms, nhưng 4–11 giây khi mọi lần xin thêm trang đều bị kernel làm chậm; chạy chờ sẵn thì
+  8–13 ms ở cả hai mức. Vì vậy: việc gì phải chạy được lúc hết RAM thì nạp sẵn và khoá trước, không mở tiến trình,
+  không xin thêm bộ nhớ lúc cần (`keep_heap`, `warm_up` trong `taskman/src/app.rs`). Bar vào swap: mỗi lần bấm Super nạp
+  lại 470–1.800 trang, chậm hơn 5–10 lần. Đo lại trong cgroup (không ép cả máy): `MemoryHigh` thấp hơn phần đang
+  dùng thì mọi lần xin trang đều phải chờ, `MemorySwapMax=0` để chỉ còn code bị vứt. File đã nằm sẵn trong bộ nhớ
+  đệm vì tiến trình khác thì cgroup không vứt được: chép riêng binary và thư viện rồi mới đo.
 
 - **Thiếu RAM thì cửa sổ bị che vẽ thưa (0.58.0).** Áp lực RAM từ 10% (`stall::memory_low`, thôi dưới
   5%): `send_frames` bỏ qua cửa sổ không được chọn mà bị đè lên quá nửa (0.58.1; đè một góc hay hộp

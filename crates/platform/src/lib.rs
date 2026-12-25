@@ -7,7 +7,8 @@
 //! - [`path`]: tìm chương trình trong `PATH`;
 //! - [`time`]: giờ, tên ngày và tháng (giao diện dùng tiếng Anh);
 //! - [`secret`]: giữ mật khẩu và xoá trắng khi bỏ đi;
-//! - [`input`]: mã nút chuột của Linux.
+//! - [`input`]: mã nút chuột của Linux;
+//! - `memlock`: giữ bộ nhớ của chương trình trong RAM (chỉ trên Linux).
 //!
 //! Mọi hàm đọc biến môi trường đều có bản `*_from` nhận hàm đọc biến, để test không phải đổi biến
 //! môi trường của cả chương trình.
@@ -15,6 +16,8 @@
 pub mod desktop_entry;
 pub mod input;
 pub mod keyfile;
+#[cfg(target_os = "linux")]
+pub mod memlock;
 pub mod path;
 pub mod qt_font;
 pub mod secret;

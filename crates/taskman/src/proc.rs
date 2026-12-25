@@ -145,16 +145,6 @@ pub fn full_name(comm: &str, cmdline: &[u8]) -> Option<String> {
     })
 }
 
-/// Dòng `CapEff:` (capability đang có hiệu lực, số hex) trong /proc/self/status.
-pub fn capeff(status: &str) -> Option<&str> {
-    status.lines().find_map(|l| l.strip_prefix("CapEff:")).map(str::trim)
-}
-
-/// Capability số `bit` (CAP_IPC_LOCK = 14…) có trong tập capability `capeff_hex` không.
-pub fn has_cap(capeff_hex: &str, bit: u32) -> bool {
-    bit < 64 && u64::from_str_radix(capeff_hex.trim(), 16).is_ok_and(|caps| caps & (1 << bit) != 0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,18 +207,5 @@ mod tests {
         assert_eq!(full_name("telegram-deskto", b"/usr/bin/python3\0tg.py\0"), None, "argv[0] là chương trình khác");
         assert_eq!(full_name("telegram-deskto", b""), None, "tiến trình không có dòng lệnh");
         assert_eq!(full_name("telegram-deskto", b"telegram-deskto\0"), None, "argv[0] trùng comm: không có gì thêm");
-    }
-
-    #[test]
-    fn capabilities_come_from_capeff() {
-        let status = "Name:\ttaskman\nCapInh:\t0000000000000000\nCapPrm:\t0000000001804000\nCapEff:\t0000000001804000\n";
-        let eff = capeff(status).unwrap();
-        assert!(has_cap(eff, 14), "CAP_IPC_LOCK");
-        assert!(has_cap(eff, 24), "CAP_SYS_RESOURCE");
-        assert!(!has_cap(eff, 12));
-        assert!(!has_cap("0000000000000000", 14));
-        assert!(!has_cap("rác", 14));
-        assert!(!has_cap("ffffffffffffffff", 64), "bit ngoài 64 không có");
-        assert_eq!(capeff("Name:\tx\n"), None);
     }
 }

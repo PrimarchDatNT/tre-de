@@ -284,6 +284,10 @@ impl Comp {
                 self.desks.minimize(id);
             }
             Command::Terminal => crate::input::actions::spawn_terminal(&mut *self.launcher, self.config.terminal.as_deref()),
+            Command::Taskman => {
+                self.open_taskman();
+                return;
+            }
             Command::FocusPid { pid } => self.focus_pid(pid),
             Command::TrayClicked { pid } => {
                 self.tray_clicked = Some((std::time::Instant::now(), pid));

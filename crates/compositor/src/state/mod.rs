@@ -239,6 +239,8 @@ pub struct Comp {
     /// App tự khởi động đang chờ thanh bar vẽ khung đầu tiên (xem `run_pending_autostart`); nhận
     /// thiết lập chữ của phiên để chép sang gsettings, và Xwayland có mở theo nhu cầu không.
     pub pending_autostart: Option<Autostart>,
+    /// Trình quản lý tiến trình chạy chờ sẵn (Ctrl+Shift+Esc).
+    pub taskman: crate::services::taskman::Taskman,
     /// Cách xếp điểm con của màn hình đầu tiên (`backend::udev::connectors`).
     pub screen_subpixels: Option<Subpixels>,
     /// Thiết lập chữ của phiên, quyết định lúc vào phiên (`app::session::apply_text_settings`).
@@ -378,6 +380,7 @@ impl Comp {
             screens_off_at: std::time::Instant::now(),
             screen_off_requested: None,
             pending_autostart: None,
+            taskman: Default::default(),
             screen_subpixels: None,
             text_settings: None,
             started: std::time::Instant::now(),
@@ -391,6 +394,7 @@ impl Comp {
         if let Some(autostart) = self.pending_autostart.take() {
             eprintln!("{why} sau {:.1} giây: mở các app tự khởi động.", self.started.elapsed().as_secs_f32());
             autostart(&mut *self.launcher, self.text_settings.as_ref(), self.xwayland.is_some());
+            self.taskman.start(&mut *self.launcher);
         }
     }
 

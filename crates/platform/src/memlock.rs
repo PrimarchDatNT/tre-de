@@ -1,5 +1,5 @@
-#![cfg(target_os = "linux")]
-//! Giữ bộ nhớ của compositor luôn trong RAM (`mlockall`).
+//! Giữ bộ nhớ của một chương trình luôn trong RAM (`mlockall`): compositor và thanh bar
+//! ([`lock_memory`]), trình quản lý tiến trình (tự khoá, xem `taskman::app`).
 //!
 //! Compositor vẽ mọi thứ trên một luồng: trang nào của nó bị kernel đẩy khỏi RAM thì lần dựng cảnh
 //! sau phải chờ đọc lại, cả màn hình đứng theo. Stress test trên lapHP (15-12-2026: hai bản build và
@@ -7,48 +7,54 @@
 //! chờ đọc lại trang từ swap hay ổ đĩa (`folio_wait_bit_common`) và chờ hàng đợi của HDD
 //! (`blk_mq_get_tag`).
 //!
+//! Thanh bar cũng vậy (25-12-2026, RAM và swap cùng hết): 119 trên 167 MB của nó nằm trong swap, bấm
+//! Super không thấy bảng nào hiện, trong lúc compositor đã khoá chỉ đứng lâu nhất 65 ms.
+//!
 //! `MCL_ONFAULT`: chỉ khoá trang đã chạm tới, và (`MCL_FUTURE`) trang chạm tới về sau; không nạp sẵn
 //! cả vùng đã map (thư viện, stack của luồng, vùng bộ cấp phát dành sẵn), nên phần bị khoá xấp xỉ phần
-//! compositor thật sự dùng. Ảnh wl_shm của app mà compositor đã đọc cũng bị khoá chừng nào còn map.
+//! chương trình thật sự dùng. Ảnh wl_shm của app mà compositor đã đọc cũng bị khoá chừng nào còn map.
 //!
-//! Cần quyền CAP_IPC_LOCK (`setcap` cho /usr/bin/tre trong `packaging/arch/PKGBUILD`) hoặc
+//! Cần quyền CAP_IPC_LOCK (`setcap` trong `packaging/arch/PKGBUILD`) hoặc
 //! RLIMIT_MEMLOCK không giới hạn. Thiếu thì không khoá: với `MCL_FUTURE`, vượt giới hạn làm mọi lần
 //! map bộ nhớ về sau lỗi. `TRE_NO_MLOCK=1` để tắt.
 //!
 //! Chạy với file capability thì kernel đánh dấu tiến trình không dump được: thư mục /proc của nó thành
 //! của root (tre-prefetch nhận file của màn hình đăng nhập theo chủ của /proc/PID), không có core dump.
-//! [`lock_memory`] đặt lại cờ đó. Tiến trình thường vẫn không ptrace được compositor (kernel đòi kẻ
+//! [`lock_memory`] đặt lại cờ đó. Tiến trình thường vẫn không ptrace được nó (kernel đòi kẻ
 //! ptrace có đủ capability của nó). glibc cũng bỏ vài biến môi trường (`LD_*`, `TMPDIR`…) khỏi môi
-//! trường của compositor và app nó mở; xkbcommon bỏ qua `XKB_DEFAULT_*` và `~/.config/xkb`.
+//! trường của nó và app nó mở; xkbcommon bỏ qua `XKB_DEFAULT_*` và `~/.config/xkb`.
 
 /// Số hiệu CAP_IPC_LOCK trong tập quyền (linux/capability.h).
-const CAP_IPC_LOCK: u32 = 14;
+pub const CAP_IPC_LOCK: u32 = 14;
 
-/// Khoá bộ nhớ của compositor trong RAM nếu được phép; mọi kết quả chỉ ghi ra log.
-pub fn lock_memory() {
+/// Khoá bộ nhớ của tiến trình này trong RAM nếu được phép; mọi kết quả chỉ ghi ra log, `who` là tên
+/// chương trình trong đó.
+pub fn lock_memory(who: &str) {
     // SAFETY: prctl chỉ đổi cờ dump của tiến trình này.
     unsafe {
         libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0);
     }
     if std::env::var_os("TRE_NO_MLOCK").is_some_and(|v| !v.is_empty() && v != "0") {
-        eprintln!("Không giữ bộ nhớ compositor trong RAM (TRE_NO_MLOCK).");
+        eprintln!("Không giữ bộ nhớ {who} trong RAM (TRE_NO_MLOCK).");
         return;
     }
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    if !has_cap(&status, CAP_IPC_LOCK) && !memlock_unlimited() {
-        eprintln!(
-            "Không giữ bộ nhớ compositor trong RAM: thiếu quyền CAP_IPC_LOCK \
-             (sudo setcap cap_ipc_lock=ep /usr/bin/tre)."
-        );
+    if !can_lock_all() {
+        eprintln!("Không giữ bộ nhớ {who} trong RAM: thiếu quyền CAP_IPC_LOCK (gói tre-desktop đặt bằng setcap).");
         return;
     }
     // SAFETY: mlockall chỉ đổi cờ khoá trang của tiến trình này, không đụng tới bộ nhớ Rust quản lý.
     let flags = libc::MCL_CURRENT | libc::MCL_FUTURE | libc::MCL_ONFAULT;
     if unsafe { libc::mlockall(flags) } == 0 {
-        eprintln!("Bộ nhớ compositor được giữ trong RAM (mlockall, khoá từng trang khi dùng tới).");
+        eprintln!("Bộ nhớ {who} được giữ trong RAM (mlockall, khoá từng trang khi dùng tới).");
     } else {
-        eprintln!("Không giữ được bộ nhớ compositor trong RAM: {}", std::io::Error::last_os_error());
+        eprintln!("Không giữ được bộ nhớ {who} trong RAM: {}", std::io::Error::last_os_error());
     }
+}
+
+/// Khoá được cả bộ nhớ cấp về sau (`MCL_FUTURE`) không: có CAP_IPC_LOCK, hoặc không bị giới hạn.
+pub fn can_lock_all() -> bool {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    has_cap(&status, CAP_IPC_LOCK) || memlock_unlimited()
 }
 
 /// Quyền `cap` có trong tập quyền đang hiệu lực (`CapEff:` của /proc/self/status) không.

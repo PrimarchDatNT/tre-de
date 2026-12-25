@@ -4,7 +4,7 @@
 # trong phiên TRE, dịch vụ `PartOf=graphical-session.target` (portal…) dừng khi phiên kết thúc.
 [Unit]
 Description=TRE session
-Documentation=file:///usr/share/doc/tre/README.md
+Documentation=file:///usr/share/doc/tre/docs/session.md
 BindsTo=graphical-session.target
 Wants=graphical-session-pre.target
 After=graphical-session-pre.target

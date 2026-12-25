@@ -19,7 +19,7 @@
 //!                                  # ở nút đầu tiên của cột bên phải)
 //! ```
 
-// Tầng (ai được dùng ai: xem README, mục Cấu trúc):
+// Tầng (ai được dùng ai: xem docs/architecture.md):
 // - model: dữ liệu và luật thuần (trạng thái máy, khay, trình phát nhạc, app), mọi hệ điều hành, có test;
 // - ui: vẽ bằng CPU và tìm chỗ bấm (thanh bar, trung tâm điều khiển, menu ứng dụng, bảng mức);
 // - services: luồng chạy nền nói chuyện với D-Bus, udev, công cụ dòng lệnh, file;

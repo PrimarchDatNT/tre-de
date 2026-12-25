@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 480" width="1200" height="480" role="img" aria-label="Đường đi của một khung hình: app gửi ảnh, compositor nhận, dựng cảnh, đưa thẳng lên mặt phẳng phần cứng hoặc ghép bằng GPU, màn hình hiện ở vblank" font-family="'Google Sans', 'Noto Sans', Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#a8a8a8"/></marker>
+<marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#41c77c"/></marker>
+</defs>
+<rect width="1200" height="480" rx="14" fill="#1d1d1d"/>
+<rect x="40" y="130" width="170" height="90" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="125.0" y="171" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">App gửi khung</text>
+<text x="125.0" y="191" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">wl_surface.commit</text>
+<rect x="270" y="130" width="210" height="90" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="375.0" y="162" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">Nhận ảnh</text>
+<text x="375.0" y="182" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">shm: chép phần đổi lên GPU</text>
+<text x="375.0" y="200" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">dmabuf: chờ app vẽ xong</text>
+<rect x="540" y="130" width="170" height="90" rx="9" fill="#2a2a2a" stroke="#41c77c" stroke-width="2"/>
+<text x="625.0" y="162" font-size="16" fill="#41c77c" font-weight="600" text-anchor="middle">Dựng cảnh</text>
+<text x="625.0" y="182" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">cửa sổ, bar, viền,</text>
+<text x="625.0" y="200" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">con trỏ</text>
+<rect x="790" y="70" width="200" height="80" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="890.0" y="97" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">Mặt phẳng phần cứng</text>
+<text x="890.0" y="117" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">không bị gì đè lên:</text>
+<text x="890.0" y="135" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">khỏi ghép</text>
+<rect x="790" y="200" width="200" height="80" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="890.0" y="236" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">GPU ghép ảnh</text>
+<text x="890.0" y="256" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">phần còn lại</text>
+<rect x="1050" y="130" width="110" height="90" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="1105.0" y="171" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">Màn hình</text>
+<text x="1105.0" y="191" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">hiện ở vblank</text>
+<polyline points="210,175 270,175" fill="none" stroke="#a8a8a8" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="480,175 540,175" fill="none" stroke="#a8a8a8" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="710,160 750,160 750,110 790,110" fill="none" stroke="#a8a8a8" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="710,190 750,190 750,240 790,240" fill="none" stroke="#a8a8a8" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="990,110 1020,110 1020,160 1050,160" fill="none" stroke="#a8a8a8" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="990,240 1020,240 1020,190 1050,190" fill="none" stroke="#a8a8a8" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="1105,220 1105,316 625,316 625,220" fill="none" stroke="#41c77c" stroke-width="1.6" marker-end="url(#g)"/>
+<text x="865" y="308" font-size="12.5" fill="#ececec" font-weight="400" text-anchor="middle">nhịp vẽ: đợi app gửi khung mới, chừa ít nhất 6 ms trước vblank sau</text>
+<polyline points="580,130 580,40 125,40 125,130" fill="none" stroke="#a8a8a8" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="352" y="32" font-size="12.5" fill="#ececec" font-weight="400" text-anchor="middle">vẽ xong thì báo app vẽ khung kế (frame callback)</text>
+<rect x="40" y="370" width="540" height="76" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="310.0" y="404" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">Luồng tre:input</text>
+<text x="310.0" y="424" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">đọc bàn phím, chuột; luồng chính kẹt quá 30 ms thì tự dời con trỏ</text>
+<rect x="620" y="370" width="540" height="76" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="890.0" y="404" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">Luồng tre:watch</text>
+<text x="890.0" y="424" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">lần vẽ quá 10 ms: xem luồng chính đang chờ gì, ghi lý do vào log</text>
+</svg>

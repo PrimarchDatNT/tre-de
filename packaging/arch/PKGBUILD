@@ -129,14 +129,14 @@ package() {
   install -Dm755 "$srcdir/target-satellite/release/xwayland-satellite" "$pkgdir/usr/lib/tre/xwayland-satellite"
   install -Dm644 "$srcdir/xwayland-satellite/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/xwayland-satellite-LICENSE"
   install -Dm644 packaging/tre-perf.desktop "$pkgdir/usr/share/applications/tre-perf.desktop"
-  # Đọc trước file lúc vào phiên trên ổ cứng quay (README, mục Đọc trước lúc vào phiên); bật sẵn.
+  # Đọc trước file lúc vào phiên trên ổ cứng quay (docs/prefetch.md); bật sẵn.
   install -Dm755 "$srcdir/target/release/prefetch" "$pkgdir/usr/bin/tre-prefetch"
   install -Dm644 packaging/tre-prefetch.service "$pkgdir/usr/lib/systemd/system/tre-prefetch.service"
   install -Dm644 packaging/tre-prefetch-apps.socket "$pkgdir/usr/lib/systemd/system/tre-prefetch-apps.socket"
   install -Dm644 packaging/tre-prefetch-apps.service "$pkgdir/usr/lib/systemd/system/tre-prefetch-apps.service"
   install -Dm644 packaging/80-tre.preset "$pkgdir/usr/lib/systemd/system-preset/80-tre.preset"
   install -Dm644 packaging/tre-lock.pam "$pkgdir/etc/pam.d/tre-lock"
-  # Màn hình đăng nhập cho greetd (README, mục Màn hình đăng nhập): bật bằng tre-greeter-setup.
+  # Màn hình đăng nhập cho greetd (docs/login-and-lock.md): bật bằng tre-greeter-setup.
   install -Dm755 "$srcdir/target/release/greeter" "$pkgdir/usr/bin/tre-greeter"
   install -Dm755 packaging/tre-greeter-setup "$pkgdir/usr/bin/tre-greeter-setup"
   install -Dm755 packaging/tre-greeter-session "$pkgdir/usr/lib/tre/greeter-session"
@@ -161,6 +161,7 @@ package() {
   # Ưu tiên CPU cho compositor khi máy có ananicy-cpp (CachyOS).
   install -Dm644 packaging/ananicy-tre.rules "$pkgdir/etc/ananicy.d/tre.rules"
   install -Dm644 README.md "$pkgdir/usr/share/doc/tre/README.md"
+  install -Dm644 -t "$pkgdir/usr/share/doc/tre/docs" docs/*.md
   install -Dm644 "$srcdir/GoogleSans.ttf" "$pkgdir/usr/share/fonts/TTF/GoogleSans[GRAD,opsz,wght].ttf"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$srcdir/GoogleSans-OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/GoogleSans-OFL.txt"

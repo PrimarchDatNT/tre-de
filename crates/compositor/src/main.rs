@@ -20,7 +20,7 @@
 //! tre --accent             # màu nhấn của theme và bảng màu; đổi: tre --accent 3daee9 (hay tre --accent blue)
 //! ```
 
-// Tầng (ai được dùng ai: xem README, mục Cấu trúc):
+// Tầng (ai được dùng ai: xem docs/architecture.md):
 // - domain: luật thuần và dữ liệu, chạy trên mọi hệ điều hành, có test;
 // - ui: vẽ bằng CPU (thanh tiêu đề), mọi hệ điều hành;
 // - ports: giao diện giữa `Comp` và bên ngoài (mở chương trình con), có bản giả cho test;

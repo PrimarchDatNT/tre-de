@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" role="img" aria-label="Các crate xếp chồng: ô ở trên dùng những ô nằm dưới nó" font-family="'Google Sans', 'Noto Sans', Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#a8a8a8"/></marker>
+<marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#41c77c"/></marker>
+</defs>
+<rect width="1200" height="500" rx="14" fill="#1d1d1d"/>
+<text x="40" y="36" font-size="13.5" fill="#a8a8a8" font-weight="400" text-anchor="start">Ô ở trên dùng những ô nằm dưới nó. Xám: chương trình. Xanh: thư viện trong repo.</text>
+<rect x="40" y="56" width="190" height="80" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="135.0" y="92" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">compositor</text>
+<text x="135.0" y="112" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">tre</text>
+<rect x="240" y="56" width="150" height="136" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="315.0" y="120" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">bar</text>
+<text x="315.0" y="140" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">tre-bar</text>
+<rect x="400" y="56" width="150" height="136" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="475.0" y="120" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">taskman</text>
+<text x="475.0" y="140" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">tre-taskman</text>
+<rect x="560" y="56" width="150" height="136" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="635.0" y="120" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">perf</text>
+<text x="635.0" y="140" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">tre-perf</text>
+<rect x="720" y="56" width="150" height="192" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="795.0" y="148" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">lock</text>
+<text x="795.0" y="168" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">tre-lock</text>
+<rect x="880" y="56" width="150" height="192" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="955.0" y="148" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">greeter</text>
+<text x="955.0" y="168" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">tre-greeter</text>
+<rect x="1040" y="56" width="120" height="262" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="1100.0" y="183" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">font-lab</text>
+<text x="1100.0" y="203" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">so kiểu chữ</text>
+<rect x="40" y="146" width="190" height="46" rx="9" fill="#0e5130" stroke="#4a4a4a" stroke-width="1"/>
+<text x="135.0" y="174" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">layout</text>
+<rect x="40" y="202" width="670" height="46" rx="9" fill="#0e5130" stroke="#4a4a4a" stroke-width="1"/>
+<text x="375.0" y="230" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">ipc</text>
+<rect x="40" y="258" width="990" height="60" rx="9" fill="#0e5130" stroke="#4a4a4a" stroke-width="1"/>
+<text x="535.0" y="284" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">ui-kit</text>
+<text x="535.0" y="304" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">màu, vẽ bằng CPU, biểu tượng, chỉ vẽ lại phần đổi</text>
+<rect x="40" y="328" width="490" height="60" rx="9" fill="#0e5130" stroke="#4a4a4a" stroke-width="1"/>
+<text x="285.0" y="354" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">platform</text>
+<text x="285.0" y="374" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">XDG, .desktop, kdeglobals, mật khẩu, khoá RAM</text>
+<rect x="540" y="328" width="620" height="60" rx="9" fill="#0e5130" stroke="#4a4a4a" stroke-width="1"/>
+<text x="850.0" y="354" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">textrender</text>
+<text x="850.0" y="374" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">HarfRust → Skrifa → zeno → trộn màu</text>
+<rect x="40" y="418" width="555" height="54" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="317.5" y="441" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">portal</text>
+<text x="317.5" y="461" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">tre-portal, không dùng crate nào ở trên</text>
+<rect x="605" y="418" width="555" height="54" rx="9" fill="#2a2a2a" stroke="#4a4a4a" stroke-width="1"/>
+<text x="882.5" y="441" font-size="16" fill="#ececec" font-weight="600" text-anchor="middle">prefetch</text>
+<text x="882.5" y="461" font-size="13" fill="#a8a8a8" font-weight="400" text-anchor="middle">tre-prefetch, không dùng crate nào ở trên</text>
+</svg>

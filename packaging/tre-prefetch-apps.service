@@ -3,7 +3,7 @@
 # ngay lúc app khởi động. Ổ chứa / không phải ổ quay (SSD) thì nhận tin rồi bỏ qua.
 [Unit]
 Description=TRE: đọc trước file lúc mở app (ổ cứng quay)
-Documentation=file:///usr/share/doc/tre/README.md
+Documentation=file:///usr/share/doc/tre/docs/prefetch.md
 Requires=tre-prefetch-apps.socket
 Conflicts=shutdown.target
 Before=shutdown.target

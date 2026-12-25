@@ -9,6 +9,7 @@ pub mod clipboard;
 pub mod dbus;
 #[cfg(target_os = "linux")]
 pub mod devices;
+pub mod disk;
 pub mod icons;
 pub mod mpris;
 pub mod system;

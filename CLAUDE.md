@@ -75,6 +75,14 @@ sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `
   `--preview` (vài `--desk`, `--windows`, `--focus`, `--loading`, `--width`) và `--preview-osd` ở vài tỉ
   lệ giữa bản cũ và bản mới; phải ra 0 ảnh khác. Ảnh `--preview` có đồng hồ giờ thật: chạy bản cũ và
   bản mới liền nhau từng ca, lệch thì xem có phải phút vừa đổi không.
+- **Luồng chính của bar không đụng ổ đĩa (0.70.3).** Nó đang chờ ổ thì lệnh Super của compositor nằm chờ trong
+  kênh. Vụ HP 25-12-2026: mở Brave lần đầu, bar tìm biểu tượng tab cho app mới trên luồng chính trong khoảng
+  9 giây, và 4 lần bấm Super không thấy gì. Việc đọc ghi file mới thì gửi cho luồng `bar-disk`
+  (`services::disk::Job`) hay một luồng nền, kết quả về qua `loaded_tx`. Đừng gọi `std::fs`, `IconFinder`
+  trong handler hay trong vòng dựng. Desktop dùng NVMe nên không lộ: kiểm bằng `tools/bar-busy-check.py`
+  (theme giả làm lần tìm biểu tượng tốn ~1 s cả khi nằm trong RAM). Trên máy thật, lấy mẫu
+  `/proc/<tre-bar>/task/<tid>/syscall` của luồng chính mỗi 20 ms để biết nó kẹt ở lời gọi nào khi ra khỏi
+  poll lâu.
 - **Đo trên máy yếu, không chỉ desktop.** Desktop nhanh gấp ~3 lần HP nên lag không lộ ra ở đây. Cách đo
   đã dùng: thêm tạm vòng lặp có `TRE_BENCH` vào `preview_panel` (`crates/bar/src/main.rs`), dựng
   `cargo build --release -p bar`, chép `target/release/bar` sang HP, chạy

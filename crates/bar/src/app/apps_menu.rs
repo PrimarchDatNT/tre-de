@@ -9,13 +9,37 @@ use platform::input::BTN_LEFT;
 
 use crate::model::apps;
 use crate::model::scroll::axis_amount;
-use crate::services::apps as app_files;
+use crate::services::disk;
 
 use super::nav::{is_enter, tab_of, typed};
 use super::*;
 
 impl Bar {
     /// Phím Super, nút `+`: menu ứng dụng, hay bảng gộp khi thanh bar đang ẩn.
+    /// Lệnh mở / đóng của compositor (Super, Super+V, Super+P, Super+1/2/3) chờ tới cuối loạt sự kiện.
+    /// Cùng một lệnh nhận nhiều lần trong một loạt chỉ tính một: người bấm nhanh nhất cũng cách nhau cả
+    /// trăm ms, nên nhiều lần trong một loạt nghĩa là luồng chính vừa bận và các lần bấm nằm chờ trong kênh.
+    /// Người dùng bấm lại vì chưa thấy gì, không phải để mở rồi đóng; chạy từng lần thì bảng mở, đóng,
+    /// mở… và có hiện hay không tuỳ số lần bấm chẵn hay lẻ.
+    pub(super) fn queue_toggle(&mut self, surface: ipc::BarSurface) {
+        if !self.pending_toggles.contains(&surface) {
+            self.pending_toggles.push(surface);
+        }
+    }
+
+    /// Chạy các lệnh `queue_toggle` đã gom, theo thứ tự nhận lần đầu (sau `dispatch`, trước khi dựng).
+    pub(super) fn apply_toggles(&mut self) {
+        for surface in std::mem::take(&mut self.pending_toggles) {
+            match surface {
+                ipc::BarSurface::Launcher => self.toggle_launcher(),
+                ipc::BarSurface::Clipboard => self.toggle_clipboard(),
+                // Super+P: mở (hoặc làm mới) cửa sổ chọn chế độ, không đóng như hai cái trên.
+                ipc::BarSurface::DisplayPicker => self.show_picker(),
+                ipc::BarSurface::Desktops => self.show_desk_pill(),
+            }
+        }
+    }
+
     pub(super) fn toggle_launcher(&mut self) {
         if self.launcher.is_some() {
             self.close_launcher();
@@ -38,7 +62,8 @@ impl Bar {
         let Some(&i) = self.menu.results.get(pos) else { return };
         let app = &self.apps[i];
         *self.app_counts.entry(app.id.clone()).or_insert(0) += 1;
-        app_files::save_counts(&self.app_counts);
+        // Ghi ở luồng đĩa: ngay lúc này app vừa mở đang đọc ổ, ghi ở đây thì luồng chính có thể chờ.
+        self.disk.send(disk::Job::SaveCounts(self.app_counts.clone()));
         let (command, terminal) = (platform::desktop_entry::strip_field_codes(&app.exec), app.terminal);
         let app_ids = apps::app_ids(app);
         if self.hub_open() {

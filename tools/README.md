@@ -23,6 +23,9 @@ stress-keyring.sh  Một đợt stress.sh đo kho khoá (Secret Service) như đ
 resize-check.py    Compositor lồng trong Xvfb riêng (không hiện gì, không đụng phiên thật): kéo đổi cỡ cửa sổ
                    bằng chuột giả XTest 1000 lần/giây; đạt khi app không bị ngắt, không còn vẽ dồn sau khi
                    thả chuột, và compositor chờ app vẽ xong mới gửi cỡ mới. tools/resize-check.py [--app CMD]
+bar-busy-check.py  Thanh bar trong KWin ảo (không hiện gì), script đóng vai compositor: bấm Super lúc có app mới
+                   (theme biểu tượng giả rất lớn) phải mở bảng trong 300 ms. Hai lần bấm lúc luồng chính bị dừng
+                   tính một lần, lúc rảnh thì tính hai. tools/bar-busy-check.py [BAR]
 hidden-frames.sh   Compositor lồng: cửa sổ ẩn (tab khác ở Desktop 1, desktop khác) vẫn được báo vẽ
                    mỗi giây một lần; thoát 1 nếu không. tools/hidden-frames.sh [COMPOSITOR]
 frame-bench.sh     Phiên TRE thật: nhịp khung khi máy bận (vkcube vẽ liên tục; ép CPU, GPU bằng gpuhog.c,

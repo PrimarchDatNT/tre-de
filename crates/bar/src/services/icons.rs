@@ -242,10 +242,10 @@ impl IconFinder {
         load_path(&path, want)
     }
 
-    /// Đường dẫn biểu tượng cho cửa sổ có `app_id`: biểu tượng ghi trong file .desktop của app
-    /// (`icon_names`, xem `desktop::icon_map`), không có thì biểu tượng tên đúng app_id, cuối cùng
-    /// biểu tượng chung của Papirus. Dùng finder tạo bằng `for_apps`.
-    pub fn find_app_icon(&mut self, app_id: &str, icon_names: &HashMap<String, String>, want: u32) -> Option<PathBuf> {
+    /// Các tên biểu tượng thử cho cửa sổ có `app_id`, theo thứ tự: biểu tượng ghi trong file .desktop của
+    /// app (`icon_names`, xem `desktop::icon_map`), tên đúng app_id, cuối cùng biểu tượng chung của Papirus.
+    /// Chỉ tính từ danh sách app đã đọc, không đụng đĩa: luồng chính tính, luồng đĩa tìm (`services::disk`).
+    pub fn app_icon_names(app_id: &str, icon_names: &HashMap<String, String>) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         if let Some(n) = crate::model::apps::icon_for(app_id, icon_names) {
             names.push(n.to_string());
@@ -257,14 +257,20 @@ impl IconFinder {
             }
         }
         names.extend(GENERIC_APP_ICONS.iter().map(|s| s.to_string()));
-        names.iter().find_map(|n| self.find(n, None, want))
+        names
     }
 
-    /// Như `load_app_icon`, kèm cờ: đây có phải biểu tượng của chính app không (sai khi không tìm ra
-    /// gì, hoặc chỉ ra biểu tượng chung `GENERIC_APP_ICONS`; lần tìm sau có thể ra hình đúng, khi file
-    /// .desktop hay biểu tượng của app vừa được cài).
-    pub fn load_app_icon_own(&mut self, app_id: &str, icon_names: &HashMap<String, String>, want: u32) -> (Option<Icon>, bool) {
-        match self.find_app_icon(app_id, icon_names, want) {
+    /// Đường dẫn biểu tượng cho cửa sổ có `app_id` (tên thử theo `app_icon_names`). Dùng finder tạo bằng
+    /// `for_apps`.
+    pub fn find_app_icon(&mut self, app_id: &str, icon_names: &HashMap<String, String>, want: u32) -> Option<PathBuf> {
+        Self::app_icon_names(app_id, icon_names).iter().find_map(|n| self.find(n, None, want))
+    }
+
+    /// Đọc biểu tượng tên đầu tiên trong `names` có ảnh, kèm cờ: đây có phải biểu tượng của chính app không
+    /// (sai khi không tìm ra gì, hoặc chỉ ra biểu tượng chung `GENERIC_APP_ICONS`; lần tìm sau có thể ra
+    /// hình đúng, khi file .desktop hay biểu tượng của app vừa được cài).
+    pub fn load_named_own(&mut self, names: &[String], want: u32) -> (Option<Icon>, bool) {
+        match names.iter().find_map(|n| self.find(n, None, want)) {
             Some(path) => (load_path(&path, want), !is_generic_app_icon(&path)),
             None => (None, false),
         }

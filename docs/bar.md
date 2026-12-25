@@ -52,6 +52,10 @@ nền, app vừa cài hiện sau một chút), biểu tượng của mọi app c
 (bấm Super lúc nó chưa xong thì nó được đọc như thường; dòng nào chưa có biểu tượng thì tạm hiện chữ cái đầu).
 Trên ổ cứng quay, lần bấm Super đầu tiên sau khi vào phiên trước đây phải đợi vài giây.
 
+Biểu tượng trên tab của cửa sổ mới và số lần mở app cũng đọc ghi ở luồng riêng (từ 0.70.3): trước đó mở một app
+lần đầu trên ổ cứng quay đang bận làm bấm Super không thấy gì vài giây. Bấm nhiều lần trong lúc thanh bar bận
+thì chỉ tính một lần, không mở rồi đóng ngay.
+
 ## Chế độ không thanh bar
 
 Có từ 0.66.0. `Super+Shift+F` ẩn thanh bar ở cả ba desktop, cửa sổ dùng trọn màn hình; bấm lần nữa để hiện lại.

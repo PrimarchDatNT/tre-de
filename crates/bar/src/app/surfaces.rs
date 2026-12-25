@@ -63,35 +63,57 @@ pub(super) fn fill_transparent(pool: &mut SlotPool, layer: &LayerSurface, viewpo
 }
 
 impl Bar {
-    /// Đọc biểu tượng cho các app chưa có trên tab (mỗi app_id một lần, ở cỡ đúng tỉ lệ màn hình).
-    /// App chỉ ra biểu tượng chung (vừa cài, danh sách app đọc lúc bar mở chưa có nó, hoặc biểu tượng
-    /// cài sau khi cửa sổ đã mở) được tìm lại mỗi khi nó mở cửa sổ mới: đọc lại danh sách app ở luồng nền.
+    /// Xin biểu tượng cho các app chưa có trên tab (mỗi app_id một lần mỗi lượt, ở cỡ đúng tỉ lệ màn hình).
+    /// Chỉ gửi việc cho luồng đĩa (`services::disk`), không tìm ở đây: tìm cho app mới là hỏi cả trăm thư
+    /// mục theme, trên ổ cứng quay đang bận (app vừa mở đang đọc ổ) mất nhiều giây, và trong lúc đó luồng
+    /// chính không nhận được lần bấm Super nào. Tab vẽ không biểu tượng tới khi có kết quả (`tab_icon_found`);
+    /// lượt mới (đọc lại danh sách app) thì giữ hình cũ tới khi có hình mới. App chỉ ra biểu tượng chung
+    /// (vừa cài, danh sách app đọc lúc bar mở chưa có nó, hoặc biểu tượng cài sau khi cửa sổ đã mở) được tìm
+    /// lại mỗi khi nó mở cửa sổ mới: đọc lại danh sách app ở luồng nền.
     pub(super) fn load_tab_icons(&mut self) {
         let px = (bar_ui::TAB_ICON * self.scale).round() as u32;
         if px != self.tab_icon_px {
             self.tab_icons.clear();
             self.tab_icon_px = px;
+            self.tab_icon_gen = self.disk.next_generation();
         }
-        let finder = self.tab_icon_finder.get_or_insert_with(IconFinder::for_apps);
         let mut retry = false;
         for win in &self.state.windows {
             let new_window = self.tab_icon_seen.insert(win.id);
-            if !self.tab_icons.contains_key(&win.app_id) {
-                let (icon, own) = finder.load_app_icon_own(&win.app_id, &self.app_icon_names, px);
-                if !own && self.tab_icon_misses.insert(win.app_id.clone()) {
-                    retry = true;
-                }
-                self.tab_icons.insert(win.app_id.clone(), icon);
+            if self.tab_icon_asked.get(&win.app_id) != Some(&self.tab_icon_gen) {
+                self.tab_icon_asked.insert(win.app_id.clone(), self.tab_icon_gen);
+                let names = IconFinder::app_icon_names(&win.app_id, &self.app_icon_names);
+                self.disk.send(disk::Job::TabIcon { app_id: win.app_id.clone(), names, px, generation: self.tab_icon_gen });
             } else if new_window && self.tab_icon_misses.contains(&win.app_id) {
                 retry = true;
             }
         }
         let open: HashSet<u64> = self.state.windows.iter().map(|w| w.id).collect();
         self.tab_icon_seen.retain(|id| open.contains(id));
+        // App không còn cửa sổ nào: quên nó (kết quả tới sau cho nó bị bỏ), mở lại thì tìm lại.
+        let apps: HashSet<&str> = self.state.windows.iter().map(|w| w.app_id.as_str()).collect();
+        self.tab_icon_asked.retain(|id, _| apps.contains(id.as_str()));
+        self.tab_icons.retain(|id, _| apps.contains(id.as_str()));
         // lúc bar vừa mở, danh sách app đầu tiên còn đang đọc: xong nó tự tìm lại biểu tượng
         if retry && !self.app_icon_names.is_empty() {
             self.reload_apps();
         }
+    }
+
+    /// Luồng đĩa tìm xong biểu tượng tab của một app. Kết quả của lượt cũ vẫn được vẽ (tốt hơn hình cũ hơn
+    /// nữa; kết quả của lượt mới tới sau sẽ thay), trừ khi cỡ đã đổi.
+    pub(super) fn tab_icon_found(&mut self, found: disk::TabIcon) {
+        if found.px != self.tab_icon_px || !self.tab_icon_asked.contains_key(&found.app_id) {
+            return;
+        }
+        if !found.own
+            && found.generation == self.tab_icon_gen
+            && self.tab_icon_misses.insert(found.app_id.clone())
+            && !self.app_icon_names.is_empty()
+        {
+            self.reload_apps();
+        }
+        self.tab_icons.insert(found.app_id, found.icon);
     }
 
     /// Một phần bar đọc lúc mở đã xong (spinner trên bar; bộ hẹn giờ của nó vẽ lại).
@@ -112,12 +134,11 @@ impl Bar {
         });
     }
 
-    /// Bỏ biểu tượng tab đã đọc, cả danh sách thư mục của các theme (thư mục biểu tượng mới tạo cũng có):
-    /// lần vẽ sau tìm lại theo tên biểu tượng mới nhất.
+    /// Tìm lại biểu tượng tab của mọi app (lượt mới), quên cả danh sách thư mục của các theme (thư mục biểu
+    /// tượng mới tạo cũng có): luồng đĩa tìm lại theo tên biểu tượng mới nhất, hình cũ vẫn vẽ tới lúc đó.
     fn reset_tab_icons(&mut self) {
-        self.tab_icons.clear();
         self.tab_icon_misses.clear();
-        self.tab_icon_finder = None;
+        self.tab_icon_gen = self.disk.forget_themes();
     }
 
     /// Compositor báo tỉ lệ lẻ mới cho thanh bar: lần dựng sau vẽ lại cả theo tỉ lệ mới.

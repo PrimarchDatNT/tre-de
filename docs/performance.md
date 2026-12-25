@@ -142,6 +142,27 @@ swap.
 hiện cửa sổ, đóng cửa sổ thì nó về chờ tiếp. Mở một chương trình mới lúc đó có khi không bao giờ xong: kernel
 vứt code của nó khỏi RAM trước khi nó kịp chạy.
 
+### Thanh bar không chờ ổ đĩa
+
+Luồng chính của tre-bar chỉ nhận sự kiện và vẽ. Việc đọc ghi ổ nằm ở luồng khác: danh sách app và biểu tượng
+menu ở luồng nền, biểu tượng tab và số lần mở app ở luồng `bar-disk` (`crates/bar/src/services/disk.rs`, từ
+0.70.3). Compositor gửi lệnh Super ngay, nhưng luồng chính của bar đang chờ ổ thì chưa đọc lệnh đó. Vụ trên HP
+(ổ HDD 5400 vòng/phút, 25-12-2026): mở Brave lần đầu, bấm Super bốn lần trong 9 giây không thấy gì, bảng hiện
+30 ms sau lần bấm thứ năm. Compositor không chậm (dựng cảnh dưới 1 ms). Cửa sổ Brave vừa hiện thì bar tìm
+biểu tượng tab cho app mới ngay trên luồng chính, hỏi khoảng 2.000 đường dẫn trong các thư mục theme, đúng
+lúc Brave đang đọc ổ.
+
+Các lần bấm dồn lại trong lúc bar bận được tính một lần (`queue_toggle`). Trước đó chúng chạy liền nhau khi bar
+rảnh lại: bảng mở, đóng, mở…, nên bảng hiện hay không tuỳ số lần bấm là chẵn hay lẻ.
+
+Kiểm bằng `tools/bar-busy-check.py`. Công cụ chạy trong KWin ảo, đóng vai compositor và dùng một theme biểu
+tượng giả rất lớn nên lần tìm biểu tượng chậm cả khi nằm trong RAM. Kết quả:
+
+- Cửa sổ app mới rồi bấm Super: bar 0.70.2 mở bảng sau 0,8–1,1 s, bar 0.70.3 mở sau 0 ms.
+- Bấm hai lần trong lúc luồng chính bị dừng: bar 0.70.2 để bảng đóng (3/3 lần), bar 0.70.3 để bảng mở (3/3 lần).
+- Bấm hai lần lúc bar rảnh, cách nhau 300 ms: bar 0.70.2 hỏng 2/3 lần. Mở bảng làm bar đọc lại danh sách app,
+  rồi bar tìm lại biểu tượng của mọi tab ngay trên luồng chính, nên lần bấm thứ hai chờ 2,3 s.
+
 ### Compositor đi trước app khi máy bận
 
 Như KWin (`crates/compositor/src/backend/udev/realtime.rs`): luồng chính chạy SCHED_RR mức 1, luồng input mức

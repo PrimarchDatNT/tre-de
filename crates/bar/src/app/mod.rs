@@ -71,6 +71,7 @@ use crate::link::{self, CompositorLink, FromCompositor};
 use crate::services::system::{self, Backend};
 use crate::model::apps::App;
 use crate::services::apps as app_files;
+use crate::services::disk;
 use crate::ui::bar::{Fonts, HEIGHT, Hit, Region};
 use crate::services::icons::IconFinder;
 use crate::ui::hub::{HeadHit, Hub};
@@ -99,6 +100,8 @@ enum Loaded {
     /// Biểu tượng menu luồng nền vừa tìm ra (tên → file ảnh, `None`: không có), theo thứ tự menu; đợt
     /// cuối kèm bộ tìm biểu tượng, cho app có sau này (`menu_icons_found`).
     MenuIcons(Vec<(String, Option<PathBuf>)>, Option<IconFinder>),
+    /// Biểu tượng tab luồng đĩa vừa tìm (`tab_icon_found`).
+    TabIcon(disk::TabIcon),
 }
 const PANEL_RIGHT: i32 = 8;
 
@@ -296,8 +299,14 @@ struct Bar {
     /// Biểu tượng app trên tab, theo app_id; đọc ở cỡ `tab_icon_px`, đổi tỉ lệ thì đọc lại.
     tab_icons: HashMap<String, Option<Icon>>,
     tab_icon_px: u32,
-    /// Tìm biểu tượng app: hình chính app cài trước, rồi Papirus (`IconFinder::for_apps`).
-    tab_icon_finder: Option<IconFinder>,
+    /// Lượt biểu tượng tab hiện tại (`Disk::generation`), và lượt đã gửi yêu cầu tìm cho từng app_id: khác
+    /// lượt hiện tại thì gửi yêu cầu mới, biểu tượng cũ vẫn vẽ tới khi có kết quả.
+    tab_icon_gen: u64,
+    tab_icon_asked: HashMap<String, u64>,
+    /// Luồng đĩa: tìm biểu tượng tab, ghi số lần mở app (luồng chính không chờ đĩa).
+    disk: disk::Disk,
+    /// Lệnh mở / đóng của compositor nhận trong loạt sự kiện này, chạy sau loạt (`apply_toggles`).
+    pending_toggles: Vec<ipc::BarSurface>,
     /// App_id mà tab chỉ có biểu tượng chung (chưa tìm ra hình của app): tìm lại khi app mở cửa sổ mới.
     tab_icon_misses: HashSet<String>,
     /// Cửa sổ đã thấy (để biết cửa sổ nào mới mở).
@@ -454,7 +463,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         app_icon_names: HashMap::new(),
         tab_icons: HashMap::new(),
         tab_icon_px: 0,
-        tab_icon_finder: None,
+        tab_icon_gen: 0,
+        tab_icon_asked: HashMap::new(),
+        disk: {
+            let tx = loaded_tx.clone();
+            disk::Disk::spawn(move |icon| {
+                let _ = tx.send(Loaded::TabIcon(icon));
+            })
+        },
+        pending_toggles: Vec::new(),
         tab_icon_misses: HashSet::new(),
         tab_icon_seen: HashSet::new(),
         apps_reload_at: None,
@@ -504,13 +521,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 channel::Event::Msg(FromCompositor::Key(press)) => bar.media_key(press),
-                channel::Event::Msg(FromCompositor::Toggle(t)) => match t.toggle {
-                    ipc::BarSurface::Launcher => bar.toggle_launcher(),
-                    ipc::BarSurface::Clipboard => bar.toggle_clipboard(),
-                    // Super+P: mở (hoặc làm mới) cửa sổ chọn chế độ, không đóng như hai cái trên.
-                    ipc::BarSurface::DisplayPicker => bar.show_picker(),
-                    ipc::BarSurface::Desktops => bar.show_desk_pill(),
-                },
+                channel::Event::Msg(FromCompositor::Toggle(t)) => bar.queue_toggle(t.toggle),
                 channel::Event::Msg(FromCompositor::Outputs(outputs)) => bar.outputs_received(outputs),
                 channel::Event::Msg(FromCompositor::Configure(result)) => bar.configure_received(result),
                 channel::Event::Closed => {}
@@ -551,6 +562,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Loaded::Apps(all) => bar.apps_loaded(all),
                     Loaded::Counts(counts) => bar.app_counts = counts,
                     Loaded::MenuIcons(found, finder) => bar.menu_icons_found(found, finder),
+                    Loaded::TabIcon(icon) => bar.tab_icon_found(icon),
                 }
             }
         })
@@ -596,6 +608,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // chỉ đổi state.
     while !bar.exit {
         event_loop.dispatch(None, &mut bar)?;
+        bar.apply_toggles();
         // Biểu tượng tab: thanh bar và trang Windows của bảng cùng đọc, nạp trước khi dựng cả hai.
         bar.load_tab_icons();
         bar.render_launcher();

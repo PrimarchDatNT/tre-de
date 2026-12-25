@@ -21,6 +21,18 @@ toàn bộ desktop: compositor Wayland, thanh bar, màn khoá, màn hình đăng
 `Super+1` / `2` / `3` để chuyển, `Super+Shift+1` / `2` / `3` để mang cửa sổ theo. Chi tiết:
 [Ba desktop và cách xếp cửa sổ](docs/desktops.md).
 
+### Kiểu viên chọn desktop
+
+Viên chọn ba desktop ở đầu thanh bar có bốn kiểu. Dưới đây là từng kiểu khi đang ở Desktop 1, 2, 3:
+
+| Classic (mặc định) | Strip | Slices | Edge |
+|---|---|---|---|
+| <img src="docs/images/tabs-classic.png" alt="Classic" width="150"> | <img src="docs/images/tabs-strip.png" alt="Strip" width="150"> | <img src="docs/images/tabs-slices.png" alt="Slices" width="150"> | <img src="docs/images/tabs-edge.png" alt="Edge" width="150"> |
+| Ba nút rời, biểu tượng nét viền. | Dính thành một dải, mép chéo. | Ba mảnh chéo rời nhau. | Cao hết thanh bar, sát góc màn hình. |
+
+Với Edge, đẩy chuột vào góc màn hình là trúng Desktop 1. Đổi kiểu ở trang Accent của [trung tâm điều khiển](docs/control-center.md),
+hoặc bằng dòng `desktop-tabs = edge` trong [file cấu hình](docs/config.md).
+
 ## Không cần thanh bar
 
 `Super+Shift+F` ẩn thanh bar; phím `Super` lúc đó mở bảng gộp: cửa sổ đang mở, menu ứng dụng và trung tâm

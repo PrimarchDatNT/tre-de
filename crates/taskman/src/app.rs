@@ -142,8 +142,15 @@ enum Instance {
     Unknown,
 }
 
-/// Giữ độc quyền chạy một cửa sổ: khoá file `tre-taskman.lock` trong thư mục chạy của phiên
-/// (XDG_RUNTIME_DIR, không có thì ~/.cache).
+/// Tên file khoá, riêng cho từng compositor: bản chạy chờ giữ khoá suốt phiên, không được chặn phiên khác của
+/// cùng người dùng (TRE lồng, desktop thứ hai). WAYLAND_DISPLAY có khi là cả đường dẫn.
+fn lock_name(display: Option<&std::ffi::OsStr>) -> String {
+    let display = display.and_then(|d| std::path::Path::new(d).file_name()).unwrap_or_default();
+    format!("tre-taskman-{}.lock", display.to_string_lossy())
+}
+
+/// Giữ độc quyền chạy một cửa sổ: khoá file `lock_name` trong thư mục chạy của phiên (XDG_RUNTIME_DIR, không có
+/// thì ~/.cache).
 fn single_instance() -> Instance {
     use std::os::fd::AsRawFd;
     let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
@@ -152,7 +159,8 @@ fn single_instance() -> Instance {
     else {
         return Instance::Unknown;
     };
-    let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("tre-taskman.lock")) else {
+    let name = lock_name(std::env::var_os("WAYLAND_DISPLAY").as_deref());
+    let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(name)) else {
         return Instance::Unknown;
     };
     // An toàn: flock trên file vừa mở, không đụng bộ nhớ nào.
@@ -203,6 +211,14 @@ fn lock_memory() {
     if unsafe { libc::mlockall(flags) } != 0 {
         eprintln!("tre-taskman: mlockall không chạy được (thiếu capability), vẫn tiếp tục");
     }
+}
+
+/// Tỉ lệ của khung đầu, khi chưa biết cửa sổ hiện ở màn hình nào: mọi màn hình cùng tỉ lệ thì là nó (khỏi vẽ khung
+/// sai cỡ rồi xin thêm bộ đệm), không thì 1. Bề mặt mới được coi là ở tỉ lệ 1, `scale_factor_changed` chỉ báo khi
+/// khác: đoán lớn hơn 1 mà sai thì ở màn hình tỉ lệ 1 không có ai sửa lại.
+fn first_scale(mut outputs: impl Iterator<Item = i32>) -> f32 {
+    let first = outputs.next().unwrap_or(1).max(1);
+    if outputs.all(|s| s == first) { first as f32 } else { 1.0 }
 }
 
 /// Đọc stdin của bản chạy chờ: `Some(true)` là hiện cửa sổ, `Some(false)` là compositor đã thoát.
@@ -491,6 +507,7 @@ impl App {
         if self.window.is_some() {
             return;
         }
+        self.scale = first_scale(self.output_scales());
         let surface = self.compositor.create_surface(&self.qh);
         // Cửa sổ toplevel cỡ cố định (min = max): compositor cho nổi trên mọi desktop như hộp công
         // cụ JetBrains Toolbox, không theo rule xếp ô, và vẽ thanh tiêu đề cho nó (server-side).
@@ -544,11 +561,14 @@ impl App {
         self.pending.clear();
     }
 
+    fn output_scales(&self) -> impl Iterator<Item = i32> + '_ {
+        self.output_state.outputs().filter_map(|o| self.output_state.info(&o)).map(|i| i.scale_factor)
+    }
+
     /// Vẽ thử ở tỉ lệ của màn hình (font, hình chữ, ảnh, bộ đệm SHM đều được cấp và chạm tới) rồi khoá
     /// hết trong RAM. Hai khung: khung thứ hai tới khi compositor còn giữ bộ đệm của khung đầu.
     fn warm_up(&mut self) {
-        let scales = self.output_state.outputs().filter_map(|o| self.output_state.info(&o)).map(|i| i.scale_factor);
-        self.scale = scales.max().unwrap_or(1).max(1) as f32;
+        self.scale = self.output_scales().max().unwrap_or(1).max(1) as f32;
         self.rescan();
         drop((self.render(), self.render()));
         self.forget();
@@ -968,6 +988,22 @@ impl ProvidesRegistryState for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_compositor_has_its_own_lock() {
+        let name = |d: &str| lock_name(Some(d.as_ref()));
+        assert_ne!(name("wayland-1"), name("wayland-2"));
+        assert_eq!(name("/run/user/1000/wayland-1"), name("wayland-1"));
+        assert_eq!(lock_name(None), "tre-taskman-.lock");
+    }
+
+    #[test]
+    fn first_frame_is_never_too_big_for_a_scale_1_screen() {
+        assert_eq!(first_scale([2, 2].into_iter()), 2.0);
+        assert_eq!(first_scale([2, 1].into_iter()), 1.0);
+        assert_eq!(first_scale([1, 2].into_iter()), 1.0);
+        assert_eq!(first_scale([].into_iter()), 1.0);
+    }
 
     #[test]
     fn standby_shows_on_a_byte_and_ends_with_the_compositor() {

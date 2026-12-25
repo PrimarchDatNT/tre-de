@@ -19,8 +19,12 @@ pub struct Taskman {
 }
 
 impl Taskman {
-    /// Mở bản chạy chờ, chưa hiện cửa sổ (lúc vào phiên).
+    /// Mở bản chạy chờ, chưa hiện cửa sổ (lúc vào phiên). Phím tắt bấm trước đó đã mở một bản thì thôi: mở nữa
+    /// là đóng ống của bản đang hiện, cửa sổ của nó tự tắt.
     pub fn start(&mut self, launcher: &mut dyn ProcessLauncher) {
+        if self.wake.is_some() {
+            return;
+        }
         self.spawn(launcher, &["--standby"]);
     }
 
@@ -87,6 +91,15 @@ mod tests {
         let mut taskman = Taskman::default();
         taskman.start(&mut launcher);
         taskman.show(&mut launcher);
+        assert_eq!(launcher.0.len(), 1);
+    }
+
+    #[test]
+    fn one_opened_before_autostart_keeps_running() {
+        let mut launcher = Alive::default();
+        let mut taskman = Taskman::default();
+        taskman.show(&mut launcher);
+        taskman.start(&mut launcher);
         assert_eq!(launcher.0.len(), 1);
     }
 

@@ -265,7 +265,8 @@ impl Comp {
             let i = PREVIEW_INSET;
             Rectangle::new((r.loc.x + i, r.loc.y + i).into(), ((r.size.w - 2 * i).max(1), (r.size.h - 2 * i).max(1)).into())
         });
-        self.deco_cache.update_tiles(ring, drop, scale);
+        let divider = self.divider_line();
+        self.deco_cache.update_tiles(ring, drop, divider, scale);
     }
 
     /// Viền quanh ô đang chọn ở Desktop 2: cửa sổ và ô của nó. Chỉ khi có từ hai ô trở lên, bàn phím

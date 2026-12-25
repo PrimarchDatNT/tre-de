@@ -506,7 +506,6 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     let pointer_pos = state.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
     share.frame_start(pointer_pos, state.enabled_output_rects(), state.output_rect());
     let (import, uploaded, held) = import_pending(state, steady);
-    let overlay = state.overlay_elements();
     state.prepare_decorations();
     let shape = state.cursor;
     let (hide_bar, mirror_of) = (state.bar_hidden(), state.mirror_source());
@@ -522,11 +521,9 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     // Con trỏ (vẽ trên cùng).
     let pointer = PointerLook { status: &state.cursor_status, shape, pos: pointer_pos, dnd_icon: state.dnd_icon.as_ref() };
     elements.extend(cursor_elements(renderer, cursor, cursor_buffers, &pointer, &output, out_geo));
-    // Vạch xanh trên khe đang kéo: desktop nằm trên màn hình đầu tiên (toạ độ 0, 0).
-    let overlay = if out_geo.loc == (0, 0).into() { overlay } else { Vec::new() };
     // Cửa sổ và thanh bar, hoặc màn khoá.
     let scene = Scene { space: &state.space, lock: &state.lock, decor: &state.deco_cache, hide_bar, mirror_of, held: &held };
-    match scene.elements(renderer, &output, overlay) {
+    match scene.elements(renderer, &output) {
         Ok(scene) => elements.extend(scene),
         Err(e) => {
             eprintln!("Không vẽ được: {e}");

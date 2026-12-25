@@ -89,8 +89,6 @@ pub fn init_winit(event_loop: &mut EventLoop<LoopData>, data: &mut LoopData) -> 
                 }
                 let size = backend.window_size();
                 let damage = Rectangle::from_size(size);
-                // Vạch xanh trên khe đang kéo hoặc đang rê chuột, vẽ đè lên cửa sổ.
-                let overlay = state.overlay_elements();
                 state.prepare_decorations();
                 {
                     let (renderer, mut framebuffer) = backend.bind().expect("gắn bộ vẽ");
@@ -99,7 +97,7 @@ pub fn init_winit(event_loop: &mut EventLoop<LoopData>, data: &mut LoopData) -> 
                         (Some(icon), Some(pointer), Some(geo)) => dnd_icon_elements(renderer, icon, pointer.current_location(), &output, geo),
                         _ => Vec::new(),
                     };
-                    match state.scene().elements(renderer, &output, overlay) {
+                    match state.scene().elements(renderer, &output) {
                         Ok(scene) => elements.extend(scene),
                         Err(e) => {
                             eprintln!("Không vẽ được: {e}");

@@ -3,8 +3,8 @@
 //!
 //! Tự ghép cảnh thay vì dùng `space_render_elements` của Smithay, để chen thanh tiêu đề và viền
 //! của cửa sổ tự do vào đúng chỗ trong thứ tự chồng: ngay dưới cửa sổ của nó, trên các cửa sổ
-//! nằm dưới. Thứ tự (trên cùng trước): vạch trên khe, lớp layer-shell Overlay/Top (thanh bar),
-//! các cửa sổ kèm thanh tiêu đề, lớp Bottom/Background.
+//! nằm dưới. Thứ tự (trên cùng trước): lớp layer-shell Overlay/Top (thanh bar), các cửa sổ kèm
+//! thanh tiêu đề (vạch trên khe của Desktop 2: trên mọi ô, dưới cửa sổ nổi), lớp Bottom/Background.
 
 use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
@@ -54,11 +54,10 @@ pub struct Scene<'a> {
 }
 
 impl Scene<'_> {
-    /// Phần cảnh của màn hình `output` (chưa có con trỏ), có thêm `overlay` (vạch trên khe) trên
-    /// cùng. Đang khoá thì chỉ có bề mặt của chương trình khoá.
-    pub fn elements(&self, renderer: &mut GlesRenderer, output: &Output, overlay: Vec<SolidColorRenderElement>) -> Result<Vec<OutputElement>, String> {
+    /// Phần cảnh của màn hình `output` (chưa có con trỏ). Đang khoá thì chỉ có bề mặt của chương trình khoá.
+    pub fn elements(&self, renderer: &mut GlesRenderer, output: &Output) -> Result<Vec<OutputElement>, String> {
         let mirror_of = self.mirror_of.as_ref().filter(|m| *m != output);
-        scene_elements(renderer, output, mirror_of, self.space, self.lock, overlay, self.decor, self.hide_bar, self.held)
+        scene_elements(renderer, output, mirror_of, self.space, self.lock, self.decor, self.hide_bar, self.held)
     }
 }
 
@@ -69,7 +68,6 @@ fn scene_elements(
     mirror_of: Option<&Output>,
     space: &Space<Window>,
     lock: &Lock,
-    overlay: Vec<SolidColorRenderElement>,
     decor: &DecoCache,
     hide_bar: bool,
     held: &[WlSurface],
@@ -93,7 +91,6 @@ fn scene_elements(
     let out = space
         .output_geometry(output)
         .ok_or_else(|| format!("màn hình {} chưa có chế độ hiển thị", output.name()))?;
-    elements.extend(overlay.into_iter().map(OutputElement::Solid));
 
     // Bề mặt layer-shell của màn hình này, rồi (soi gương) của màn hình chính: cùng toạ độ vì mọi màn
     // hình nằm ở (0, 0).
@@ -133,6 +130,10 @@ fn scene_elements(
             continue;
         }
         let origin = loc - window.geometry().loc - out.loc;
+        if let Some(line) = decor.divider_for(window) {
+            let at = (line.loc - out.loc.to_f64()).to_physical_precise_round(scale);
+            elements.push(OutputElement::Solid(SolidColorRenderElement::from_buffer(&line.buffer, at, scale, 1.0, Kind::Unspecified)));
+        }
         // Viền ô đang chọn (Desktop 2): đè lên mép trong của cửa sổ, dưới các cửa sổ nổi phía trên.
         if let Some(ring) = decor.ring_for(window) {
             elements.extend(ring_elements(ring, out.loc, scale));

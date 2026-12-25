@@ -21,7 +21,8 @@ nhạt theo đúng phần nó phủ (ở tỉ lệ 1 là một pixel đậm 30%)
   mép ấy. Khung xanh mờ cho biết cửa sổ sẽ vào đâu. Kéo một tab ra mép chính ô của nó là tách tab đó
   thành ô riêng;
 - `Super+Ctrl+mũi tên`: đổi cỡ ô bằng phím, khe gần nhất dời theo mũi tên (ô nở ra nếu khe ở cạnh
-  phía mũi tên, co lại nếu cạnh đó sát mép màn hình); hay kéo khe bằng chuột, bấm đúp khe để chia đều;
+  phía mũi tên, co lại nếu cạnh đó sát mép màn hình); hay kéo khe bằng chuột, bấm đúp khe để chia đều
+  (chỗ có hộp thoại hay cửa sổ toàn màn hình nằm trên thì chuột là của cửa sổ đó);
 - `Super+F` (hoặc nút phóng to, bấm đúp thanh tiêu đề của app): ô đang chọn tạm chiếm cả màn hình,
   các ô khác ẩn mà không đổi cỡ. Trong lúc đó `Alt+Tab`, mũi tên, tab trên thanh bar chuyển sang cửa
   sổ khác thì cửa sổ đó được phóng to. Bấm `Super+F` lần nữa (hay nút thu lại của app) để về các ô

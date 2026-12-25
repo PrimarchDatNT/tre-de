@@ -224,6 +224,7 @@ impl Comp {
     pub fn render_output_pixels(&mut self, output: &Output, include_cursor: bool) -> Result<(i32, i32, Vec<u8>), String> {
         let pos = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
         self.prepare_decorations();
+        self.deco_cache.hide_divider();
         let pointer = PointerLook { status: &self.cursor_status, shape: self.cursor, pos, dnd_icon: self.dnd_icon.as_ref() };
         let (hide_bar, mirror_of) = (self.bar_hidden(), self.mirror_source());
         let scene = Scene { space: &self.space, lock: &self.lock, decor: &self.deco_cache, hide_bar, mirror_of, held: &[] };

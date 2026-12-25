@@ -22,8 +22,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use layout::{Dir, NodeId, WinId};
-use smithay::backend::renderer::element::Kind;
-use smithay::backend::renderer::element::solid::{SolidColorBuffer, SolidColorRenderElement};
 use smithay::desktop::{PopupManager, Space, Window};
 use smithay::input::{Seat, SeatState};
 use smithay::reexports::calloop::generic::Generic;
@@ -59,7 +57,7 @@ use crate::render::backend::{Backend, NoBackend};
 use crate::render::cursor::DndIcon;
 use crate::domain::config::Config;
 use crate::domain::font_settings::{FontSettings, Subpixels};
-use crate::render::decorations::DecoCache;
+use crate::render::decorations::{DecoCache, DividerSpec};
 use crate::state::decor::{DecoHit, DecorUi};
 use crate::state::desks::{Desk, Desks, tile_area};
 use crate::services::ipc_server::Ipc;
@@ -77,11 +75,6 @@ pub struct DividerRef {
     pub dir: Dir,
 }
 
-/// Màu vạch trên khe khi rê chuột hoặc đang kéo (xanh lá #41C77C của theme).
-/// Màu nhấn đang dùng, dạng màu của bộ vẽ GPU (người dùng đổi được lúc đang chạy).
-fn accent() -> [f32; 4] {
-    ui_kit::palette::rgba(ui_kit::palette::accent(), 1.0)
-}
 /// Vạch chừa ra chừng này ở mỗi đầu khe.
 const LINE_INSET: f32 = 28.0;
 /// Vùng bắt khe để kéo đổi tỉ lệ rộng hơn khe chừng này pixel mỗi bên.
@@ -189,7 +182,6 @@ pub struct Comp {
     pub decor: DecorUi,
     /// Ảnh thanh tiêu đề và viền đã vẽ (giữ giữa các khung hình).
     pub deco_cache: DecoCache,
-    divider_line: SolidColorBuffer,
 
     /// Hình con trỏ app đang yêu cầu (backend phần cứng tự vẽ con trỏ theo đây).
     pub cursor_status: CursorImageStatus,
@@ -358,7 +350,6 @@ impl Comp {
             arrange_queued: false,
             decor: DecorUi::default(),
             deco_cache: DecoCache::default(),
-            divider_line: SolidColorBuffer::new((3, 3), accent()),
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             backend: Box::new(NoBackend),
@@ -442,30 +433,24 @@ impl Comp {
         };
     }
 
-    /// Vạch xanh trên khe đang kéo hoặc đang rê chuột, vẽ đè lên màn hình.
-    pub fn overlay_elements(&mut self) -> Vec<SolidColorRenderElement> {
-        let Some(active) = self.drag.or(self.hover_divider) else { return Vec::new() };
+    /// Vạch trên khe đang kéo hoặc đang rê chuột.
+    pub(super) fn divider_line(&self) -> Option<DividerSpec> {
+        let active = self.drag.or(self.hover_divider)?;
         if self.desks.desk != Desk::Two || self.desks.zoomed().is_some() {
-            return Vec::new();
+            return None;
         }
-        let out = self.output_rect();
         let lay = self.desks.tree.layout(tile_area(self.usable_rect(), self.desks.tree.params.gap as i32));
-        let Some(d) = lay.dividers.iter().find(|d| d.split == active.split && d.index == active.index) else {
-            return Vec::new();
-        };
+        let d = lay.dividers.iter().find(|d| d.split == active.split && d.index == active.index)?;
         let (x, y, w, h) = match d.dir {
             Dir::Row => (d.rect.x + d.rect.w / 2.0 - 1.5, d.rect.y + LINE_INSET, 3.0, d.rect.h - 2.0 * LINE_INSET),
             Dir::Col => (d.rect.x + LINE_INSET, d.rect.y + d.rect.h / 2.0 - 1.5, d.rect.w - 2.0 * LINE_INSET, 3.0),
         };
         if w < 1.0 || h < 1.0 {
-            return Vec::new();
+            return None;
         }
-        self.divider_line.update((w.round() as i32, h.round() as i32), accent());
-        // Toạ độ trong màn hình, đổi ra pixel thật theo tỉ lệ của màn hình desktop.
-        let scale = self.main_output().map_or(1.0, |o| o.current_scale().fractional_scale());
-        let loc = Point::<f64, Logical>::from(((x - out.loc.x as f32) as f64, (y - out.loc.y as f32) as f64))
-            .to_physical_precise_round(scale);
-        vec![SolidColorRenderElement::from_buffer(&self.divider_line, loc, scale, 1.0, Kind::Unspecified)]
+        let is_tile = |w: &&Window| self.desks.id_of_window(w).is_some_and(|id| !self.desks.above_tiles(id));
+        let top_tile = self.space.elements().rev().find(is_tile)?.clone();
+        Some((top_tile, (x as f64, y as f64).into(), (w.round() as i32, h.round() as i32).into()))
     }
 
     fn init_wayland_listener(display: Display<Comp>, event_loop: &mut EventLoop<'static, LoopData>) -> OsString {

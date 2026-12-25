@@ -67,7 +67,10 @@ impl Comp {
         if self.lock.active() || self.seat.get_pointer().is_some_and(|p| p.is_grabbed()) {
             return (None, None, self.surface_under(pos));
         }
-        let (divider, deco) = (self.divider_at(pos), self.deco_at(pos));
+        let deco = self.deco_at(pos);
+        // Hộp thoại (cả thanh tiêu đề, mép của nó) hay cửa sổ toàn màn hình nằm trên khe thì nhận chuột trước.
+        let covered = || deco.is_some() || self.window_id_under(pos).is_some_and(|id| self.desks.above_tiles(id));
+        let divider = self.divider_at(pos).filter(|_| !covered());
         let surface = if divider.is_some() || deco.is_some() { None } else { self.surface_under(pos) };
         (divider, deco, surface)
     }

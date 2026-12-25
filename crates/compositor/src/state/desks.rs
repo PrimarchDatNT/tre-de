@@ -525,6 +525,12 @@ impl<W> Desks<W> {
         self.popups.contains(id) || (self.desk == Desk::Three && self.floating.contains(id)) || self.side_of(id).is_some()
     }
 
+    /// Cửa sổ nằm trên các ô của Desktop 2: cửa sổ tự do (hộp thoại), hay cửa sổ toàn màn hình đang hiện. Khe ở
+    /// dưới nó không nhận chuột, và vạch trên khe vẽ dưới nó.
+    pub fn above_tiles(&self, id: WinId) -> bool {
+        self.is_floating(id) || self.shown_fullscreen() == Some(id)
+    }
+
     /// Cửa sổ toàn màn hình đang hiện trên màn hình phụ `name` (ưu tiên cửa sổ đang chọn).
     fn side_fullscreen(&self, name: &str) -> Option<WinId> {
         let f = self.sides.get(name)?;
@@ -986,6 +992,21 @@ mod tests {
         assert_eq!(d.desk_of(tile), Some(Desk::Two));
         d.maximize_on_place(tile, true);
         assert!(d.maximize_on_place.is_empty(), "chỉ nhớ cho cửa sổ chưa xếp");
+    }
+
+    /// Khe giữa hai ô chỉ nhận chuột khi không có hộp thoại hay cửa sổ toàn màn hình nằm trên nó.
+    #[test]
+    fn dialogs_and_fullscreen_windows_sit_above_the_tiles() {
+        let mut d = Desks::new();
+        let (a, b, dialog) = (open(&mut d, "a"), open(&mut d, "b"), open(&mut d, "dialog"));
+        assert!(d.make_popup(dialog));
+        assert!(!d.above_tiles(a) && !d.above_tiles(b));
+        assert!(d.above_tiles(dialog));
+        d.set_fullscreen(a, true);
+        assert!(d.above_tiles(a) && !d.above_tiles(b));
+        // Hộp thoại toàn màn hình ở màn hình khác được ưu tiên hiện: `a` còn cờ toàn màn hình mà vẫn nằm trong ô.
+        d.set_fullscreen(dialog, true);
+        assert!(d.above_tiles(dialog) && !d.above_tiles(a));
     }
 
     #[test]

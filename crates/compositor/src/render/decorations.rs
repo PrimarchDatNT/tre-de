@@ -13,7 +13,7 @@ use smithay::backend::renderer::element::Id;
 use smithay::backend::renderer::element::solid::SolidColorBuffer;
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::desktop::Window;
-use smithay::utils::{Logical, Physical, Point, Rectangle, Transform};
+use smithay::utils::{Logical, Physical, Point, Rectangle, Size, Transform};
 use ui_kit::palette::{self, rgba};
 
 use crate::state::desks::Rectangle32;
@@ -21,6 +21,9 @@ use crate::ui::titlebar::{self, Fonts, Spec};
 
 /// Một cửa sổ cần vẽ thanh tiêu đề: mã, cửa sổ, khung (pixel logic trên cả màn hình), trạng thái.
 pub type DecoSpec = (WinId, Window, Rectangle32, Spec);
+
+/// Vạch cần vẽ trên khe của Desktop 2: ô trên cùng (vạch vẽ ngay trên nó), góc trên trái, cỡ.
+pub type DividerSpec = (Window, Point<f64, Logical>, Size<i32, Logical>);
 
 const BORDER: [f32; 4] = rgba(palette::LINE, 1.0);
 
@@ -157,6 +160,16 @@ impl TileRing {
     }
 }
 
+/// Vạch màu nhấn trên khe đang kéo hoặc đang rê chuột ở Desktop 2: trên mọi ô, dưới cửa sổ nổi.
+#[derive(Default)]
+pub struct DividerLine {
+    /// Ô trên cùng, vạch vẽ ngay trên nó; `None`: không vẽ.
+    window: Option<Window>,
+    /// Góc trên trái, pixel logic trên cả màn hình.
+    pub loc: Point<f64, Logical>,
+    pub buffer: SolidColorBuffer,
+}
+
 /// Ảnh thanh tiêu đề và viền của các cửa sổ đang hiện, giữ lại giữa các khung hình (chỉ vẽ lại khi
 /// có gì đổi).
 #[derive(Default)]
@@ -168,6 +181,7 @@ pub struct DecoCache {
     /// Chỗ thả khi kéo một ô ở Desktop 2 sang chỗ khác.
     pub drop: SnapPreview,
     pub ring: TileRing,
+    divider: DividerLine,
 }
 
 impl DecoCache {
@@ -181,9 +195,31 @@ impl DecoCache {
         self.ring.window.as_ref().filter(|w| *w == window).map(|_| &self.ring)
     }
 
+    /// Vạch trên khe, nếu `window` là ô nằm ngay dưới nó.
+    pub fn divider_for(&self, window: &Window) -> Option<&DividerLine> {
+        self.divider.window.as_ref().filter(|w| *w == window).map(|_| &self.divider)
+    }
+
+    /// Bỏ vạch trên khe tới lần chuẩn bị sau (ảnh chụp màn hình không có nó).
+    pub fn hide_divider(&mut self) {
+        self.divider.window = None;
+    }
+
     /// Chuẩn bị phần của Desktop 2 cho lần vẽ tới: viền quanh ô `rect` của cửa sổ đang chọn
-    /// (`ring`) trên màn hình tỉ lệ `scale`, khung xem trước chỗ thả `drop`.
-    pub fn update_tiles(&mut self, ring: Option<(Window, Rectangle32)>, drop: Option<Rectangle32>, scale: f64) {
+    /// (`ring`) trên màn hình tỉ lệ `scale`, khung xem trước chỗ thả `drop`, vạch trên khe `divider`.
+    pub fn update_tiles(
+        &mut self,
+        ring: Option<(Window, Rectangle32)>,
+        drop: Option<Rectangle32>,
+        divider: Option<DividerSpec>,
+        scale: f64,
+    ) {
+        self.hide_divider();
+        if let Some((window, loc, size)) = divider {
+            self.divider.buffer.update(size, accent(1.0));
+            self.divider.loc = loc;
+            self.divider.window = Some(window);
+        }
         self.ring.window = None;
         if let Some((window, rect)) = ring {
             let (thickness, alpha) = hairline(FOCUS_RING, scale);

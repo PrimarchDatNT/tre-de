@@ -55,7 +55,7 @@ impl Udev {
         if let Some(pointer) = pointer {
             elements.extend(cursor_elements(renderer, cursor, cursor_buffers, pointer, output, out_geo));
         }
-        elements.extend(scene.elements(renderer, output, Vec::new())?);
+        elements.extend(scene.elements(renderer, output)?);
         let pixels = render_to_pixels(renderer, &elements, (w, h), scale)?;
         Ok((w, h, pixels))
     }

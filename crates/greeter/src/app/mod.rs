@@ -317,6 +317,7 @@ impl Greeter {
             name: &self.users[self.user].name,
             many_users: self.users.len() > 1,
             session: &self.sessions[self.session].name,
+            tre_session: self.sessions[self.session].is_tre(),
             many_sessions: self.sessions.len() > 1,
             typed: self.password.chars(),
             status: &self.status,

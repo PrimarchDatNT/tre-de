@@ -11,7 +11,7 @@
 //! tre-greeter --preview dn.png [--width 1366] [--height 768] [--scale 1] [--state idle|typing|checking|finger|empty|wrong|problem|confirm] [--many] [--config FILE]
 //! ```
 //!
-//! Nền và màu biểu tượng: `/etc/tre/greeter.conf` (`ui_kit::greeter_look`); `--config` xem trước với file khác.
+//! Màu nền: `/etc/tre/greeter.conf` (`ui_kit::greeter_look`); `--config` xem trước với file khác.
 
 // Ngoài Linux chỉ có bản xem trước: phần dùng cho bản chạy thật không được gọi tới.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -85,12 +85,14 @@ fn preview(path: &str, (width, height): (u32, u32), scale: f32, state: &str, man
     let sessions = sessions::load();
     let name = users.first().map_or("User", |u| u.name.as_str());
     let session = sessions.first().map_or("TRE", |s| s.name.as_str());
+    let tre_session = sessions.first().is_none_or(sessions::Session::is_tre);
     let view = draw::View {
         time: &platform::time::clock(),
         date: &platform::time::today(),
         name,
         many_users: many || users.len() > 1,
         session,
+        tre_session,
         many_sessions: many || sessions.len() > 1,
         typed,
         status: &status,

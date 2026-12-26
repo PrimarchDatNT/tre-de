@@ -18,6 +18,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// Phiên TRE (file `tre.desktop` hay `DesktopNames=TRE`): ô chọn phiên vẽ biểu tượng TRE thay cho màn hình.
+    pub fn is_tre(&self) -> bool {
+        self.id == "tre" || self.desktop_names.iter().any(|n| n.eq_ignore_ascii_case("tre"))
+    }
+
     /// Biến môi trường gửi kèm khi mở phiên (greetd đưa vào PAM, logind ghi nhận loại phiên Wayland).
     pub fn env(&self) -> Vec<String> {
         let desktop = if self.desktop_names.is_empty() { vec![self.id.clone()] } else { self.desktop_names.clone() };
@@ -146,6 +151,20 @@ pub fn load() -> Vec<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tre_session_is_recognised() {
+        let s = |id: &str, names: &[&str]| Session {
+            id: id.into(),
+            name: id.into(),
+            cmd: vec![id.into()],
+            desktop_names: names.iter().map(|n| n.to_string()).collect(),
+        };
+        assert!(s("tre", &[]).is_tre());
+        assert!(s("tre-debian", &["TRE"]).is_tre(), "file đổi tên vẫn khai DesktopNames");
+        assert!(!s("plasma", &["KDE"]).is_tre());
+        assert!(!s("openbox", &[]).is_tre());
+    }
 
     #[test]
     fn exec_lines_are_split_like_the_spec() {

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Màn hình đăng nhập TRE, do greetd chạy bằng tài khoản greeter (/etc/greetd/config.toml:
-# command = "/usr/lib/tre/greeter-session"; bật bằng `sudo tre-greeter-setup`).
+# Màn hình đăng nhập TRE, do greetd chạy bằng tài khoản greeter (Debian: _greetd) theo
+# /etc/greetd/config.toml: command = "/usr/lib/tre/greeter-session"; bật bằng `sudo tre-greeter-setup`.
 #
 # Mở compositor ở chế độ màn hình đăng nhập (`tre --greeter`); compositor mở tre-greeter. Đăng nhập xong
 # thì cả hai thoát và greetd mở phiên. Compositor hay màn hình đăng nhập không chạy được thì chuyển sang
@@ -31,4 +31,5 @@ fi
 echo "tre-greeter-session: màn hình đăng nhập TRE thoát với mã $code, chuyển sang agreety (xem $log)." >&2
 printf '\033[?25h\033[H\033[2J' 2>/dev/null
 echo "The TRE login screen could not start (see $log). Log in here instead."
-exec agreety --cmd /usr/lib/tre/login-shell
+# agreety nằm ở /usr/bin (Arch) hay /usr/sbin (Debian: ngoài PATH của tài khoản _greetd).
+PATH="$PATH:/usr/sbin" exec agreety --cmd /usr/lib/tre/login-shell

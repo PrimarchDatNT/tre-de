@@ -10,6 +10,9 @@
 # ví KWallet / GNOME Keyring bằng mật khẩu đăng nhập như Plasma Login), nhớ màn hình đăng nhập đang
 # dùng (/etc/greetd/tre-previous-display-manager), tạo /var/lib/tre-greeter (nhớ người dùng, phiên lần
 # trước; log), tắt màn hình đăng nhập cũ, bật greetd.
+#
+# Chạy trên Arch (tài khoản greeter, PAM system-local-login) và Debian (tài khoản _greetd, PAM của
+# login, màn hình đăng nhập mặc định ghi ở /etc/X11/default-display-manager).
 
 set -eu
 
@@ -23,9 +26,66 @@ previous_file=/etc/greetd/tre-previous-display-manager
 # Bản 0.25.0 để tệp trên trong $state, nơi tài khoản greeter sửa được: chỉ còn đọc để chuyển sang chỗ
 # mới, và chỉ nhận khi đó đúng là tên một màn hình đăng nhập đã cài.
 legacy_previous_file="$state/previous-display-manager"
+# Debian: màn hình đăng nhập mặc định (đường dẫn chương trình). Mỗi lần nâng cấp gói gdm3, sddm,
+# lightdm… postinst của nó trỏ lại display-manager.service theo tệp này, nên phải ghi greetd vào đây.
+debian_dm_file=/etc/X11/default-display-manager
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'tre-greeter-setup: %s\n' "$*" >&2; exit 1; }
+
+# Họ distro theo /etc/os-release (ID rồi ID_LIKE, như platform::distro): arch, debian hay other.
+distro_family() {
+    # shellcheck disable=SC1090
+    ids=$(for f in /etc/os-release /usr/lib/os-release; do
+        if [ -r "$f" ]; then . "$f"; echo "${ID:-} ${ID_LIKE:-}"; break; fi
+    done)
+    for id in $ids; do
+        case "$id" in
+            arch) echo arch; return 0 ;;
+            debian | ubuntu) echo debian; return 0 ;;
+        esac
+    done
+    echo other
+}
+
+# Lệnh cài gói $1 (tên trên Arch) theo distro; $2: tên trên Debian nếu khác.
+install_hint() {
+    case $(distro_family) in
+        arch) echo "sudo pacman -S $1" ;;
+        debian) echo "sudo apt install ${2:-$1}" ;;
+        *) echo "gói $1" ;;
+    esac
+}
+
+# Tài khoản greetd chạy màn hình đăng nhập: greeter (Arch), _greetd (Debian).
+greeter_user() {
+    for u in greeter _greetd; do
+        if getent passwd "$u" >/dev/null; then
+            printf '%s\n' "$u"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# VT của màn hình đăng nhập: VT mà greetd.service của distro giành của getty (Conflicts=getty@ttyN:
+# Arch tty1, Debian tty7), để getty và màn hình đăng nhập không cùng chạy trên một VT; không có thì 1.
+greetd_vt() {
+    vt=$(sed -n 's/^Conflicts=.*getty@tty\([0-9][0-9]*\)\.service.*/\1/p' \
+        /etc/systemd/system/greetd.service /usr/lib/systemd/system/greetd.service 2>/dev/null | head -n 1)
+    printf '%s\n' "${vt:-1}"
+}
+
+# Tệp unit của dịch vụ $1 đã cài (rỗng nếu không có).
+unit_file() {
+    for d in /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
+        if [ -e "$d/$1" ]; then
+            printf '%s\n' "$d/$1"
+            return 0
+        fi
+    done
+    return 1
+}
 
 # Dịch vụ màn hình đăng nhập đang bật (plasmalogin.service, sddm.service…), rỗng nếu không có.
 current_dm() {
@@ -52,7 +112,7 @@ is_display_manager() {
         *.service) ;;
         *) return 1 ;;
     esac
-    grep -qs '^Alias=.*display-manager\.service' "/etc/systemd/system/$1" "/usr/lib/systemd/system/$1"
+    grep -qs '^Alias=.*display-manager\.service' "/etc/systemd/system/$1" "/usr/lib/systemd/system/$1" "/lib/systemd/system/$1"
 }
 
 # Màn hình đăng nhập đã nhớ (tên dịch vụ hoặc "none"); rỗng nếu không biết hay tệp nhớ không hợp lệ.
@@ -60,13 +120,48 @@ read_previous() {
     for f in "$previous_file" "$legacy_previous_file"; do
         [ -f "$f" ] && [ ! -L "$f" ] || continue
         p=$(head -c 256 "$f" | head -n 1)
-        # "none" (tắt greetd, không bật gì) chỉ tin khi do chính script này ghi ở chỗ của root.
-        if { [ "$p" = none ] && [ "$f" = "$previous_file" ]; } || is_display_manager "$p"; then
+        # "none" (tắt greetd, không bật gì) chỉ tin khi do chính script này ghi ở chỗ của root. Ở chỗ của
+        # root cũng nhận mọi dịch vụ đã cài: gdm3 của Debian không khai Alias (không có [Install]).
+        if [ "$f" = "$previous_file" ] && { [ "$p" = none ] || is_installed_unit "$p"; }; then
+            printf '%s\n' "$p"
+            return 0
+        fi
+        if is_display_manager "$p"; then
             printf '%s\n' "$p"
             return 0
         fi
     done
     return 0
+}
+
+# Có phải tên trần của một dịch vụ đã cài không (*.service, không chứa / hay ký tự lạ).
+is_installed_unit() {
+    case "$1" in
+        "" | .* | */* | *[!A-Za-z0-9@._-]*) return 1 ;;
+        *.service) ;;
+        *) return 1 ;;
+    esac
+    unit_file "$1" >/dev/null
+}
+
+# Tắt màn hình đăng nhập $1. Dịch vụ không có [Install] (gdm3 của Debian, do postinst của nó tự đặt
+# symlink display-manager.service) thì `systemctl disable` không gỡ symlink đó: gỡ tay, không thì
+# không bật được greetd (Alias trùng tên).
+disable_dm() {
+    systemctl disable "$1" || true
+    if [ "$(current_dm || true)" = "$1" ]; then
+        rm -f /etc/systemd/system/display-manager.service
+    fi
+}
+
+# Bật lại màn hình đăng nhập $1; dịch vụ không có [Install] thì trỏ display-manager.service tới nó
+# như postinst của nó làm.
+enable_dm() {
+    if systemctl enable "$1"; then
+        [ "$(current_dm || true)" = "$1" ] && return 0
+    fi
+    unit=$(unit_file "$1") || return 1
+    ln -sf "$unit" /etc/systemd/system/display-manager.service
 }
 
 remember() {
@@ -79,12 +174,13 @@ need_root() {
 
 enable() {
     need_root
-    command -v greetd >/dev/null || die "chưa cài greetd: sudo pacman -S greetd"
-    command -v agreety >/dev/null || die "chưa có agreety (gói greetd-agreety)"
-    getent passwd greeter >/dev/null || die "chưa có tài khoản greeter (cài lại gói greetd)"
+    command -v greetd >/dev/null || die "chưa cài greetd: $(install_hint greetd)"
+    # Debian để agreety trong gói greetd, Arch tách ra gói greetd-agreety.
+    command -v agreety >/dev/null || die "chưa có agreety: $(install_hint greetd-agreety greetd)"
+    user=$(greeter_user) || die "chưa có tài khoản greeter / _greetd của greetd (cài lại gói greetd)"
     [ -x /usr/bin/tre-greeter ] && [ -x /usr/lib/tre/greeter-session ] || die "thiếu tre-greeter (cài lại gói tre-desktop)"
 
-    install -d -o greeter -g greeter -m 0750 "$state"
+    install -d -o "$user" -g "$(id -gn "$user")" -m 0750 "$state"
 
     dm=$(current_dm || true)
     if [ -n "$dm" ] && [ "$dm" != greetd.service ]; then
@@ -103,11 +199,12 @@ enable() {
     rm -f "$legacy_previous_file"
 
     [ -e "$config.tre-backup" ] || cp -p "$config" "$config.tre-backup"
-    cat >"$config" <<'CONF'
+    vt=$(greetd_vt)
+    cat >"$config" <<CONF
 # Viết bởi tre-greeter-setup: màn hình đăng nhập TRE. Bản trước giữ ở config.toml.tre-backup;
 # trả lại: sudo tre-greeter-setup --undo
 [terminal]
-vt = 1
+vt = $vt
 
 [general]
 # Phiên mở qua shell đăng nhập của người dùng (/usr/lib/tre/login-shell đọc profile), như Plasma
@@ -116,10 +213,30 @@ source_profile = false
 
 [default_session]
 command = "/usr/lib/tre/greeter-session"
-user = "greeter"
+user = "$user"
 CONF
 
     [ -e "$pam.tre-backup" ] || cp -p "$pam" "$pam.tre-backup"
+    if [ -e /etc/pam.d/system-local-login ]; then
+        write_pam_arch
+    else
+        write_pam_debian
+    fi
+
+    if [ -n "$dm" ] && [ "$dm" != greetd.service ]; then
+        disable_dm "$dm"
+    fi
+    systemctl enable greetd.service
+    if [ -f "$debian_dm_file" ]; then
+        [ -e "$debian_dm_file.tre-backup" ] || cp -p "$debian_dm_file" "$debian_dm_file.tre-backup"
+        command -v greetd >"$debian_dm_file"
+    fi
+    say "Đã bật màn hình đăng nhập TRE. Khởi động lại máy để dùng."
+    say "Trả lại màn hình đăng nhập cũ: sudo tre-greeter-setup --undo"
+}
+
+# PAM của greetd trên Arch (và distro có system-local-login).
+write_pam_arch() {
     cat >"$pam" <<'PAM'
 #%PAM-1.0
 # Viết bởi tre-greeter-setup (bản trước: greetd.tre-backup). Như cấu hình gốc của greetd, thêm mở ví
@@ -141,13 +258,24 @@ session    include      system-local-login
 -session   optional     pam_gnome_keyring.so auto_start
 -session   optional     pam_kwallet5.so auto_start
 PAM
+}
 
-    if [ -n "$dm" ] && [ "$dm" != greetd.service ]; then
-        systemctl disable "$dm"
-    fi
-    systemctl enable greetd.service
-    say "Đã bật màn hình đăng nhập TRE. Khởi động lại máy để dùng."
-    say "Trả lại màn hình đăng nhập cũ: sudo tre-greeter-setup --undo"
+# PAM của greetd trên Debian: như bản của gói greetd (theo /etc/pam.d/login, tức common-auth…),
+# kèm mở ví KWallet / GNOME Keyring bằng mật khẩu đăng nhập.
+write_pam_debian() {
+    cat >"$pam" <<'PAM'
+#%PAM-1.0
+# Viết bởi tre-greeter-setup (bản trước: greetd.tre-backup). Như cấu hình gốc của greetd trên Debian,
+# kèm mở ví KWallet / GNOME Keyring bằng mật khẩu đăng nhập như SDDM (dòng "-": bỏ qua nếu máy không
+# có module đó).
+@include login
+
+-auth      optional     pam_gnome_keyring.so
+-auth      optional     pam_kwallet5.so
+
+-session   optional     pam_gnome_keyring.so auto_start
+-session   optional     pam_kwallet5.so auto_start
+PAM
 }
 
 undo() {
@@ -159,6 +287,7 @@ undo() {
     previous=$(read_previous)
     if [ -e "$config.tre-backup" ]; then mv -f "$config.tre-backup" "$config"; fi
     if [ -e "$pam.tre-backup" ]; then mv -f "$pam.tre-backup" "$pam"; fi
+    if [ -e "$debian_dm_file.tre-backup" ]; then mv -f "$debian_dm_file.tre-backup" "$debian_dm_file"; fi
     dm=$(current_dm || true)
     case "$previous" in
         greetd.service)
@@ -187,7 +316,7 @@ undo() {
             else
                 # display-manager.service chỉ trỏ được một dịch vụ: tắt greetd trước, bật lại nếu hỏng.
                 if [ -n "$dm" ]; then systemctl disable greetd.service; fi
-                if ! systemctl enable "$previous"; then
+                if ! enable_dm "$previous"; then
                     if [ -n "$dm" ]; then systemctl enable greetd.service; fi
                     die "không bật lại được $previous; greetd giữ nguyên (cấu hình cũ của nó)"
                 fi

@@ -56,7 +56,12 @@ Qt hay KDE.
   Shift+Print: mọi màn hình, giữ Print: cửa sổ đang chọn, Super+Shift+S: vùng chọn bằng `slurp` nếu máy có
   (không thì cả màn hình).
 - **Gõ tiếng Việt:** TRE dùng fcitx5 (`sudo apt install fcitx5 fcitx5-unikey`). ibus của GNOME không chạy
-  trong phiên TRE.
+  trong phiên TRE, kể cả khi đăng nhập qua màn hình đăng nhập TRE (shell đăng nhập đọc
+  `/etc/profile.d/im-config_wayland.sh`, im-config chọn ibus: `tre-session` bỏ các biến đó).
+- **polkit:** `hyprpolkitagent` (trixie-backports; apt có thể kéo nó vào máy GNOME có bật backports) bật
+  `hyprpolkitagent.service` cho mọi phiên Wayland. Gói thêm
+  `/usr/lib/systemd/user/hyprpolkitagent.service.d/tre-desktop.conf` để nó không chạy trong phiên TRE, nơi
+  TRE tự mở `mate-polkit` (nhẹ hơn: ~35 MB thay vì ~190 MB RAM sau lần hỏi đầu).
 - **Màn hình đăng nhập TRE:** `sudo apt install greetd`, rồi `sudo tre-greeter-setup`. Trên Debian script
   dùng tài khoản `_greetd`, VT 7 như greetd của Debian, và ghi greetd vào `/etc/X11/default-display-manager`
   để lần nâng cấp gdm3 sau không tự bật lại GDM. `sudo tre-greeter-setup --undo` trả lại GDM.

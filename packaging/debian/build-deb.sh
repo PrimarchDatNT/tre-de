@@ -160,6 +160,9 @@ container() {
     ln -sfn gnome-mimeapps.list "$pkg/usr/share/applications/tre-mimeapps.list"
     # mako.service của mako-notifier (Recommends) không chạy trong phiên GNOME, Plasma (xem tệp này).
     install -Dm644 packaging/debian/mako.service.conf "$pkg/usr/lib/systemd/user/mako.service.d/tre-desktop.conf"
+    # hyprpolkitagent.service (bật sẵn cho mọi phiên Wayland) không chạy trong phiên TRE (xem tệp này).
+    install -Dm644 packaging/debian/hyprpolkitagent.service.conf \
+        "$pkg/usr/lib/systemd/user/hyprpolkitagent.service.d/tre-desktop.conf"
     # Bỏ ký hiệu gỡ lỗi như dh_strip (Arch: options=(strip) của makepkg).
     local elfs=(usr/bin/tre usr/bin/tre-bar usr/bin/tre-lock usr/bin/tre-taskman usr/bin/tre-perf usr/bin/tre-prefetch
         usr/bin/tre-greeter usr/lib/tre/tre-portal usr/lib/tre/xwayland-satellite)

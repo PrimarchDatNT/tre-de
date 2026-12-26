@@ -23,6 +23,16 @@ has_qt_plugin() {
     return 1
 }
 
+# Debian, Ubuntu: phiên mở qua shell đăng nhập (màn hình đăng nhập TRE, SDDM; GDM thì không) đọc
+# /etc/profile.d/im-config_wayland.sh, và im-config đặt các biến bộ gõ cho bộ gõ nó tự chọn (ibus nếu máy có,
+# kể cả khi đã cài fcitx5), rồi mục tự khởi động im-launch.desktop mở bộ gõ đó: ibus chạy cạnh fcitx5 của
+# TRE, app GTK gõ qua ibus, ibus hiện thông báo "IBus should be called from the desktop session in Wayland".
+# TRE tự lo bộ gõ (bên dưới), nên bỏ các biến im-config đặt. IM_CONFIG_PHASE=1 chỉ có khi chính im-config
+# đặt chúng (người dùng tự đặt biến thì im-config để nguyên); không còn nó thì im-launch không mở gì.
+if [ "$IM_CONFIG_PHASE" = 1 ]; then
+    unset XMODIFIERS GTK_IM_MODULE QT_IM_MODULE CLUTTER_IM_MODULE SDL_IM_MODULE IM_CONFIG_PHASE IM_CONFIG_CHECK_ENV
+fi
+
 # Gõ tiếng Việt: fcitx5 chạy qua input-method của compositor; app X11 cần XMODIFIERS. App Qt
 # (konsole…) gõ qua fcitx5-qt nếu máy có, không phụ thuộc giao thức của compositor. Máy không có
 # fcitx5 (Debian cài GNOME dùng ibus) thì để nguyên các biến này cho người dùng tự đặt.

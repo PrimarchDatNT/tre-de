@@ -1,0 +1,47 @@
+# TRE: nền #080808, biểu tượng trắng chính giữa màn hình, danh sách ngay dưới nó (docs/login-and-lock.md).
+# Ở màn hình cao 720 tới 1066 px, biểu tượng trùng khít với biểu tượng của theme Plymouth `tre` hiện ngay sau đó.
+title-text: ""
+desktop-color: "#080808"
+terminal-font: "Unifont Regular 16"
+terminal-left: "0"
+terminal-top: "0"
+terminal-width: "100%"
+terminal-height: "100%"
+terminal-border: "0"
+
++ image {
+  left = 50%-64
+  top = 50%-64
+  width = 128
+  height = 128
+  file = "logo.png"
+}
+
++ boot_menu {
+  left = 50%-230
+  top = 50%+96
+  width = 460
+  height = 50%-140
+  item_font = "Google Sans Regular 18"
+  item_color = "#a0aaab"
+  selected_item_color = "#ffffff"
+  item_height = 44
+  item_padding = 0
+  item_spacing = 4
+  icon_width = 0
+  icon_height = 0
+  item_icon_space = 0
+  scrollbar = false
+  selected_item_pixmap_style = "select_*.png"
+}
+
++ label {
+  left = 0
+  top = 100%-36
+  width = 100%
+  align = "center"
+  id = "__timeout__"
+  text = "Starting in %d s"
+  font = "Google Sans Regular 14"
+  color = "#7f8c8d"
+}

@@ -70,7 +70,18 @@ sudo plymouth-set-default-theme tre    # ghi Theme=tre vào /etc/plymouth/plymou
 sudo mkinitcpio -P                     # Arch; Debian: sudo update-initramfs -u
 ```
 
-Ảnh biểu tượng sinh từ `packaging/icons/tre-symbolic.svg` bằng `packaging/plymouth/make-logos.sh`.
+Menu GRUB cũng có theme cùng kiểu, `packaging/grub/tre`: biểu tượng ở đúng chỗ Plymouth sẽ vẽ nó, danh sách mục ngay
+dưới. Trong `/etc/default/grub` chỉ đổi dòng `GRUB_THEME`; sinh ra file tạm rồi so với bản đang dùng trước khi thay:
+
+```sh
+sudo cp -r packaging/grub/tre /usr/share/grub/themes/
+# /etc/default/grub: GRUB_THEME='/usr/share/grub/themes/tre/theme.txt'
+sudo grub-mkconfig -o /boot/grub/grub.cfg.new && sudo diff /boot/grub/grub.cfg /boot/grub/grub.cfg.new
+sudo mv /boot/grub/grub.cfg.new /boot/grub/grub.cfg
+```
+
+Ảnh sinh từ `packaging/icons/tre-symbolic.svg` bằng `packaging/plymouth/make-logos.sh` và
+`packaging/grub/make-assets.sh`; file sau còn đổi Google Sans sang phông của GRUB (giấy phép OFL để cạnh phông).
 
 ## Khoá màn hình
 

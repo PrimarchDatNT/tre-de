@@ -24,7 +24,7 @@ desktop-tabs = strip           # kiểu ba tab chọn desktop: classic (mặc đ
 bar = hidden                   # chế độ không thanh bar; shown (mặc định) = có. Super+Shift+F ghi dòng này
 autostart-allow = org.gnome.Evolution-alarm-notify.desktop
                                # mục tự khởi động TRE bỏ qua mặc định mà vẫn muốn chạy (cách nhau bằng dấu
-                               # cách): lịch nhắc của Evolution, light-locker, xiccd (xem Phiên TRE)
+                               # cách): lịch nhắc của Evolution, light-locker, xiccd, pulseaudio (xem Phiên TRE)
 ```
 
 ## Màu nhấn

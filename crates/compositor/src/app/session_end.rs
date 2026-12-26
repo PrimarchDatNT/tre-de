@@ -33,9 +33,16 @@ pub fn finish(last: bool) {
     stop_leftovers();
 }
 
-/// Biến chỉ của TRE (tên, giá trị trung tính cho dbus-daemon), nếu chính TRE đã đặt.
+/// Biến chỉ của TRE (tên, giá trị trung tính cho dbus-daemon), nếu chính TRE đã đặt. Tên desktop
+/// (`TRE`) cũng bỏ: GNOME đặt lại của nó lúc vào phiên, XFCE không đặt, nên không bỏ thì app D-Bus của
+/// phiên XFCE mở ngay sau đó thấy `XDG_CURRENT_DESKTOP=TRE`.
 fn tre_only_vars() -> Vec<(&'static str, String)> {
     let mut vars = vec![(ipc::ENV, String::new())];
+    for name in ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP"] {
+        if std::env::var(name).is_ok_and(|v| v == platform::desktop_entry::DESKTOP) {
+            vars.push((name, String::new()));
+        }
+    }
     if std::env::var(font_settings::FREETYPE_ENV).is_ok_and(|v| v == font_settings::FREETYPE_DEFAULT) {
         vars.push((font_settings::FREETYPE_ENV, String::new()));
     }

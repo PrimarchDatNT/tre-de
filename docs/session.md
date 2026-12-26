@@ -16,7 +16,9 @@ KDE mở app sau khi panel đã lên; session.log ghi thanh bar hiện sau bao n
     evolution-data-server và tài khoản online, chừng 200 MB RAM;
   - `light-locker.desktop` (máy XFCE): khoá màn hình X11 của LightDM, mở Xwayland lúc vào phiên và khoá
     chồng lên tre-lock khi logind bảo khoá;
-  - `xiccd.desktop` (máy XFCE): daemon màu chỉ cho X11, chỉ để mở Xwayland lúc vào phiên.
+  - `xiccd.desktop` (máy XFCE): daemon màu chỉ cho X11, chỉ để mở Xwayland lúc vào phiên;
+  - `pulseaudio.desktop` (máy chạy PulseAudio, như Debian XFCE): nạp module X11 vào PulseAudio, làm
+    Xwayland (~60 MB) mở ngay lúc vào phiên.
 - Trình hiện thông báo: máy có XFCE thì dùng lại `xfce4-notifyd` của nó (chạy trên Wayland bằng
   layer-shell, không cần cài thêm gói); máy khác dùng `mako`, nếu máy có: cùng màu với thanh bar (cấu
   hình kèm theo ở `/usr/share/tre/mako.conf`; có `~/.config/mako/config` thì dùng file đó, kể cả trên máy
@@ -67,7 +69,8 @@ Ngoài Arch, máy thường còn chạy desktop khác trên cùng tài khoản (
 vào `~/.config` hay dconf: tệp fontconfig của phiên đọc cấu hình của hệ thống rồi thêm luật của TRE, app GTK 3
 (`GTK_USE_PORTAL=1`) và GTK 4 đọc ba khoá chữ qua portal (`Settings=tre;kde;gtk;` trong `tre-portals.conf`).
 Bản Debian cũ đã ghi `90-tre-text.conf` thì TRE xoá nó. Phiên kết thúc thì `FONTCONFIG_FILE`,
-`FREETYPE_PROPERTIES` được bỏ khỏi môi trường của systemd, D-Bus, để phiên GNOME mở ngay sau đó không thừa hưởng.
+`FREETYPE_PROPERTIES`, `XDG_CURRENT_DESKTOP=TRE` được bỏ khỏi môi trường của systemd, D-Bus, để phiên GNOME, XFCE
+mở ngay sau đó không thừa hưởng.
 
 Đừng sửa tay tệp `90-tre-text.conf` (TRE ghi lại mỗi lần vào phiên); muốn luật riêng thì thêm vào
 `~/.config/fontconfig/fonts.conf`, fontconfig đọc tệp đó sau (cả trong tệp của phiên). Trong Plasma, Chromium

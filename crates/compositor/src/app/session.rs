@@ -72,8 +72,12 @@ pub fn autostart(launcher: &mut dyn ProcessLauncher, text: Option<&FontSettings>
 ///   một thứ ít người dùng ngoài GNOME;
 /// - light-locker: khoá màn hình X11 của LightDM (máy XFCE). Nó mở Xwayland lúc vào phiên và nghe tín
 ///   hiệu Lock của logind như TRE, nên khoá hai lần; TRE đã có tre-lock;
-/// - xiccd: daemon màu cho X11 (máy XFCE), chỉ để mở Xwayland lúc vào phiên.
-pub const SKIPPED_AUTOSTART: [&str; 3] = ["org.gnome.Evolution-alarm-notify.desktop", "light-locker.desktop", "xiccd.desktop"];
+/// - xiccd: daemon màu cho X11 (máy XFCE), chỉ để mở Xwayland lúc vào phiên;
+/// - pulseaudio (`start-pulseaudio-x11`, máy chạy PulseAudio như Debian XFCE): nạp module X11 vào
+///   PulseAudio (báo địa chỉ máy chủ âm thanh cho app X11 ở xa, tắt tiếng theo yêu cầu X11). Phiên
+///   Wayland không cần, mà module đó làm Xwayland (~60 MB) mở ngay lúc vào phiên.
+pub const SKIPPED_AUTOSTART: [&str; 4] =
+    ["org.gnome.Evolution-alarm-notify.desktop", "light-locker.desktop", "xiccd.desktop", "pulseaudio.desktop"];
 
 /// Mục tự khởi động `name` có bị bỏ qua không (xem [`SKIPPED_AUTOSTART`]).
 fn skipped(name: &str, allow: &[String]) -> bool {
@@ -331,6 +335,7 @@ mod tests {
     fn heavy_and_x11_only_autostarts_are_skipped_unless_allowed() {
         assert!(skipped("org.gnome.Evolution-alarm-notify.desktop", &[]));
         assert!(skipped("light-locker.desktop", &[]));
+        assert!(skipped("pulseaudio.desktop", &[]), "module X11 của PulseAudio mở Xwayland");
         assert!(!skipped("org.gnome.Evolution-alarm-notify.desktop", &["org.gnome.Evolution-alarm-notify.desktop".into()]));
         assert!(!skipped("at-spi-dbus-bus.desktop", &[]));
     }

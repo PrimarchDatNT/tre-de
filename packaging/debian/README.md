@@ -69,7 +69,8 @@ phiên GNOME khi còn cài.
   - thông báo: `xfce4-notifyd` của XFCE (bản trixie chạy trên Wayland bằng gtk-layer-shell), không cài mako;
   - hộp hỏi mật khẩu: `mate-polkit` của XFCE (gói `xfce4` cần nó) tự chạy cả trong phiên TRE;
   - kho khoá: GNOME Keyring, LightDM mở khoá bằng mật khẩu đăng nhập;
-  - TRE không chạy `light-locker`, `xiccd` (chỉ cho X11; xem [Phiên TRE](../../docs/session.md));
+  - TRE không chạy `light-locker`, `xiccd`, `pulseaudio.desktop` (chỉ cho X11, làm Xwayland mở lúc vào phiên;
+    xem [Phiên TRE](../../docs/session.md));
   - chụp màn hình: xfce4-screenshooter cần giao thức wlr-screencopy mà TRE không có, nên TRE tự chụp;
   - âm thanh: XFCE của Debian dùng PulseAudio (không có PipeWire, `wpctl`), nên thanh bar đổi âm lượng bằng
     `pactl` của nó;

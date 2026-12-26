@@ -67,7 +67,8 @@ makepkg -si
 
 Cài xong, màn hình đăng nhập có thêm phiên **TRE**; hệ thống đang có giữ nguyên. Thử trước mà không đăng
 xuất: mở terminal và chạy `tre`, compositor chạy lồng trong một cửa sổ. Gói dựng sẵn, gói nên cài thêm,
-NVIDIA: [Cài lên CachyOS / Arch](docs/install.md).
+NVIDIA: [Cài lên CachyOS / Arch](docs/install.md). Debian 13: [gói .deb](packaging/debian/README.md)
+(`packaging/debian/build-deb.sh`).
 
 ## Kiến trúc
 
@@ -84,6 +85,7 @@ Từng crate, từng tầng, đường đi của một khung hình: [Kiến trú
 | Dùng | |
 |---|---|
 | [Cài lên CachyOS / Arch](docs/install.md) | hai cách cài, thử an toàn, ananicy, NVIDIA, giấy phép font |
+| [Cài lên Debian 13](packaging/debian/README.md) | dựng gói .deb trong podman, khác gói Arch ở đâu, máy GNOME |
 | [Phím tắt](docs/shortcuts.md) | mọi phím tắt trong phiên |
 | [Ba desktop](docs/desktops.md) | luật chia ô, kéo thả, xếp nửa màn hình, cửa sổ nổi |
 | [Thanh bar, menu, bảng gộp](docs/bar.md) | tab, menu ứng dụng, chế độ không thanh bar, khay |

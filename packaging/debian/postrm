@@ -1,0 +1,21 @@
+#!/bin/sh
+# postrm của gói tre-desktop (Debian): dọn trạng thái bật / tắt dịch vụ mà postinst ghi (như debhelper).
+set -e
+
+units="tre-prefetch.service tre-prefetch-apps.socket tre-prefetch-apps.service"
+
+if [ "$1" = remove ] && command -v deb-systemd-helper >/dev/null; then
+    # shellcheck disable=SC2086
+    deb-systemd-helper mask $units >/dev/null || true
+fi
+
+if [ "$1" = purge ] && command -v deb-systemd-helper >/dev/null; then
+    # shellcheck disable=SC2086
+    deb-systemd-helper purge $units >/dev/null || true
+    # shellcheck disable=SC2086
+    deb-systemd-helper unmask $units >/dev/null || true
+fi
+
+if [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+fi

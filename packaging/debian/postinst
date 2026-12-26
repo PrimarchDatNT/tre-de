@@ -1,0 +1,51 @@
+#!/bin/sh
+# postinst của gói tre-desktop (Debian): việc packaging/arch/PKGBUILD và tre-desktop.install làm bên Arch.
+set -e
+
+# dpkg không giữ capability (xattr) của file trong gói, nên đặt lại sau mỗi lần cài / nâng cấp, đúng
+# như package() của PKGBUILD:
+# - tre: khoá bộ nhớ trong RAM (mlockall), luồng chính và luồng input chạy SCHED_RR;
+# - tre-bar: khoá bộ nhớ, máy hết RAM thì bấm Super vẫn hiện được bảng;
+# - tre-taskman: tự nâng ưu tiên, khoá bộ nhớ, miễn nhiễm OOM killer.
+# Hệ tệp không giữ được capability thì vẫn chạy được, chỉ thiếu các việc trên.
+set_caps() {
+    setcap cap_ipc_lock,cap_sys_nice+ep /usr/bin/tre &&
+        setcap cap_ipc_lock+ep /usr/bin/tre-bar &&
+        setcap cap_sys_nice,cap_ipc_lock,cap_sys_resource+ep /usr/bin/tre-taskman
+}
+
+# Đọc trước lúc vào phiên (tre-prefetch) bật sẵn như 80-tre.preset bên Arch, chỉ lúc mới cài hay lần đầu
+# nâng lên bản có nó (0.34.0, đọc trước theo app từ 0.39.0): người dùng đã tắt thì lần nâng cấp sau
+# không bật lại. Máy dùng SSD thì dịch vụ tự thôi ngay. Bật bằng deb-systemd-helper như debhelper.
+enable_unit() {
+    deb-systemd-helper unmask "$1" >/dev/null || true
+    deb-systemd-helper enable "$1" >/dev/null || true
+}
+
+keep_unit_state() {
+    deb-systemd-helper unmask "$1" >/dev/null || true
+    deb-systemd-helper update-state "$1" >/dev/null || true
+}
+
+if [ "$1" = configure ]; then
+    if ! set_caps; then
+        echo "tre-desktop: không đặt được capability cho tre, tre-bar, tre-taskman (setcap); TRE vẫn chạy, nhưng máy thiếu RAM thì dễ khựng hơn." >&2
+    fi
+
+    if [ -z "$2" ] || dpkg --compare-versions "$2" lt 0.34.0; then
+        enable_unit tre-prefetch.service
+    else
+        keep_unit_state tre-prefetch.service
+    fi
+    if [ -z "$2" ] || dpkg --compare-versions "$2" lt 0.39.0; then
+        enable_unit tre-prefetch-apps.socket
+        # Mở socket luôn, khỏi chờ khởi động lại.
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload >/dev/null || true
+            deb-systemd-invoke start tre-prefetch-apps.socket >/dev/null || true
+        fi
+    else
+        keep_unit_state tre-prefetch-apps.socket
+    fi
+    keep_unit_state tre-prefetch-apps.service
+fi

@@ -79,6 +79,8 @@ pub fn run() -> Result<(), Error> {
         // Kho khoá: Brave/Chrome chỉ chờ nó 3 giây lúc khởi động (services/secret_warm.rs).
         crate::services::secret_warm::start();
         schedule_autostart(&event_loop.handle(), &mut data.state, has_bar);
+        // `loginctl lock-session`, công cụ khoá của GNOME / XFCE, hook ngủ máy: khoá như Super+L.
+        crate::services::logind::start(&event_loop.handle());
         // Tự khoá khi không dùng máy (chạy lồng thì để desktop bên ngoài lo việc này).
         if lock_after > 0 {
             schedule_idle_lock(&event_loop.handle());

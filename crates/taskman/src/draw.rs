@@ -780,9 +780,9 @@ mod tests {
                         let mut canvas = Canvas::new(w as u32, h as u32, MAGENTA);
                         draw_part(&mut fonts, &mut NodePainter::new(&mut canvas, scale, hover), &node.props);
                         let inside = PixelRect::cover(node.rect, scale, canvas.width, canvas.height);
-                        for (i, px) in canvas.pixels.chunks_exact(3).enumerate() {
+                        for (i, px) in canvas.pixels.as_chunks::<3>().0.iter().enumerate() {
                             let (x, y) = ((i as u32 % canvas.width) as i32, (i as u32 / canvas.width) as i32);
-                            assert!(px == MAGENTA || inside.contains(x, y), "{state}: {:?} vẽ ra ngoài vùng ở ({x}, {y}), tỉ lệ {scale}", node.props.1);
+                            assert!(*px == MAGENTA || inside.contains(x, y), "{state}: {:?} vẽ ra ngoài vùng ở ({x}, {y}), tỉ lệ {scale}", node.props.1);
                         }
                     }
                 }

@@ -139,7 +139,8 @@ container() {
 
     if [ "$check" = --check ]; then
         echo "== cargo test (workspace)"
-        # Test kiểm font Lucide có đủ biểu tượng giao diện dùng (font chưa cài lúc dựng gói).
+        # Như check() của PKGBUILD: test kiểm font Lucide có đủ biểu tượng giao diện dùng (font chưa cài
+        # lúc dựng gói). Container không có font chữ nào, nên test vẽ chữ tự bỏ qua như trên CI.
         TRE_FONT_DIR="$src/package/font" cargo test --release --locked --workspace
         echo "== cargo test (xwayland-satellite, chạy Xwayland thật)"
         (cd "$sat" && XDG_RUNTIME_DIR="$(mktemp -d)" CARGO_TARGET_DIR="$src/target-satellite" cargo test --locked)
@@ -153,6 +154,12 @@ container() {
     for f in "${NERD_FILES[@]}"; do
         install -Dm644 "$src/nerd/$f" "$pkg/$FONTDIR/$f"
     done
+    # App mặc định theo kiểu file: install-tree.sh trỏ tre-mimeapps.list tới danh sách của Plasma
+    # (Arch); máy Debian thường cài GNOME, nên trỏ tới danh sách của GNOME (gói gnome-session-common:
+    # ảnh mở bằng Loupe, thư mục bằng Nautilus… như trong phiên GNOME).
+    ln -sfn gnome-mimeapps.list "$pkg/usr/share/applications/tre-mimeapps.list"
+    # mako.service của mako-notifier (Recommends) không chạy trong phiên GNOME, Plasma (xem tệp này).
+    install -Dm644 packaging/debian/mako.service.conf "$pkg/usr/lib/systemd/user/mako.service.d/tre-desktop.conf"
     # Bỏ ký hiệu gỡ lỗi như dh_strip (Arch: options=(strip) của makepkg).
     local elfs=(usr/bin/tre usr/bin/tre-bar usr/bin/tre-lock usr/bin/tre-taskman usr/bin/tre-perf usr/bin/tre-prefetch
         usr/bin/tre-greeter usr/lib/tre/tre-portal usr/lib/tre/xwayland-satellite)

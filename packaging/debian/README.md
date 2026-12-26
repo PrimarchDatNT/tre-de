@@ -37,12 +37,17 @@ Qt hay KDE.
 - **Font:** Debian không có gói RobotoMono Nerd Font, nên gói đóng kèm ba kiểu TRE dùng (bản phát hành
   chính thức của nerd-fonts, Apache-2.0). Mọi font kèm theo nằm ở `/usr/share/fonts/truetype/tre/`; giấy phép
   gom trong `/usr/share/doc/tre-desktop/copyright`.
+- **mako:** `mako-notifier` của Debian bật `mako.service` cho mọi phiên đồ hoạ. Gói thêm
+  `/usr/lib/systemd/user/mako.service.d/tre-desktop.conf` để nó không chạy trong phiên GNOME, Plasma (đã có
+  trình hiện thông báo riêng); phiên TRE tự mở mako.
 - **Capability:** dpkg không giữ capability của file, nên `postinst` chạy `setcap` cho `tre`, `tre-bar`,
   `tre-taskman` (như PKGBUILD).
 - **Máy GNOME:**
   - terminal: `x-terminal-emulator` (chọn bằng `update-alternatives`), GNOME Terminal, Console, rồi mới
     konsole;
   - portal: các cổng của GTK (cổng của GNOME cần GNOME Shell);
+  - app mặc định theo kiểu file: như GNOME (`tre-mimeapps.list` trỏ tới `gnome-mimeapps.list`, gói Arch trỏ
+    tới danh sách của Plasma);
   - kho khoá: GNOME Keyring do GDM mở khoá lúc đăng nhập; Brave, Chrome dùng được như trong GNOME;
   - thiết lập chữ: không có `kdeglobals` thì theo gsettings của GNOME, nên vào TRE không làm đổi chữ của
     phiên GNOME.

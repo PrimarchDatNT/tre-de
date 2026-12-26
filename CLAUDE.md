@@ -143,6 +143,12 @@ giây đọc lại là vẽ cả cửa sổ.
   ananicy) không giữ được bộ nhớ. Từ 0.54.0 compositor `mlockall` (`platform::memlock`, cần `cap_ipc_lock`
   đặt trong PKGBUILD): cùng phép thử nặng hơn (áp lực RAM 78%) không còn lần nào chờ ổ, lâu nhất 68 ms
   (chờ CPU); giá là ~75 MB RAM luôn bị giữ (`VmLck` báo lớn hơn nhiều vì tính cả vùng mới đặt chỗ).
+- **Khoá theo trang chưa đủ: code chạy lần đầu vẫn đọc từ ổ (0.71.3).** `MCL_ONFAULT` chỉ khoá trang đã chạm; HP
+  26-12-2026 compositor vừa mở, ghi đĩa + thiếu RAM: luồng chính đứng tới 393 ms (`folio_wait_bit_common`). Từ 0.71.3
+  `platform::memlock::preload` (luồng nền, gọi sau khi driver đồ hoạ đã nạp và biến môi trường đã đặt) khoá nguyên
+  binary và thư viện ≤ 4 MB: 38 MB trong ~1 s, giữ thêm ~14 MB. Sau 60 s ép mức C: binary còn 14,7/14,7 MB trong
+  RAM, `TRE_NO_PRELOAD=1` chỉ còn 10,1 MB. Bài A/B RTT IPC (`nested-round.sh` mức C, 2 đợt mỗi bên) không đứng ở cả
+  hai bên: cú đứng do chạm code lần đầu hiếm và khó tái hiện, đo độ phủ (`maps.py`: Rss/Locked theo file) chắc hơn.
 
 - **RAM và swap cùng hết: Super và Ctrl+Shift+Esc vẫn phải chạy (0.70.0).** Vụ 25-12-2026 (`shellcheck` 8 GB trên
   nền Gradle 22 GB, swap còn 148 KB, kernel giết tiến trình hơn một phút): compositor đã khoá nên đứng lâu nhất

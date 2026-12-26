@@ -135,6 +135,12 @@ HP có ổ HDD lúc build Rust và RAM còn 0,4 GB). Gói đặt quyền `cap_ip
 tắt. Thanh bar cũng vậy (0.70.0): RAM và swap cùng hết thì bấm Super vẫn hiện bảng, không phải chờ nạp lại từ
 swap.
 
+`mlockall` chỉ khoá trang đã dùng tới, nên code chạy lần đầu (lệnh IPC hay bảng mở lần đầu) vẫn phải đọc từ ổ.
+Từ 0.71.3 compositor và thanh bar nạp sẵn cả file chương trình cùng các thư viện nhỏ (mỗi file không quá 4 MB)
+trên một luồng nền ưu tiên thấp, ngay khi mở (`platform::memlock::preload`). Driver đồ hoạ và LLVM (50–150 MB,
+phần lớn là code cho GPU khác) vẫn khoá theo trang dùng tới. Trên HP: nạp 38 MB trong khoảng 1 giây, RAM bị giữ
+thêm khoảng 14 MB vì phần lớn thư viện vốn đã nằm sẵn trong RAM. `TRE_NO_PRELOAD=1` để tắt riêng phần này.
+
 ### Trình quản lý tiến trình mở được cả khi hết RAM
 
 `tre-taskman` mở bằng Ctrl+Shift+Esc: từ 0.70.0 nó chạy chờ sẵn từ lúc vào phiên (`--standby`,

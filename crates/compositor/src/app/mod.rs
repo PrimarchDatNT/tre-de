@@ -93,6 +93,9 @@ pub fn run() -> Result<(), Error> {
         session::spawn(&mut *data.state.launcher, Path::new("sh"), &["-c", &cmd]);
     }
     let greeter_exit = greeter.as_deref().map(|path| watch_greeter(&event_loop.handle(), path)).transpose()?;
+    // Driver đồ hoạ đã nạp, biến môi trường đã đặt xong: nạp sẵn cả binary và thư viện nhỏ vào RAM
+    // trên luồng nền, để code chạy lần đầu (lệnh IPC, bảng mở lần đầu) không chờ ổ đang nghẽn.
+    platform::memlock::preload("compositor");
 
     event_loop.run(None, &mut data, |data| {
         data.state.space.refresh();

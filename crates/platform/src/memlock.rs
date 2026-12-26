@@ -14,9 +14,15 @@
 //! cả vùng đã map (thư viện, stack của luồng, vùng bộ cấp phát dành sẵn), nên phần bị khoá xấp xỉ phần
 //! chương trình thật sự dùng. Ảnh wl_shm của app mà compositor đã đọc cũng bị khoá chừng nào còn map.
 //!
+//! Giá của `MCL_ONFAULT`: code chạy lần đầu (mở bảng nào đó lần đầu, lệnh IPC lần đầu) vẫn phải đọc
+//! từ ổ. Đo trên HP (26-12-2026, ghi đĩa + thiếu RAM, compositor vừa mở): luồng chính đứng tới 393 ms
+//! ở `folio_wait_bit_common` vì những trang như vậy. [`preload`] nạp sẵn và khoá nguyên file chương
+//! trình cùng các thư viện nhỏ ([`SMALL_LIB_MAX`]) bằng một luồng nền, sau khi driver đồ hoạ đã nạp.
+//! Thư viện to (libLLVM ~150 MB, libgallium ~55 MB, phần lớn là code của GPU khác) vẫn khoá theo trang.
+//!
 //! Cần quyền CAP_IPC_LOCK (`setcap` trong `packaging/arch/PKGBUILD`) hoặc
 //! RLIMIT_MEMLOCK không giới hạn. Thiếu thì không khoá: với `MCL_FUTURE`, vượt giới hạn làm mọi lần
-//! map bộ nhớ về sau lỗi. `TRE_NO_MLOCK=1` để tắt.
+//! map bộ nhớ về sau lỗi. `TRE_NO_MLOCK=1` để tắt; `TRE_NO_PRELOAD=1` chỉ tắt phần nạp sẵn.
 //!
 //! Chạy với file capability thì kernel đánh dấu tiến trình không dump được: thư mục /proc của nó thành
 //! của root (tre-prefetch nhận file của màn hình đăng nhập theo chủ của /proc/PID), không có core dump.
@@ -24,8 +30,19 @@
 //! ptrace có đủ capability của nó). glibc cũng bỏ vài biến môi trường (`LD_*`, `TMPDIR`…) khỏi môi
 //! trường của nó và app nó mở; xkbcommon bỏ qua `XKB_DEFAULT_*` và `~/.config/xkb`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 /// Số hiệu CAP_IPC_LOCK trong tập quyền (linux/capability.h).
 pub const CAP_IPC_LOCK: u32 = 14;
+
+/// Thư viện có tổng vùng map không quá chừng này thì [`preload`] nạp và khoá cả file. Đủ cho libc,
+/// libstdc++, libinput, libxkbcommon, libwayland, libEGL, libdrm, pixman… (Arch và Debian), không lấy
+/// driver đồ hoạ và LLVM.
+pub const SMALL_LIB_MAX: usize = 4 << 20;
+
+/// [`lock_memory`] đã khoá được (`mlockall` thành công): chỉ khi đó [`preload`] mới chạy, vì không có
+/// CAP_IPC_LOCK thì `mlock` lỗi khi vượt RLIMIT_MEMLOCK (8 MB).
+static LOCKED: AtomicBool = AtomicBool::new(false);
 
 /// Khoá bộ nhớ của tiến trình này trong RAM nếu được phép; mọi kết quả chỉ ghi ra log, `who` là tên
 /// chương trình trong đó.
@@ -45,6 +62,7 @@ pub fn lock_memory(who: &str) {
     // SAFETY: mlockall chỉ đổi cờ khoá trang của tiến trình này, không đụng tới bộ nhớ Rust quản lý.
     let flags = libc::MCL_CURRENT | libc::MCL_FUTURE | libc::MCL_ONFAULT;
     if unsafe { libc::mlockall(flags) } == 0 {
+        LOCKED.store(true, Ordering::Relaxed);
         eprintln!("Bộ nhớ {who} được giữ trong RAM (mlockall, khoá từng trang khi dùng tới).");
     } else {
         eprintln!("Không giữ được bộ nhớ {who} trong RAM: {}", std::io::Error::last_os_error());
@@ -64,6 +82,146 @@ fn has_cap(status: &str, cap: u32) -> bool {
         .find_map(|line| line.strip_prefix("CapEff:"))
         .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
         .is_some_and(|caps| caps & (1 << cap) != 0)
+}
+
+/// Nạp sẵn vào RAM và khoá nguyên file chương trình đang chạy cùng các thư viện nhỏ nó dùng, để code
+/// chạy lần đầu không phải chờ đọc từ ổ đang nghẽn. Chạy trên luồng nền `preload` (CPU nice 10, đọc ổ
+/// mức thấp nhất của lớp thường), không giữ luồng gọi. Gọi sau khi mọi thư viện đã nạp (driver đồ hoạ
+/// được dlopen lúc dựng EGL) và sau mọi lần đặt biến môi trường. Không làm gì nếu [`lock_memory`] chưa
+/// khoá được hay có `TRE_NO_PRELOAD`.
+pub fn preload(who: &'static str) {
+    if !LOCKED.load(Ordering::Relaxed) {
+        return;
+    }
+    if std::env::var_os("TRE_NO_PRELOAD").is_some_and(|v| !v.is_empty() && v != "0") {
+        eprintln!("Không nạp sẵn {who} vào RAM (TRE_NO_PRELOAD).");
+        return;
+    }
+    // stack_size đặt sẵn: không đọc biến môi trường RUST_MIN_STACK trong lúc tạo luồng.
+    let spawned = std::thread::Builder::new().name("preload".into()).stack_size(256 << 10).spawn(move || run_preload(who));
+    if let Err(err) = spawned {
+        eprintln!("Không mở được luồng nạp sẵn {who}: {err}");
+    }
+}
+
+fn run_preload(who: &str) {
+    lower_priority();
+    let started = std::time::Instant::now();
+    let maps = match std::fs::read_to_string("/proc/self/maps") {
+        Ok(maps) => maps,
+        Err(err) => {
+            eprintln!("Không nạp sẵn {who} vào RAM: không đọc được /proc/self/maps ({err}).");
+            return;
+        }
+    };
+    let pick = select_spans(&maps, run_preload as *const () as usize, SMALL_LIB_MAX);
+    // Báo trước cả loạt (kernel đọc trước từng khối lớn, ổ HDD đọc liền mạch), rồi mới khoá từng vùng:
+    // mlock chờ tới khi mọi trang của vùng đã ở trong RAM.
+    for span in &pick.spans {
+        // SAFETY: madvise chỉ là gợi ý đọc trước cho vùng đang map; vùng vừa bị gỡ thì nó trả lỗi.
+        unsafe { libc::madvise(span.start as *mut libc::c_void, span.len, libc::MADV_WILLNEED) };
+    }
+    let (mut locked, mut failed) = (0usize, 0usize);
+    for span in &pick.spans {
+        // SAFETY: mlock chỉ nạp và khoá trang của vùng đang map, không đổi nội dung bộ nhớ.
+        if unsafe { libc::mlock(span.start as *const libc::c_void, span.len) } == 0 {
+            locked += span.len;
+        } else {
+            failed += 1;
+        }
+    }
+    let failed = if failed > 0 { format!(", {failed} vùng không khoá được") } else { String::new() };
+    eprintln!(
+        "Nạp sẵn {:.1} MB của {who} (chương trình và {} thư viện nhỏ) vào RAM trong {} ms{failed}.",
+        locked as f64 / (1 << 20) as f64,
+        pick.libraries,
+        started.elapsed().as_millis()
+    );
+}
+
+/// Luồng nạp sẵn chạy sau mọi việc khác: thôi SCHED_RR nếu thừa hưởng, nice 10, đọc ổ mức best-effort 7.
+fn lower_priority() {
+    const IOPRIO_WHO_PROCESS: libc::c_long = 1;
+    const IOPRIO_BEST_EFFORT_LOWEST: libc::c_long = (2 << 13) | 7;
+    let param = libc::sched_param { sched_priority: 0 };
+    // SAFETY: ba lời gọi chỉ đổi lịch chạy và mức ưu tiên đọc ổ của luồng đang gọi (0 = luồng này).
+    unsafe {
+        libc::sched_setscheduler(0, libc::SCHED_OTHER, &param);
+        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+        libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0 as libc::c_long, IOPRIO_BEST_EFFORT_LOWEST);
+    }
+}
+
+/// Một vùng nhớ cần nạp sẵn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    start: usize,
+    len: usize,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Pick {
+    spans: Vec<Span>,
+    /// Số thư viện (file) được chọn, không tính chính chương trình.
+    libraries: usize,
+}
+
+/// Một dòng của /proc/self/maps: `start-end perms offset dev inode path`.
+struct MapLine<'a> {
+    start: usize,
+    end: usize,
+    /// Có quyền đọc, ghi hay chạy: khe `---p` giữa các đoạn của thư viện thì không.
+    usable: bool,
+    file: (&'a str, u64),
+    path: &'a str,
+}
+
+fn parse_map_line(line: &str) -> Option<MapLine<'_>> {
+    let mut rest = line;
+    let mut fields = [""; 5];
+    for field in &mut fields {
+        rest = rest.trim_start();
+        let end = rest.find(' ').unwrap_or(rest.len());
+        *field = &rest[..end];
+        rest = &rest[end..];
+    }
+    let (start, end) = fields[0].split_once('-')?;
+    Some(MapLine {
+        start: usize::from_str_radix(start, 16).ok()?,
+        end: usize::from_str_radix(end, 16).ok()?,
+        usable: fields[1].bytes().take(3).any(|c| c != b'-'),
+        file: (fields[3], fields[4].parse().ok()?),
+        path: rest.trim(),
+    })
+}
+
+/// File thư viện dùng chung (`libfoo.so`, `libfoo.so.1.2`, `ld-linux-x86-64.so.2`), không phải memfd.
+fn is_library(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("/memfd:") && path.rsplit('/').next().is_some_and(|name| name.contains(".so"))
+}
+
+/// Chọn vùng cần nạp sẵn từ nội dung /proc/self/maps: mọi vùng của file chứa địa chỉ `exe_addr`
+/// (chính chương trình, kể cả khi gói vừa nâng cấp và file đã "(deleted)"), và mọi vùng của thư viện có
+/// tổng vùng map không quá `lib_max`. File nhận theo thiết bị + inode, không theo tên.
+fn select_spans(maps: &str, exe_addr: usize, lib_max: usize) -> Pick {
+    use std::collections::{HashMap, HashSet};
+    let lines: Vec<MapLine> = maps.lines().filter_map(parse_map_line).filter(|l| l.file.1 != 0).collect();
+    let exe = lines.iter().find(|l| (l.start..l.end).contains(&exe_addr)).map(|l| l.file);
+    let mut total: HashMap<(&str, u64), usize> = HashMap::new();
+    for l in &lines {
+        *total.entry(l.file).or_default() += l.end - l.start;
+    }
+    let wanted = |l: &MapLine| Some(l.file) == exe || (is_library(l.path) && total[&l.file] <= lib_max);
+    let mut pick = Pick::default();
+    let mut libraries = HashSet::new();
+    for l in lines.iter().filter(|l| l.usable && wanted(l)) {
+        pick.spans.push(Span { start: l.start, len: l.end - l.start });
+        if Some(l.file) != exe {
+            libraries.insert(l.file);
+        }
+    }
+    pick.libraries = libraries.len();
+    pick
 }
 
 fn memlock_unlimited() -> bool {
@@ -87,5 +245,74 @@ mod tests {
         assert!(has_cap(root, CAP_IPC_LOCK));
         assert!(!has_cap("", CAP_IPC_LOCK));
         assert!(!has_cap("CapEff:\tzz\n", CAP_IPC_LOCK));
+    }
+
+    /// Trích /proc/PID/maps của tre trên HP (26-12-2026, gói vừa nâng cấp nên binary đã "(deleted)").
+    const MAPS: &str = "\
+55d0a0000000-55d0a0300000 r--p 00000000 08:02 1311001                    /usr/bin/tre (deleted)
+55d0a0300000-55d0a0d00000 r-xp 00300000 08:02 1311001                    /usr/bin/tre (deleted)
+55d0a0d00000-55d0a0e00000 rw-p 00d00000 08:02 1311001                    /usr/bin/tre (deleted)
+55d0a1000000-55d0a2000000 rw-p 00000000 00:00 0                          [heap]
+7f1000000000-7f1003000000 r-xp 00000000 08:02 2200001                    /usr/lib/libgallium-26.3.2-arch3.3.so
+7f1003000000-7f1003100000 r--p 03000000 08:02 2200001                    /usr/lib/libgallium-26.3.2-arch3.3.so
+7f1100000000-7f1100028000 r--p 00000000 08:02 2200002                    /usr/lib/libc.so.6
+7f1100028000-7f1100190000 r-xp 00028000 08:02 2200002                    /usr/lib/libc.so.6
+7f1100190000-7f11001e0000 ---p 00190000 08:02 2200002                    /usr/lib/libc.so.6
+7f11001e0000-7f11001e4000 rw-p 001e0000 08:02 2200002                    /usr/lib/libc.so.6
+7f1200000000-7f1202000000 r--p 00000000 08:02 2200003                    /usr/lib/locale/locale-archive
+7f1300000000-7f1300080000 rw-s 00000000 00:01 4096                       /memfd:wayland-shm (deleted)
+7f1400000000-7f1400200000 rw-s 00000000 08:02 3300001                    /home/u/.cache/mesa_shader_cache/index
+7f1500000000-7f1500010000 rw-s 00000000 00:06 512                        /dev/dri/renderD128
+7f1600000000-7f1600002000 r--p 00000000 08:02 2200004                    /usr/lib/x86_64-linux-gnu/libxkbcommon.so.0.13.3
+7fff00000000-7fff00021000 rw-p 00000000 00:00 0                          [stack]
+";
+
+    #[test]
+    fn preload_takes_the_program_and_small_libraries_only() {
+        let exe = 0x55d0a0400000;
+        let pick = select_spans(MAPS, exe, 4 << 20);
+        let starts: Vec<usize> = pick.spans.iter().map(|s| s.start).collect();
+        assert_eq!(
+            starts,
+            [
+                0x55d0a0000000, // tre r--p
+                0x55d0a0300000, // tre r-xp
+                0x55d0a0d00000, // tre rw-p
+                0x7f1100000000, // libc r--p
+                0x7f1100028000, // libc r-xp
+                0x7f11001e0000, // libc rw-p (khe ---p bị bỏ)
+                0x7f1600000000, // libxkbcommon theo đường dẫn Debian
+            ],
+            "không lấy libgallium (49 MB), heap, locale-archive, memfd, shader cache, /dev"
+        );
+        assert_eq!(pick.spans[1].len, 0xa00000);
+        assert_eq!(pick.libraries, 2);
+    }
+
+    #[test]
+    fn preload_threshold_counts_the_whole_library() {
+        // libgallium: hai vùng 48 + 1 MB; ngưỡng 48 MB thì vùng nào cũng không lọt, 49 MB thì cả hai.
+        let pick = |max| select_spans(MAPS, 0x55d0a0400000, max).spans.iter().filter(|s| s.start >> 32 == 0x7f10).count();
+        assert_eq!(pick(48 << 20), 0);
+        assert_eq!(pick(49 << 20), 2);
+    }
+
+    #[test]
+    fn preload_without_known_program_still_takes_libraries() {
+        let pick = select_spans(MAPS, 1, 4 << 20);
+        assert!(pick.spans.iter().all(|s| s.start >> 32 == 0x7f11 || s.start >> 32 == 0x7f16));
+        assert_eq!(pick.libraries, 2);
+        assert!(select_spans("", 1, 4 << 20).spans.is_empty());
+        assert!(select_spans("rác\n55d0-zz r-xp 0 0 0 /x.so\n", 1, 4 << 20).spans.is_empty());
+    }
+
+    #[test]
+    fn preload_locks_this_test_binary() {
+        // Chạy thật trên chính tiến trình test: chọn được vùng của binary test và libc.
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let pick = select_spans(&maps, run_preload as *const () as usize, SMALL_LIB_MAX);
+        let addr = run_preload as *const () as usize;
+        assert!(pick.spans.iter().any(|s| (s.start..s.start + s.len).contains(&addr)), "{maps}");
+        assert!(pick.libraries >= 1, "{maps}");
     }
 }

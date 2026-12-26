@@ -95,8 +95,8 @@ fn scene_elements(
     // Bề mặt layer-shell của màn hình này, rồi (soi gương) của màn hình chính: cùng toạ độ vì mọi màn
     // hình nằm ở (0, 0).
     let maps: Vec<_> = std::iter::once(output).chain(mirror_of).map(layer_map_for_output).collect();
-    let (mut lower, mut upper): (Vec<(&LayerSurface, Rectangle<i32, Logical>)>, Vec<(&LayerSurface, Rectangle<i32, Logical>)>) =
-        (Vec::new(), Vec::new());
+    let mut lower: Vec<(&LayerSurface, Rectangle<i32, Logical>)> = Vec::new();
+    let mut upper: Vec<(&LayerSurface, Rectangle<i32, Logical>)> = Vec::new();
     for map in &maps {
         for layer in map.layers().rev() {
             let Some(geo) = map.layer_geometry(layer) else { continue };

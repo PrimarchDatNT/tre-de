@@ -124,10 +124,10 @@ fn connector_connected(state: &mut Comp, connector: connector::Info, crtc: crtc:
         d.name().to_string_lossy().to_lowercase().contains("nvidia")
             || d.description().to_string_lossy().to_lowercase().contains("nvidia")
     });
-    if nvidia {
-        if let Some(p) = planes.as_mut() {
-            p.overlay.clear();
-        }
+    if nvidia
+        && let Some(p) = planes.as_mut()
+    {
+        p.overlay.clear();
     }
     let hz = |m: &WlMode| format!("{}×{} @ {:.2} Hz", m.size.w, m.size.h, m.refresh as f64 / 1000.0);
     let mut drm = None;

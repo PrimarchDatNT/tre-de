@@ -475,11 +475,11 @@ fn status_icons(sys: &System) -> Vec<(&'static str, Rgb, Option<String>)> {
         (Some(false), None) => icons.push((I_WIRED, DIM, None)),
         (None, None) => {}
     }
-    if let Some(bt) = &sys.bluetooth {
-        if bt.powered {
-            let color = if bt.connected().next().is_some() { accent() } else { FG };
-            icons.push((I_BT, color, None));
-        }
+    if let Some(bt) = &sys.bluetooth
+        && bt.powered
+    {
+        let color = if bt.connected().next().is_some() { accent() } else { FG };
+        icons.push((I_BT, color, None));
     }
     if let Some(a) = sys.audio {
         icons.push((volume_icon(a.volume, a.muted), if a.muted { DIM } else { FG }, None));
@@ -902,7 +902,7 @@ mod tests {
         assert_eq!(tab_layout(full, &t, Some(0), 0, false), TabLayout::Full);
         // Thiếu chút ít: bỏ PID, tên vẫn đủ dài; tab đang chọn vẫn đủ.
         let TabLayout::Shrunk(max) = tab_layout(full - 40.0, &t, Some(1), 0, false) else { panic!("phải rút gọn") };
-        assert!(max >= TITLE_MIN && max <= TITLE_MAX);
+        assert!((TITLE_MIN..=TITLE_MAX).contains(&max));
         let shrunk = total(t.iter().enumerate().map(|(i, x)| if i == 1 { full_w(x) } else { shrunk_w(x, max) }));
         assert!(shrunk <= full - 40.0);
         // Không đủ cả khi tên ngắn nhất: chỉ biểu tượng (trừ tab đang chọn).
@@ -1199,9 +1199,9 @@ mod tests {
                             }
                         }
                         let px = ui_kit::retained::PixelRect::cover(node.rect, scale, w, h);
-                        for (j, c) in canvas.pixels.chunks_exact(3).enumerate() {
+                        for (j, c) in canvas.pixels.as_chunks::<3>().0.iter().enumerate() {
                             let (x, y) = ((j as u32 % w) as i32, (j as u32 / w) as i32);
-                            assert!(px.contains(x, y) || c == PAGE, "{name}, tỉ lệ {scale}: {:?} vẽ ra ngoài vùng ở ({x}, {y})", node.props);
+                            assert!(px.contains(x, y) || *c == PAGE, "{name}, tỉ lệ {scale}: {:?} vẽ ra ngoài vùng ở ({x}, {y})", node.props);
                         }
                         i += 1;
                     }

@@ -265,7 +265,6 @@ pub fn draw(fonts: &mut Fonts, v: &View, width: u32, height: u32, scale: f32) ->
         p.canvas.fill_rect(plot.px0 + c as i32, ty, 1, (by - ty).max(0) as u32, FG);
     }
     readout(&mut p, fonts, v, plot, hover_col, on_system, refresh, h, w);
-    drop(p);
     Drawn { canvas, regions }
 }
 
@@ -414,6 +413,7 @@ fn bar(p: &mut Painter, plot: Plot, c: usize, frac: f32, y: f32, h: f32, color: 
     p.canvas.fill_rect(plot.px0 + c as i32, top, 1, (base - top).max(1) as u32, color);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn interval_chart(p: &mut Painter, f: &mut Fonts, cols: &[Column], plot: Plot, refresh: f32, y: f32, h: f32, x1: f32) {
     let max = refresh * 3.0;
     chart_bg(p, f, plot, y, h, x1, &[(1.0 / 3.0, format!("{refresh:.1} ms")), (2.0 / 3.0, format!("{:.1} ms", refresh * 2.0))]);
@@ -433,6 +433,7 @@ fn interval_chart(p: &mut Painter, f: &mut Fonts, cols: &[Column], plot: Plot, r
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn timing_chart(p: &mut Painter, f: &mut Fonts, cols: &[Column], plot: Plot, refresh: f32, y: f32, h: f32, x1: f32) {
     let max = refresh;
     chart_bg(p, f, plot, y, h, x1, &[(0.5, format!("{:.1} ms", refresh / 2.0)), (1.0, format!("{refresh:.1} ms"))]);
@@ -459,6 +460,7 @@ fn timing_chart(p: &mut Painter, f: &mut Fonts, cols: &[Column], plot: Plot, ref
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fps_chart(p: &mut Painter, f: &mut Fonts, v: &View, plot: Plot, refresh: f32, y: f32, h: f32, x1: f32) {
     let hz = 1000.0 / refresh;
     chart_bg(p, f, plot, y, h, x1, &[(1.0, format!("{hz:.0}"))]);

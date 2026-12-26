@@ -43,10 +43,10 @@ fn size_from_path(path: &Path) -> u32 {
     for comp in path.components().rev().skip(1) {
         let s = comp.as_os_str().to_string_lossy();
         let base = s.split('@').next().unwrap_or("");
-        if let Some((w, _)) = base.split_once('x') {
-            if let Ok(n) = w.parse() {
-                return n;
-            }
+        if let Some((w, _)) = base.split_once('x')
+            && let Ok(n) = w.parse()
+        {
+            return n;
         }
         if let Ok(n) = base.parse() {
             return n;
@@ -303,7 +303,7 @@ const SYMBOLIC_RGB: [u8; 3] = [0xed, 0xf0, 0xf5];
 
 /// Tô cả ảnh một màu, giữ nguyên độ trong suốt (ảnh đã nhân sẵn alpha).
 fn tint(icon: &mut Icon, rgb: [u8; 3]) {
-    for px in icon.rgba.chunks_exact_mut(4) {
+    for px in icon.rgba.as_chunks_mut::<4>().0 {
         let a = px[3] as u32;
         for i in 0..3 {
             px[i] = ((rgb[i] as u32 * a + 127) / 255) as u8;
@@ -337,8 +337,8 @@ pub fn decode_png(data: Vec<u8>) -> Option<Icon> {
     let (w, h) = (info.width, info.height);
     let rgba: Vec<u8> = match info.color_type {
         png::ColorType::Rgba => buf[..(w * h * 4) as usize].to_vec(),
-        png::ColorType::GrayscaleAlpha => buf[..(w * h * 2) as usize].chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
-        png::ColorType::Rgb => buf[..(w * h * 3) as usize].chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf[..(w * h * 2) as usize].as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Rgb => buf[..(w * h * 3) as usize].as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
         png::ColorType::Grayscale => buf[..(w * h) as usize].iter().flat_map(|g| [*g, *g, *g, 255]).collect(),
         png::ColorType::Indexed => return None,
     };

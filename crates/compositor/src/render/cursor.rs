@@ -61,10 +61,10 @@ impl Cursor {
                 images.insert(shape, found);
             }
         }
-        if !images.contains_key(&CursorShape::Default) {
+        images.entry(CursorShape::Default).or_insert_with(|| {
             eprintln!("Không nạp được theme con trỏ '{theme_name}', dùng mũi tên dự phòng.");
-            images.insert(CursorShape::Default, vec![fallback(size)]);
-        }
+            vec![fallback(size)]
+        });
         Self { images, size }
     }
 

@@ -68,7 +68,7 @@ fn edge_pixel(px: &[u8], x: f32, y: f32, w: f32, h: f32, r: f32, bw: f32, border
 
 /// Đặt ảnh BGRA đã nhân độ trong suốt (như [`rounded_argb`] trả về) rộng `w` lên `out` tại (x0, y0).
 pub fn blend_premultiplied(out: &mut Canvas, argb: &[u8], w: u32, x0: u32, y0: u32) {
-    for (i, px) in argb.chunks_exact(4).enumerate() {
+    for (i, px) in argb.as_chunks::<4>().0.iter().enumerate() {
         let (x, y) = (i as u32 % w + x0, i as u32 / w + y0);
         let o = ((y * out.width + x) * 3) as usize;
         let a = px[3] as f32 / 255.0;
@@ -87,7 +87,7 @@ mod tests {
         let (w, h) = (c.width as f32, c.height as f32);
         let (r, bw) = (radius * scale, scale.round().max(1.0));
         let mut out = Vec::new();
-        for (i, px) in c.pixels.chunks_exact(3).enumerate() {
+        for (i, px) in c.pixels.as_chunks::<3>().0.iter().enumerate() {
             let (x, y) = ((i as u32 % c.width) as f32 + 0.5, (i as u32 / c.width) as f32 + 0.5);
             out.extend_from_slice(&edge_pixel(px, x, y, w, h, r, bw, border));
         }

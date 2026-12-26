@@ -747,6 +747,7 @@ impl Canvas {
     }
 
     /// Vẽ một dòng chữ, đường chân chữ tại `baseline`. Trả về bề rộng đã vẽ.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_text(
         &mut self,
         font: &Font,
@@ -1194,7 +1195,7 @@ fn rasterize(cmds: &[Command], darken: f32, aa: Antialias) -> Option<GlyphMask> 
     // zeno ghi 4 byte mỗi điểm ảnh: độ phủ ở phần trái, giữa, phải của điểm ảnh, và một byte bỏ
     // trống. Màn RGB thì đó là kênh R, G, B; màn BGR thì đỏ nằm bên phải.
     let bgr = aa == Antialias::LcdBgr;
-    let data = cover.chunks_exact(4).flat_map(|p| if bgr { [p[2], p[1], p[0]] } else { [p[0], p[1], p[2]] }).collect();
+    let data = cover.as_chunks::<4>().0.iter().flat_map(|p| if bgr { [p[2], p[1], p[0]] } else { [p[0], p[1], p[2]] }).collect();
     Some(GlyphMask { left, top, width, height, rgb: true, data })
 }
 

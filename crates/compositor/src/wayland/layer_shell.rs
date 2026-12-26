@@ -88,10 +88,10 @@ impl Comp {
             let mut map = layer_map_for_output(&output);
             let changed = map.arrange();
             let layer = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL);
-            if !initial_sent {
-                if let Some(layer) = layer {
-                    layer.layer_surface().send_configure();
-                }
+            if !initial_sent
+                && let Some(layer) = layer
+            {
+                layer.layer_surface().send_configure();
             }
             (changed, layer.is_some_and(crate::render::elements::is_bar))
         };

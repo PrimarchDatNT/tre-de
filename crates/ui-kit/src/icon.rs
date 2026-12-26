@@ -19,7 +19,7 @@ impl Icon {
             return None;
         }
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for px in data.chunks_exact(4).take((w * h) as usize) {
+        for px in data.as_chunks::<4>().0.iter().take((w * h) as usize) {
             let (a, r, g, b) = (px[0] as u32, px[1] as u32, px[2] as u32, px[3] as u32);
             rgba.extend_from_slice(&[(r * a / 255) as u8, (g * a / 255) as u8, (b * a / 255) as u8, a as u8]);
         }
@@ -32,7 +32,7 @@ impl Icon {
             return None;
         }
         rgba.truncate((w * h * 4) as usize);
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             let a = px[3] as u32;
             for c in &mut px[..3] {
                 *c = (*c as u32 * a / 255) as u8;
@@ -116,7 +116,7 @@ mod tests {
         let icon = Icon { w: 4, h: 4, rgba: vec![255; 64] };
         let mut c = Canvas::new(4, 4, [0, 0, 0]);
         draw_icon(&mut c, &icon, 1, 1, 2);
-        assert_eq!(&c.pixels[((1 * 4 + 1) * 3) as usize..][..3], &[255, 255, 255]);
+        assert_eq!(&c.pixels[((c.width + 1) * 3) as usize..][..3], &[255, 255, 255]);
         assert_eq!(&c.pixels[0..3], &[0, 0, 0]);
         draw_icon_faded(&mut c, &icon, 0, 0, 1, 0.0);
         assert_eq!(&c.pixels[0..3], &[0, 0, 0], "trong suốt hẳn thì không vẽ");

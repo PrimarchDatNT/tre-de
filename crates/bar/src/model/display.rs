@@ -57,7 +57,7 @@ pub fn resolutions(output: &OutputInfo) -> Vec<Resolution> {
         // 60.000 và 59.999 Hz là một với người dùng.
         r.rates.dedup_by(|a, b| (*a - *b).abs() < 5);
     }
-    list.sort_by(|a, b| (b.width * b.height, b.width).cmp(&(a.width * a.height, a.width)));
+    list.sort_by_key(|r| std::cmp::Reverse((r.width * r.height, r.width)));
     let mut kept: Vec<Resolution> = Vec::new();
     for r in list {
         if kept.len() < MAX_RESOLUTIONS || r.current || r.preferred {
@@ -159,7 +159,7 @@ pub fn summary(outputs: &[OutputInfo]) -> String {
             match mode(many) {
                 Mode::Extend => format!("Extend · {} displays", on),
                 Mode::Mirror => format!("Mirror · {} displays", on),
-                Mode::OnlyPrimary | Mode::OnlyExternal => format!("1 display"),
+                Mode::OnlyPrimary | Mode::OnlyExternal => "1 display".to_string(),
             }
         }
     }

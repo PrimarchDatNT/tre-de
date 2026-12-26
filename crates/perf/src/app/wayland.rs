@@ -95,10 +95,10 @@ impl SeatHandler for Perf {
         if capability == Capability::Pointer {
             self.pointer = None;
         }
-        if capability == Capability::Keyboard {
-            if let Some(k) = self.keyboard.take() {
-                k.release();
-            }
+        if capability == Capability::Keyboard
+            && let Some(k) = self.keyboard.take()
+        {
+            k.release();
         }
     }
 

@@ -434,10 +434,10 @@ pub fn init_udev(event_loop: &mut EventLoop<'static, LoopData>, data: &mut LoopD
     event_loop
         .handle()
         .insert_source(udev, move |event, _, data| {
-            if let UdevEvent::Changed { device_id } = event {
-                if device_id == card.dev_id() {
-                    connectors::scan_connectors(&mut data.state);
-                }
+            if let UdevEvent::Changed { device_id } = event
+                && device_id == card.dev_id()
+            {
+                connectors::scan_connectors(&mut data.state);
             }
         })
         .map_err(|e| e.error)?;

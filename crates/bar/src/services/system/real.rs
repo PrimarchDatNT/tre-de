@@ -78,10 +78,10 @@ pub struct Real {
 
 impl SystemBackend for Real {
     fn read(&mut self) -> System {
-        if let Some(child) = self.bt_scan.as_mut() {
-            if !matches!(child.try_wait(), Ok(None)) {
-                self.bt_scan = None;
-            }
+        if let Some(child) = self.bt_scan.as_mut()
+            && !matches!(child.try_wait(), Ok(None))
+        {
+            self.bt_scan = None;
         }
         let net = parse::parse_nmcli_devices(&output("nmcli", &["-t", "-f", "TYPE,STATE", "device"]).unwrap_or_default());
         System {

@@ -291,13 +291,13 @@ impl Bar {
         self.clip.history.clear();
         self.clip.save();
         let kept = self.clip.source.as_ref().is_some_and(|(_, e)| self.clip.history.items.iter().any(|h| h.content == e.content));
-        if !kept {
-            if let Some((source, _)) = self.clip.source.take() {
-                if let Some(device) = &self.clip.device {
-                    device.set_selection(None);
-                }
-                source.destroy();
+        if !kept
+            && let Some((source, _)) = self.clip.source.take()
+        {
+            if let Some(device) = &self.clip.device {
+                device.set_selection(None);
             }
+            source.destroy();
         }
         self.ui.clip_selected = 0;
         self.ui.clip_scroll = 0;
@@ -364,10 +364,10 @@ impl Bar {
         }
         if let Some(i) = self.clip.history.set_text(ed.index, ed.text) {
             self.clip.save();
-            if i == 0 {
-                if let Some(entry) = self.clip.history.items.first().cloned() {
-                    self.clip_offer(entry);
-                }
+            if i == 0
+                && let Some(entry) = self.clip.history.items.first().cloned()
+            {
+                self.clip_offer(entry);
             }
             let pos = self.clip_results().iter().position(|&x| x == i).unwrap_or(0);
             let len = self.clip_results().len();

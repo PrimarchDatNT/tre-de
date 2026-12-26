@@ -142,7 +142,7 @@ pub fn accent_from_config(text: &str) -> Option<Rgb> {
             let (k, v) = l.split_once('=')?;
             (k.trim() == "accent").then(|| parse_hex(v)).flatten()
         })
-        .last()
+        .next_back()
 }
 
 /// Đặt màu nhấn theo `~/.config/tre/config` (lúc chương trình mở). Không có thì giữ mặc định.

@@ -87,7 +87,8 @@ impl Bar {
                 }
             }
             PointerEventKind::Axis { vertical, .. } => {
-                if self.menu_wheel(&vertical) {
+                let scrolled = self.menu_wheel(&vertical);
+                if scrolled {
                     self.menu.hover = self.menu.row_at(y);
                 }
             }

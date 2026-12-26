@@ -73,10 +73,10 @@ impl Switcher {
 
     /// Thả Alt: kết thúc lượt, cửa sổ đang chọn thành cửa sổ dùng gần nhất.
     pub fn finish(&mut self, current: Option<WinId>) {
-        if self.run.take().is_some() {
-            if let Some(id) = current {
-                self.promote(id);
-            }
+        if self.run.take().is_some()
+            && let Some(id) = current
+        {
+            self.promote(id);
         }
     }
 

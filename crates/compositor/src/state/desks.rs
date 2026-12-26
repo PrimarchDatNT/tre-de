@@ -162,10 +162,10 @@ impl<W> Desks<W> {
         for (name, area) in self.side_areas.clone() {
             // Màn hình phụ đổi chỗ (đổi màn hình chính, đổi độ phân giải màn hình bên trái): cửa sổ
             // của nó dời theo.
-            if let (Some(from), Some(set)) = (old.get(&name), self.sides.get_mut(&name)) {
-                if (from.x, from.y) != (area.x, area.y) {
-                    set.translate_all(area.x - from.x, area.y - from.y);
-                }
+            if let (Some(from), Some(set)) = (old.get(&name), self.sides.get_mut(&name))
+                && (from.x, from.y) != (area.x, area.y)
+            {
+                set.translate_all(area.x - from.x, area.y - from.y);
             }
             let back: Vec<WinId> = self.exiled.iter().filter(|(_, (s, _))| *s == name).map(|(id, _)| *id).collect();
             for id in back {
@@ -544,10 +544,10 @@ impl<W> Desks<W> {
     fn side_focused(&self) -> Option<WinId> {
         let name = self.side_focus.as_deref()?;
         let f = self.sides.get(name)?;
-        if self.popup_focus {
-            if let Some(id) = self.popups.focused() {
-                return Some(id);
-            }
+        if self.popup_focus
+            && let Some(id) = self.popups.focused()
+        {
+            return Some(id);
         }
         self.side_fullscreen(name).or_else(|| f.focused())
     }
@@ -562,10 +562,10 @@ impl<W> Desks<W> {
         if let Some(id) = self.shown_fullscreen() {
             return Some(id);
         }
-        if self.popup_focus {
-            if let Some(id) = self.popups.focused() {
-                return Some(id);
-            }
+        if self.popup_focus
+            && let Some(id) = self.popups.focused()
+        {
+            return Some(id);
         }
         self.desk_focused()
     }

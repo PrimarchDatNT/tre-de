@@ -50,16 +50,16 @@ impl Fake {
                 }
             }
             Action::ScanBluetooth => {
-                if let Some(b) = s.bluetooth.as_mut() {
-                    if !b.devices.iter().any(|d| d.name == "Loa JBL Flip") {
-                        b.devices.push(BtDevice {
-                            mac: "AA:BB:CC:DD:EE:09".into(),
-                            name: "Loa JBL Flip".into(),
-                            icon: "audio-card".into(),
-                            paired: false,
-                            connected: false,
-                        });
-                    }
+                if let Some(b) = s.bluetooth.as_mut()
+                    && !b.devices.iter().any(|d| d.name == "Loa JBL Flip")
+                {
+                    b.devices.push(BtDevice {
+                        mac: "AA:BB:CC:DD:EE:09".into(),
+                        name: "Loa JBL Flip".into(),
+                        icon: "audio-card".into(),
+                        paired: false,
+                        connected: false,
+                    });
                 }
             }
             Action::ConnectBt(mac) | Action::PairBt(mac) => {

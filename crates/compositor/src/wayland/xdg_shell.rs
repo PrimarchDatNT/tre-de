@@ -346,11 +346,11 @@ impl Comp {
         }
 
         self.popups.commit(surface);
-        if let Some(PopupKind::Xdg(xdg)) = self.popups.find_popup(surface) {
-            if !xdg.is_initial_configure_sent() {
-                // Configure đầu tiên luôn được phép nên không thể lỗi.
-                xdg.send_configure().expect("configure đầu tiên của popup");
-            }
+        if let Some(PopupKind::Xdg(xdg)) = self.popups.find_popup(surface)
+            && !xdg.is_initial_configure_sent()
+        {
+            // Configure đầu tiên luôn được phép nên không thể lỗi.
+            xdg.send_configure().expect("configure đầu tiên của popup");
         }
     }
 

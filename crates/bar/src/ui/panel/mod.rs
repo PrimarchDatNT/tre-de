@@ -114,7 +114,8 @@ pub enum ClipView {
     Edit,
 }
 
-/// Nút nguồn.
+/// Nút nguồn. `PowerOff` cùng tên với `Action::PowerOff`.
+#[allow(clippy::enum_variant_names)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Power {
     Lock,

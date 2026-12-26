@@ -209,10 +209,10 @@ impl Comp {
     /// Kết thúc kéo (thả chuột, hoặc bị huỷ khi khoá màn hình). Chạy trong lúc Smithay giữ khoá
     /// của chuột, nên chỉ hẹn xếp lại.
     fn end_grab(&mut self) {
-        if let Some(id) = self.resizing.take() {
-            if let Some(f) = self.desks.float_of_mut(id) {
-                f.end_resize(id);
-            }
+        if let Some(id) = self.resizing.take()
+            && let Some(f) = self.desks.float_of_mut(id)
+        {
+            f.end_resize(id);
         }
         // Thả cửa sổ đang kéo ở Desktop 2 vào chỗ đang xem trước.
         if let Some((id, drop)) = self.tile_drop.take() {

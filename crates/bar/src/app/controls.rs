@@ -177,12 +177,12 @@ impl Bar {
             }
             PointerEventKind::Axis { vertical, horizontal, .. } => {
                 // Cuộn chuột trên biểu tượng app: chuyển cho app (ví dụ đổi âm lượng).
-                if let Some(Hit::Tray(i)) = bar_ui::hit_test(&self.regions, x, y) {
-                    if let Some(item) = self.tray_items.get(i) {
-                        let amount = [vertical, horizontal].map(|a| axis_amount(a.value120, a.discrete, a.absolute));
-                        for (delta, horizontal) in self.tray_scroll.add(&item.key, amount) {
-                            self.tray.send(TrayAction::Scroll { key: item.key.clone(), delta, horizontal });
-                        }
+                if let Some(Hit::Tray(i)) = bar_ui::hit_test(&self.regions, x, y)
+                    && let Some(item) = self.tray_items.get(i)
+                {
+                    let amount = [vertical, horizontal].map(|a| axis_amount(a.value120, a.discrete, a.absolute));
+                    for (delta, horizontal) in self.tray_scroll.add(&item.key, amount) {
+                        self.tray.send(TrayAction::Scroll { key: item.key.clone(), delta, horizontal });
                     }
                 }
             }
@@ -238,7 +238,8 @@ impl Bar {
             }
             PointerEventKind::Release { button: BTN_LEFT, .. } => view.slider = None,
             PointerEventKind::Axis { vertical, .. } if self.ui.page == Page::Clipboard => {
-                if self.clip_wheel(&vertical) {
+                let scrolled = self.clip_wheel(&vertical);
+                if scrolled {
                     // Vẽ ngay để biết dòng nào giờ nằm dưới con trỏ.
                     self.render_panel();
                     if let Some(view) = self.panel.as_ref() {
@@ -525,17 +526,17 @@ impl Bar {
         self.startup_done(Part::System);
         // Vừa bấm phím âm lượng / độ sáng: mức đọc được lúc này có thể là mức trước khi đổi.
         if self.media_hold.is_some_and(|t| Instant::now() < t) {
-            system.audio = self.system.audio.clone();
+            system.audio = self.system.audio;
             system.mic_muted = self.system.mic_muted;
             system.brightness = self.system.brightness;
             system.backlight_max = self.system.backlight_max;
         }
         // Mạng đang nhập mật khẩu vừa kết nối được: thôi hiện ô nhập.
-        if let Some((ssid, _)) = &self.ui.password {
-            if system.wifi.as_ref().and_then(|w| w.active()).is_some_and(|n| n.ssid == *ssid) {
-                self.ui.password = None;
-                wipe_string(&mut self.password);
-            }
+        if let Some((ssid, _)) = &self.ui.password
+            && system.wifi.as_ref().and_then(|w| w.active()).is_some_and(|n| n.ssid == *ssid)
+        {
+            self.ui.password = None;
+            wipe_string(&mut self.password);
         }
         self.system = system;
     }
@@ -545,12 +546,12 @@ impl Bar {
             TrayUpdate::Items(items) => {
                 self.startup_done(Part::Tray);
                 // App đang xem menu vừa thoát: về trang chính.
-                if let Some(key) = &self.ui.tray_key {
-                    if !items.iter().any(|t| t.key == *key) {
-                        self.ui.page = Page::Main;
-                        self.ui.tray_key = None;
-                        self.tray_menu = None;
-                    }
+                if let Some(key) = &self.ui.tray_key
+                    && !items.iter().any(|t| t.key == *key)
+                {
+                    self.ui.page = Page::Main;
+                    self.ui.tray_key = None;
+                    self.tray_menu = None;
                 }
                 self.tray_items = items;
             }

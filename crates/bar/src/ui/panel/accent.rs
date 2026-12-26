@@ -188,7 +188,7 @@ pub(super) fn field(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, y:
     let ok = typed.is_some();
     let (abg, afg) = match (ok, p.hovered(apply_hit)) {
         (true, false) => (
-            typed.map_or(accent(), |c| c),
+            typed.unwrap_or(accent()),
             typed.map_or(on_accent(), on_color),
         ),
         (true, true) => (FG, SURFACE),

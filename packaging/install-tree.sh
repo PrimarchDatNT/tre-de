@@ -48,6 +48,8 @@ install -Dm644 packaging/tre.desktop "$pkgdir/usr/share/wayland-sessions/tre.des
 # Biểu tượng TRE (Icon=tre): bản màu và bản một màu để theme tự tô.
 install -Dm644 packaging/icons/tre.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/tre.svg"
 install -Dm644 packaging/icons/tre-symbolic.svg "$pkgdir/usr/share/icons/hicolor/symbolic/apps/tre-symbolic.svg"
+# Biểu tượng tre-taskman (Icon=tre-taskman): biểu đồ vùng xếp lớp, riêng với tre-perf (utilities-system-monitor).
+install -Dm644 packaging/icons/tre-taskman.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/tre-taskman.svg"
 install -Dm644 packaging/tre-session.target "$pkgdir/usr/lib/systemd/user/tre-session.target"
 install -Dm644 packaging/mako.conf "$pkgdir/usr/share/tre/mako.conf"
 # "Mở bằng…", in… của KDE; hộp chọn tệp của tre-portal (xdg-desktop-portal chọn cổng theo tên phiên).

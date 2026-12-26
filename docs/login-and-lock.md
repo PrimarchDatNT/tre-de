@@ -7,8 +7,9 @@
 ## Màn hình đăng nhập TRE (tuỳ chọn)
 
 Thay Plasma Login, SDDM… bằng màn hình đăng nhập của TRE, chạy trên greetd: hiện sau vài giây kể cả trên ổ
-cứng quay (Plasma Login mất khoảng 30 giây vì phải nạp KWin, Plasma, PipeWire), giao diện giống màn khoá, thêm
-biểu tượng TRE phía trên đồng hồ (màn hình quá thấp thì bỏ).
+cứng quay (Plasma Login mất khoảng 30 giây vì phải nạp KWin, Plasma, PipeWire), giao diện giống màn khoá. Biểu
+tượng TRE ba sắc xanh nằm trong ô chọn phiên ở góc dưới bên trái khi phiên sẽ mở là TRE; phiên khác (Plasma…)
+có biểu tượng màn hình.
 
 ```sh
 sudo pacman -S greetd
@@ -46,20 +47,19 @@ Gỡ gói `tre-desktop` khi màn hình đăng nhập TRE đang bật thì gói t
 trước không cần greetd: `tre-greeter --preview dn.png [--state
 idle|typing|checking|finger|empty|wrong|problem|confirm]`, `tre-greeter --list` (người dùng, phiên sẽ hiện).
 
-### Nền và biểu tượng riêng, từ lúc bật máy tới lúc đăng nhập
+### Nền riêng, từ lúc bật máy tới lúc đăng nhập
 
-Mặc định màn hình đăng nhập có nền xám `#1d1d1d` và biểu tượng TRE ba sắc xanh. Đổi cho cả máy bằng file
-`/etc/tre/greeter.conf` (gói không cài file này; ai cũng đọc được, root ghi):
+Mặc định màn hình đăng nhập có nền xám `#1d1d1d`. Đổi cho cả máy bằng file `/etc/tre/greeter.conf` (gói không
+cài file này; ai cũng đọc được, root ghi):
 
 ```sh
 background = 080808   # nền, chỉ nhận màu tối vì chữ là chữ sáng
-logo = ffffff         # tô biểu tượng một màu
 ```
 
-Có dòng `logo` thì biểu tượng to hơn (96 thay vì 56 px) và cùng khối đăng nhập nằm giữa màn hình; nó đứng ngay
-trên đồng hồ chứ không ở chính giữa, vì chỗ đó là đồng hồ và ô mật khẩu. Compositor cũng đọc file này để tô nền
-trước khi màn hình đăng nhập kịp vẽ. Thiếu file hay dòng nào sai thì mục đó như mặc định, lý do ghi trong
-`greeter.log`. Xem trước: `tre-greeter --preview dn.png --config greeter.conf`.
+Compositor cũng đọc file này để tô nền trước khi màn hình đăng nhập kịp vẽ. Thiếu file hay dòng nào sai thì mục
+đó như mặc định, lý do ghi trong `greeter.log`. Xem trước: `tre-greeter --preview dn.png --config greeter.conf`.
+Dòng `logo` của 0.71.3 (biểu tượng to, tô một màu phía trên đồng hồ) đã bỏ từ 0.71.4: còn trong file thì chỉ bị
+báo là dòng sai, nền vẫn đúng.
 
 Màn hình lúc bật máy (Plymouth) có theme cùng kiểu trong `packaging/plymouth/tre`: nền `#080808`, biểu tượng trắng
 đứng yên chính giữa, chỉ hiện chữ khi ổ mã hoá hỏi mật khẩu hay fsck báo. Gói không kèm theme này, cài tay:

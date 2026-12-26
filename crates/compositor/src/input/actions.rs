@@ -8,11 +8,13 @@ use crate::ports::ProcessLauncher;
 use crate::state::Comp;
 use crate::state::desks::Desk;
 
-/// Mở Spectacle (trình chụp màn hình của KDE) với tham số `args` (`-r` vùng, `-f` cả màn hình,
-/// `-a` cửa sổ đang chọn). Spectacle chụp qua dịch vụ D-Bus của compositor (`services::screenshot`).
-fn spawn_spectacle(launcher: &mut dyn ProcessLauncher, args: &[&str]) {
+/// Chụp màn hình: mở Spectacle (trình chụp màn hình của KDE) với tham số `args` (`-r` vùng, `-f` cả
+/// màn hình, `-a` cửa sổ đang chọn); Spectacle chụp qua dịch vụ D-Bus của compositor
+/// (`services::screenshot`). Máy không có Spectacle (Debian cài GNOME) thì TRE tự chụp và lưu PNG
+/// (`services::screenshot::save`).
+fn screenshot(launcher: &mut dyn ProcessLauncher, args: &[&str]) {
     if !platform::path::program_exists("spectacle") {
-        eprintln!("Chưa cài spectacle (trình chụp màn hình của KDE): sudo pacman -S spectacle");
+        crate::services::screenshot::save(args);
         return;
     }
     if let Err(e) = launcher.spawn(std::process::Command::new("spectacle").args(args)) {
@@ -46,7 +48,8 @@ fn open_terminal(launcher: &mut dyn ProcessLauncher, configured: Option<&str>, e
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| crate::domain::apps::kde_terminal(&t));
     let env = std::env::var("TERMINAL").ok();
-    let candidates = crate::domain::apps::terminal_candidates(configured, env.as_deref(), kde.as_deref());
+    let fallbacks = crate::domain::apps::fallback_terminals(platform::distro::family(), &platform::host::installed());
+    let candidates = crate::domain::apps::terminal_candidates(configured, env.as_deref(), kde.as_deref(), &fallbacks);
     let opened = spawn_first_terminal(launcher, &candidates, extra, platform::path::program_exists);
     if opened.is_none() {
         eprintln!("Không mở được terminal nào. Đặt `terminal = …` trong cấu hình hoặc cài tre-term/konsole.");
@@ -67,7 +70,8 @@ fn spawn_first_terminal(
         if !exists(&prog) {
             continue;
         }
-        if let Ok(pid) = launcher.spawn(std::process::Command::new(&prog).args(&args).args(extra)) {
+        let extra = crate::domain::apps::exec_args(&prog, extra);
+        if let Ok(pid) = launcher.spawn(std::process::Command::new(&prog).args(&args).args(&extra)) {
             return Some((pid, prog));
         }
     }
@@ -109,7 +113,7 @@ impl Comp {
                 self.open_taskman();
                 return;
             }
-            Action::Screenshot(args) => spawn_spectacle(&mut *self.launcher, args),
+            Action::Screenshot(args) => screenshot(&mut *self.launcher, args),
             Action::Close => {
                 // Chỉ xin app đóng; cửa sổ bị bỏ khỏi bố cục khi app thật sự huỷ nó.
                 if let Some(t) = self.desks.focused().and_then(|id| self.desks.window(id)).and_then(|w| w.toplevel()) {
@@ -239,6 +243,11 @@ mod tests {
         assert!(spawn_first_terminal(&mut fake, &candidates, &[], installed).is_some());
         assert_eq!(fake.spawned[0].program, "foot");
         assert!(spawn_first_terminal(&mut FakeLauncher::default(), &candidates, &[], |_| false).is_none());
+        // GNOME Terminal chạy lệnh sau `--`.
+        let mut fake = FakeLauncher::default();
+        let gnome: Vec<String> = vec!["gnome-terminal".into()];
+        spawn_first_terminal(&mut fake, &gnome, &["-e", "htop"], |_| true).unwrap();
+        assert_eq!(fake.spawned[0].args, ["--", "htop"]);
     }
 
     #[test]

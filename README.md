@@ -51,9 +51,8 @@ hoặc bằng dòng `desktop-tabs = edge` trong [file cấu hình](docs/config.m
 </tr>
 </table>
 
-Giao diện dùng bảng màu "Materia Manjaro" (giống Ghostty). Chữ dùng font chung đã chọn trong KDE
-(System Settings → Text & Fonts, ví dụ Noto Sans Medium), giống mọi app KDE; chưa chọn thì dùng Google
-Sans (giấy phép OFL, gói của distro cài kèm). Biểu tượng lấy từ bộ [Lucide](https://lucide.dev)
+Giao diện dùng bảng màu "Materia Manjaro" (giống Ghostty). Chữ dùng Google Sans (giấy phép OFL, gói
+của distro cài kèm), không theo font của KDE hay desktop khác: chữ của TRE giống nhau trên mọi máy. Biểu tượng lấy từ bộ [Lucide](https://lucide.dev)
 (font `lucide.ttf`, giấy phép ISC, gói của distro cài kèm). Chữ trên giao diện bằng tiếng Anh (tài liệu
 và chú thích trong code vẫn tiếng Việt).
 
@@ -67,7 +66,8 @@ makepkg -si
 
 Cài xong, màn hình đăng nhập có thêm phiên **TRE**; hệ thống đang có giữ nguyên. Thử trước mà không đăng
 xuất: mở terminal và chạy `tre`, compositor chạy lồng trong một cửa sổ. Gói dựng sẵn, gói nên cài thêm,
-NVIDIA: [Cài lên CachyOS / Arch](docs/install.md).
+NVIDIA: [Cài lên CachyOS / Arch](docs/install.md). Debian 13: [gói .deb](packaging/debian/README.md)
+(`packaging/debian/build-deb.sh`).
 
 ## Kiến trúc
 
@@ -84,6 +84,7 @@ Từng crate, từng tầng, đường đi của một khung hình: [Kiến trú
 | Dùng | |
 |---|---|
 | [Cài lên CachyOS / Arch](docs/install.md) | hai cách cài, thử an toàn, ananicy, NVIDIA, giấy phép font |
+| [Cài lên Debian 13](packaging/debian/README.md) | dựng gói .deb trong podman, khác gói Arch ở đâu, máy GNOME |
 | [Phím tắt](docs/shortcuts.md) | mọi phím tắt trong phiên |
 | [Ba desktop](docs/desktops.md) | luật chia ô, kéo thả, xếp nửa màn hình, cửa sổ nổi |
 | [Thanh bar, menu, bảng gộp](docs/bar.md) | tab, menu ứng dụng, chế độ không thanh bar, khay |

@@ -1,19 +1,27 @@
 //! Một thiết lập chữ cho cả phiên: chữ của TRE và chữ của mọi app khử răng cưa cùng một kiểu.
 //!
-//! Nguồn: thiết lập chữ của KDE (`kdeglobals`: `XftAntialias`, `XftSubPixel`, `XftHintStyle`, chỉnh
-//! ở System Settings → Text & Fonts). KDE chưa đặt gì thì theo cách xếp điểm con mà màn hình đầu tiên
-//! báo qua DRM (không báo thì R, G, B ngang, như terminal của Zed). Lúc vào phiên compositor chép
-//! thiết lập này sang chỗ từng loại app đọc:
+//! Nguồn duy nhất là lựa chọn của TRE: cách xếp điểm con mà màn hình đầu tiên báo qua DRM (không báo
+//! thì R, G, B ngang, như terminal của Zed), hinting nhẹ, làm dày nét bằng FreeType. TRE không đọc thiết
+//! lập chữ của KDE, GNOME hay XFCE: cùng một màn hình thì chữ ra giống nhau trên mọi máy (Arch có hay
+//! không có KDE, Debian, màn hình đăng nhập). Lúc vào phiên compositor chép thiết lập này sang chỗ từng
+//! loại app đọc:
 //!
 //! - chữ của TRE (thanh bar, thanh tiêu đề, màn khoá, màn đăng nhập): biến `TRE_TEXT_AA` và
 //!   `TRE_TEXT_HINT` mà `textrender` đọc ([`FontSettings::text_aa_env`], [`FontSettings::text_hint_env`]);
-//! - app Qt (konsole, Dolphin…), Chromium, Electron và mọi app đọc fontconfig: một tệp fontconfig
-//!   riêng của TRE ([`FontSettings::fontconfig_conf`]);
-//! - app GTK, Chromium, Electron (Brave, Slack, VS Code): gsettings `org.gnome.desktop.interface`
-//!   (portal Settings của phiên này đọc từ đó). Trong Plasma, Chromium dùng giao diện Qt nên đọc
-//!   thẳng thiết lập KDE; ở đây nó dùng GTK, nên thiếu bước này thì chữ bị khử răng cưa xám, mảnh
-//!   hơn bên KDE (đo được: 0 điểm ảnh viền màu thay vì vài nghìn);
-//! - app X11 (qua xwayland-satellite): tài nguyên Xft (`xrdb`), như Plasma làm lúc vào phiên.
+//! - app Qt (konsole, Dolphin…), Chromium, Electron và mọi app đọc fontconfig: luật fontconfig của TRE
+//!   ([`FontSettings::fontconfig_conf`], [`FontSettings::session_fontconfig`]);
+//! - app GTK, Chromium, Electron (Brave, Slack, VS Code): khoá `org.gnome.desktop.interface`
+//!   `font-antialiasing`, `font-rgba-order`, `font-hinting` (portal Settings của phiên đọc từ đó);
+//! - app X11 (qua xwayland-satellite): tài nguyên Xft (`xrdb`), theo X server của phiên.
+//!
+//! Hai cách chép cho app, theo [`AppScope`]:
+//!
+//! - Arch ([`AppScope::Account`], như trước): tệp `~/.config/fontconfig/conf.d/90-tre-text.conf` và
+//!   gsettings, nằm lại sau phiên;
+//! - distro khác ([`AppScope::Session`], thường là máy còn có GNOME, XFCE): chỉ trong phiên TRE, để phiên
+//!   GNOME, XFCE của cùng tài khoản không bị đổi chữ. fontconfig đọc tệp của phiên qua `FONTCONFIG_FILE`
+//!   (`$XDG_RUNTIME_DIR/tre/fonts.conf`: cấu hình của hệ thống rồi luật của TRE); app GTK đọc ba khoá qua
+//!   portal Settings của tre-portal ([`FontSettings::app_text`]), không ghi dconf.
 //!
 //! Ngoài ra FreeType làm dày nét chữ ([`FREETYPE_DEFAULT`]) để chữ của app đậm như chữ của TRE và
 //! của Zed.
@@ -33,9 +41,35 @@ pub const FREETYPE_ENV: &str = "FREETYPE_PROPERTIES";
 /// Qt đã dùng bộ hinting tự động với `hintslight`, nên chỉ cần bật làm dày nét.
 pub const FREETYPE_DEFAULT: &str = "autofitter:no-stem-darkening=0 autofitter:darkening-parameters=500,450,1000,450,1667,450,2333,0";
 
-/// Tên tệp fontconfig của TRE trong `~/.config/fontconfig/conf.d/` (fontconfig đọc thư mục này
-/// trước `~/.config/fontconfig/fonts.conf`, nên luật người dùng hay KDE ghi ở đó vẫn được ưu tiên).
+/// Tên tệp fontconfig của TRE trong `~/.config/fontconfig/conf.d/` ([`AppScope::Account`]; fontconfig đọc
+/// thư mục này trước `~/.config/fontconfig/fonts.conf`, nên luật người dùng ghi ở đó vẫn được ưu tiên).
 pub const FONTCONFIG_FILE: &str = "90-tre-text.conf";
+
+/// Biến môi trường chỉ tệp cấu hình chính của fontconfig ([`AppScope::Session`]).
+pub const FONTCONFIG_ENV: &str = "FONTCONFIG_FILE";
+/// Tệp cấu hình fontconfig của phiên, trong `$XDG_RUNTIME_DIR/tre` ([`AppScope::Session`]).
+pub const SESSION_FONTCONFIG: &str = "fonts.conf";
+/// Cấu hình fontconfig của hệ thống mà tệp của phiên đọc trước.
+pub const SYSTEM_FONTCONFIG: &str = "/etc/fonts/fonts.conf";
+
+/// Thiết lập chữ của TRE đến với app trong phiên bằng cách nào.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppScope {
+    /// Ghi vào cấu hình của tài khoản (tệp fontconfig trong `~/.config`, gsettings): cách của Arch.
+    Account,
+    /// Chỉ trong phiên TRE (`FONTCONFIG_FILE`, portal Settings): máy còn chạy desktop khác.
+    Session,
+}
+
+impl AppScope {
+    /// Arch giữ cách cũ; distro khác (Debian…) chỉ trong phiên.
+    pub fn for_family(family: platform::distro::Family) -> Self {
+        match family {
+            platform::distro::Family::Arch => AppScope::Account,
+            platform::distro::Family::Debian | platform::distro::Family::Other => AppScope::Session,
+        }
+    }
+}
 
 /// Cách xếp điểm con của một màn hình (DRM báo).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +82,7 @@ pub enum Subpixels {
     Unknown,
 }
 
-/// Thiết lập chữ, theo tên gsettings và Xft.
+/// Thiết lập chữ, theo tên gsettings và Xft. Chỉ dựng được từ màn hình ([`FontSettings::for_screen`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSettings {
     /// gsettings `font-antialiasing`: `none`, `grayscale`, `rgba`.
@@ -60,48 +94,8 @@ pub struct FontSettings {
 }
 
 impl FontSettings {
-    /// Thiết lập của phiên: của KDE (`kdeglobals`), KDE chưa đặt gì thì theo màn hình.
-    pub fn effective(kdeglobals: Option<&str>, screen: Subpixels) -> Self {
-        kdeglobals.and_then(Self::from_kdeglobals).unwrap_or_else(|| Self::for_screen(screen))
-    }
-
-    /// Đọc nhóm `[General]` của `kdeglobals`. `None` nếu KDE chưa đặt gì.
-    pub fn from_kdeglobals(text: &str) -> Option<Self> {
-        let (mut aa, mut sub, mut hint) = (None, None, None);
-        for e in platform::keyfile::entries(text).filter(|e| e.group == "General" && e.locale.is_none()) {
-            match e.key {
-                "XftAntialias" => aa = Some(e.value == "true"),
-                "XftSubPixel" => sub = Some(e.value.to_string()),
-                "XftHintStyle" => hint = Some(e.value.to_string()),
-                _ => {}
-            }
-        }
-        if aa.is_none() && sub.is_none() && hint.is_none() {
-            return None;
-        }
-        let order = match sub.as_deref() {
-            Some("bgr") => Some("bgr"),
-            Some("vrgb") => Some("vrgb"),
-            Some("vbgr") => Some("vbgr"),
-            Some("rgb") => Some("rgb"),
-            _ => None,
-        };
-        let antialiasing = match (aa, order) {
-            (Some(false), _) => "none",
-            (_, Some(_)) => "rgba",
-            _ => "grayscale",
-        };
-        let hinting = match hint.as_deref() {
-            Some("hintnone") => "none",
-            Some("hintmedium") => "medium",
-            Some("hintfull") => "full",
-            _ => "slight",
-        };
-        Some(Self { antialiasing, rgba_order: order.unwrap_or("rgb"), hinting })
-    }
-
-    /// Mặc định theo màn hình: khử răng cưa điểm con đúng thứ tự màn báo, hinting nhẹ (như mặc định
-    /// của fontconfig).
+    /// Thiết lập của TRE cho màn hình `screen`: khử răng cưa điểm con đúng thứ tự màn báo, hinting nhẹ
+    /// (như mặc định của fontconfig).
     pub fn for_screen(screen: Subpixels) -> Self {
         let rgba_order = match screen {
             Subpixels::HorizontalBgr => "bgr",
@@ -162,18 +156,48 @@ impl FontSettings {
 
     /// Tệp fontconfig ([`FONTCONFIG_FILE`]): cách khử răng cưa, thứ tự điểm con và hinting.
     pub fn fontconfig_conf(&self) -> String {
+        format!(
+            "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n\
+             <!-- TRE ghi lúc vào phiên, theo màn hình (thiết lập chữ của TRE). Đừng sửa tệp này: thêm luật\n     \
+             vào ~/.config/fontconfig/fonts.conf (fontconfig đọc tệp đó sau tệp này). -->\n\
+             <fontconfig>\n{}</fontconfig>\n",
+            self.fontconfig_match()
+        )
+    }
+
+    /// Tệp cấu hình chính của fontconfig cho phiên TRE ([`AppScope::Session`], biến
+    /// [`FONTCONFIG_ENV`]): cấu hình của hệ thống `system` (cả luật của người dùng mà nó đọc), luật của
+    /// TRE, rồi đọc lại `~/.config/fontconfig/fonts.conf` để luật riêng của người dùng vẫn thắng như ở
+    /// [`FontSettings::fontconfig_conf`]. Chỉ app mở trong phiên TRE đọc tệp này.
+    pub fn session_fontconfig(&self, system: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n\
+             <!-- TRE ghi lúc vào phiên (FONTCONFIG_FILE của phiên TRE), theo màn hình. Phiên khác không\n     \
+             đọc tệp này. -->\n\
+             <fontconfig>\n <include ignore_missing=\"yes\">{system}</include>\n{} \
+             <include ignore_missing=\"yes\" prefix=\"xdg\">fontconfig/fonts.conf</include>\n</fontconfig>\n",
+            self.fontconfig_match()
+        )
+    }
+
+    /// Luật `<match>` của TRE: cách khử răng cưa, thứ tự điểm con và hinting.
+    fn fontconfig_match(&self) -> String {
         let assign = |name: &str, value: String| format!("  <edit mode=\"assign\" name=\"{name}\">{value}</edit>\n");
         let mut edits = assign("antialias", format!("<bool>{}</bool>", self.antialiasing != "none"));
         edits += &assign("rgba", format!("<const>{}</const>", self.rgba()));
         edits += &assign("hinting", format!("<bool>{}</bool>", self.hinting != "none"));
         edits += &assign("hintstyle", format!("<const>{}</const>", self.hint_style()));
-        format!(
-            "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n\
-             <!-- TRE ghi lúc vào phiên, theo thiết lập chữ của KDE (System Settings → Text & Fonts); KDE\n     \
-             chưa đặt thì theo màn hình. Đừng sửa tệp này: đổi trong KDE, hoặc thêm luật vào\n     \
-             ~/.config/fontconfig/fonts.conf (fontconfig đọc tệp đó sau tệp này). -->\n\
-             <fontconfig>\n <match target=\"font\">\n{edits} </match>\n</fontconfig>\n"
-        )
+        format!(" <match target=\"font\">\n{edits} </match>\n")
+    }
+
+    /// Ba khoá chữ của `org.gnome.desktop.interface` cho portal Settings của tre-portal
+    /// ([`AppScope::Session`]), dạng [`platform::app_text`].
+    pub fn app_text(&self) -> String {
+        platform::app_text::render(&[
+            ("font-antialiasing", self.antialiasing),
+            ("font-rgba-order", self.rgba_order),
+            ("font-hinting", self.hinting),
+        ])
     }
 
     /// Thứ tự điểm con kiểu fontconfig, Xft (`none` khi không khử răng cưa điểm con).
@@ -197,10 +221,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_kde_subpixel_settings() {
-        let kde = "[General]\nXftAntialias=true\nXftHintStyle=hintslight\nXftSubPixel=rgb\nfont=Noto Sans,12\n[KDE]\nXftSubPixel=bgr\n";
-        let s = FontSettings::from_kdeglobals(kde).unwrap();
+    fn settings_come_from_the_screen_only() {
+        let s = FontSettings::for_screen(Subpixels::HorizontalRgb);
         assert_eq!(s, FontSettings { antialiasing: "rgba", rgba_order: "rgb", hinting: "slight" });
+        assert_eq!(FontSettings::for_screen(Subpixels::Unknown), s, "màn không báo: R, G, B ngang như Zed");
+        assert_eq!(FontSettings::for_screen(Subpixels::HorizontalBgr).rgba_order, "bgr");
+        assert_eq!(FontSettings::for_screen(Subpixels::VerticalBgr).rgba_order, "vbgr");
         assert!(s.gsettings_command().contains("gsettings set org.gnome.desktop.interface font-antialiasing 'rgba'"));
         assert!(s.xft_resources().contains("Xft.rgba: rgb\n"));
         assert!(s.xft_resources().contains("Xft.hintstyle: hintslight\n"));
@@ -209,37 +235,22 @@ mod tests {
     }
 
     #[test]
-    fn grayscale_none_and_missing() {
-        let gray = FontSettings::from_kdeglobals("[General]\nXftAntialias=true\nXftSubPixel=none\n").unwrap();
-        assert_eq!(gray.antialiasing, "grayscale");
+    fn grayscale_and_no_antialiasing_are_written_for_apps() {
+        let gray = FontSettings { antialiasing: "grayscale", rgba_order: "rgb", hinting: "none" };
         assert!(gray.xft_resources().contains("Xft.rgba: none"));
-        let off = FontSettings::from_kdeglobals("[General]\nXftAntialias=false\nXftHintStyle=hintfull\n").unwrap();
-        assert_eq!((off.antialiasing, off.hinting), ("none", "full"));
+        let off = FontSettings { antialiasing: "none", rgba_order: "rgb", hinting: "full" };
         assert!(off.xft_resources().contains("Xft.antialias: 0"));
-        assert_eq!(FontSettings::from_kdeglobals("[General]\nfont=Noto Sans\n"), None, "KDE chưa đặt gì");
-        assert_eq!(FontSettings::from_kdeglobals(""), None);
+        assert!(off.xft_resources().contains("Xft.hintstyle: hintfull"));
     }
 
     #[test]
-    fn kde_wins_over_the_screen() {
-        let kde_gray = "[General]\nXftSubPixel=none\n";
-        assert_eq!(FontSettings::effective(Some(kde_gray), Subpixels::HorizontalBgr).antialiasing, "grayscale");
-        // KDE chưa đặt (hoặc không có kdeglobals, như tài khoản của màn đăng nhập): theo màn hình.
-        assert_eq!(FontSettings::effective(Some("[General]\nfont=Noto Sans\n"), Subpixels::HorizontalBgr).rgba_order, "bgr");
-        assert_eq!(FontSettings::effective(None, Subpixels::Unknown), FontSettings::for_screen(Subpixels::HorizontalRgb));
-        assert_eq!(FontSettings::for_screen(Subpixels::VerticalBgr).rgba_order, "vbgr");
-    }
-
-    #[test]
-    fn tre_text_follows_the_same_choice() {
-        let tre = |kde: &str, screen| FontSettings::effective(Some(kde), screen).text_aa_env();
-        assert_eq!(tre("", Subpixels::HorizontalRgb), None, "mặc định của textrender");
-        assert_eq!(tre("", Subpixels::Unknown), None);
-        assert_eq!(tre("", Subpixels::HorizontalBgr), Some("bgr"));
-        assert_eq!(tre("", Subpixels::VerticalRgb), Some("gray"));
-        assert_eq!(tre("[General]\nXftSubPixel=rgb\n", Subpixels::HorizontalBgr), None, "KDE nói RGB");
-        assert_eq!(tre("[General]\nXftSubPixel=none\n", Subpixels::HorizontalRgb), Some("gray"), "KDE tắt điểm con");
-        assert_eq!(tre("[General]\nXftAntialias=false\n", Subpixels::HorizontalRgb), Some("gray"));
+    fn tre_text_follows_the_screen() {
+        let tre = |screen| FontSettings::for_screen(screen).text_aa_env();
+        assert_eq!(tre(Subpixels::HorizontalRgb), None, "mặc định của textrender");
+        assert_eq!(tre(Subpixels::Unknown), None);
+        assert_eq!(tre(Subpixels::HorizontalBgr), Some("bgr"));
+        assert_eq!(tre(Subpixels::VerticalRgb), Some("gray"));
+        assert_eq!(FontSettings { antialiasing: "grayscale", rgba_order: "rgb", hinting: "slight" }.text_aa_env(), Some("gray"));
         // textrender hiểu các giá trị này.
         for v in ["bgr", "gray"] {
             assert_ne!(textrender::Settings::parse(Some(v), None, None, None), textrender::Settings::RECOMMENDED);
@@ -247,17 +258,15 @@ mod tests {
     }
 
     #[test]
-    fn tre_text_hinting_follows_kde() {
-        let hint = |kde: &str| FontSettings::effective(Some(kde), Subpixels::HorizontalRgb).text_hint_env();
-        assert_eq!(hint(""), None, "KDE chưa đặt: hinting nhẹ, mặc định của textrender");
-        assert_eq!(hint("[General]\nXftHintStyle=hintslight\n"), None);
-        assert_eq!(hint("[General]\nXftHintStyle=hintnone\n"), Some("none"));
-        assert_eq!(hint("[General]\nXftHintStyle=hintmedium\n"), Some("full"));
-        assert_eq!(hint("[General]\nXftHintStyle=hintfull\n"), Some("full"));
-        // textrender hiểu các giá trị này; hintslight của KDE ra đúng kiểu mặc định.
+    fn tre_text_hinting_is_slight() {
+        assert_eq!(FontSettings::for_screen(Subpixels::Unknown).hinting, "slight");
+        assert_eq!(FontSettings::for_screen(Subpixels::HorizontalBgr).text_hint_env(), None, "hinting nhẹ, mặc định của textrender");
+        let hint = |hinting| FontSettings { antialiasing: "rgba", rgba_order: "rgb", hinting }.text_hint_env();
+        assert_eq!(hint("none"), Some("none"));
+        assert_eq!(hint("medium"), Some("full"));
+        // textrender hiểu các giá trị này.
         assert_eq!(textrender::Settings::parse(None, None, None, Some("full")), textrender::Settings::ZED_LCD);
         assert_eq!(textrender::Settings::parse(None, None, None, Some("none")).hinting, textrender::Hinting::None);
-        assert_eq!(FontSettings::for_screen(Subpixels::Unknown).hinting, "slight");
     }
 
     #[test]
@@ -267,11 +276,39 @@ mod tests {
         assert!(rgb.contains("<edit mode=\"assign\" name=\"rgba\"><const>rgb</const></edit>"));
         assert!(rgb.contains("name=\"antialias\"><bool>true</bool>"));
         assert!(rgb.contains("name=\"hintstyle\"><const>hintslight</const>"));
+        assert!(!rgb.contains("<include"), "tệp trong conf.d chỉ có luật");
         assert!(rgb.trim_end().ends_with("</fontconfig>"));
-        let gray = FontSettings::from_kdeglobals("[General]\nXftSubPixel=none\nXftHintStyle=hintnone\n").unwrap().fontconfig_conf();
+        let gray = FontSettings { antialiasing: "grayscale", rgba_order: "rgb", hinting: "none" }.fontconfig_conf();
         assert!(gray.contains("<const>none</const>") && gray.contains("name=\"hinting\"><bool>false</bool>"));
-        let off = FontSettings::from_kdeglobals("[General]\nXftAntialias=false\n").unwrap().fontconfig_conf();
+        let off = FontSettings { antialiasing: "none", rgba_order: "rgb", hinting: "slight" }.fontconfig_conf();
         assert!(off.contains("name=\"antialias\"><bool>false</bool>"));
+    }
+
+    #[test]
+    fn session_fontconfig_reads_the_system_first_and_the_user_last() {
+        let s = FontSettings::for_screen(Subpixels::HorizontalBgr);
+        let conf = s.session_fontconfig(SYSTEM_FONTCONFIG);
+        let system = conf.find("<include ignore_missing=\"yes\">/etc/fonts/fonts.conf</include>").unwrap();
+        let rules = conf.find("<const>bgr</const>").unwrap();
+        let user = conf.find("prefix=\"xdg\">fontconfig/fonts.conf</include>").unwrap();
+        assert!(system < rules && rules < user, "hệ thống, luật của TRE, rồi luật riêng của người dùng");
+        assert_eq!(conf.matches("<match").count(), 1);
+        assert!(conf.trim_end().ends_with("</fontconfig>"));
+    }
+
+    #[test]
+    fn app_text_has_the_three_gsettings_keys() {
+        let text = FontSettings::for_screen(Subpixels::HorizontalBgr).app_text();
+        let keys = platform::app_text::parse(&text);
+        assert_eq!(keys, [("font-antialiasing", "rgba"), ("font-rgba-order", "bgr"), ("font-hinting", "slight")]);
+    }
+
+    #[test]
+    fn only_arch_writes_into_the_account() {
+        use platform::distro::Family;
+        assert_eq!(AppScope::for_family(Family::Arch), AppScope::Account);
+        assert_eq!(AppScope::for_family(Family::Debian), AppScope::Session);
+        assert_eq!(AppScope::for_family(Family::Other), AppScope::Session);
     }
 
     #[test]

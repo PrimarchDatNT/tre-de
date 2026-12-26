@@ -93,6 +93,16 @@ pub fn app_state_dir() -> Option<PathBuf> {
     state_home().map(|s| app_dir_in(&s))
 }
 
+/// Thư mục chạy của TRE trong phiên: `$XDG_RUNTIME_DIR/tre` (mất khi người dùng không còn phiên nào).
+pub fn app_runtime_dir() -> Option<PathBuf> {
+    app_runtime_dir_from(env)
+}
+
+/// Như [`app_runtime_dir`], đọc biến bằng `get`. `XDG_RUNTIME_DIR` phải là đường dẫn tuyệt đối.
+pub fn app_runtime_dir_from(get: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    get("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute()).map(|d| d.join(APP_DIR))
+}
+
 /// Thư mục `tre` trong `base`. Chưa có mà còn thư mục tên cũ (`linux-distro`) thì đổi tên thư mục cũ,
 /// để giữ cấu hình, lịch sử clipboard, lượt mở app… Script phiên (`tre-session`) cũng làm vậy trước
 /// khi tạo thư mục log; ở đây cho lần chạy không qua script (chạy lồng trong desktop khác).
@@ -104,6 +114,25 @@ fn app_dir_in(base: &Path) -> PathBuf {
         let _ = std::fs::rename(&old, &dir);
     }
     dir
+}
+
+/// Thư mục ảnh của người dùng: `XDG_PICTURES_DIR` trong `user-dirs.dirs` của xdg-user-dirs (máy tiếng
+/// Việt có thể là `~/Ảnh`), không có thì `~/Pictures`.
+pub fn pictures_dir() -> Option<PathBuf> {
+    let home = PathBuf::from(env("HOME")?);
+    let user_dirs = config_home().and_then(|c| std::fs::read_to_string(c.join("user-dirs.dirs")).ok());
+    Some(pictures_dir_in(user_dirs.as_deref(), &home))
+}
+
+/// Như [`pictures_dir`], với nội dung `user-dirs.dirs` và thư mục nhà cho sẵn.
+pub fn pictures_dir_in(user_dirs: Option<&str>, home: &Path) -> PathBuf {
+    let value = user_dirs.into_iter().flat_map(str::lines).find_map(|l| l.trim().strip_prefix("XDG_PICTURES_DIR="));
+    let dir = value.map(|v| v.trim().trim_matches('"')).and_then(|v| match v.strip_prefix("$HOME") {
+        Some(rest) => Some(home.join(rest.trim_start_matches('/'))),
+        None => v.starts_with('/').then(|| PathBuf::from(v)),
+    });
+    // "$HOME/" là tắt thư mục này (xdg-user-dirs): dùng mặc định.
+    dir.filter(|d| d != home).unwrap_or_else(|| home.join("Pictures"))
 }
 
 /// File cấu hình của KDE (`~/.config/kdeglobals`): kiểu chữ, terminal mặc định…
@@ -134,6 +163,23 @@ mod tests {
         assert_eq!(data_dirs_from(&get), [PathBuf::from("/a"), PathBuf::from("/b")]);
         assert_eq!(config_dirs_from(&get), [PathBuf::from("/etc/xdg")]);
         assert_eq!(data_dirs_from(vars(&[])), [PathBuf::from("/usr/local/share"), PathBuf::from("/usr/share")]);
+    }
+
+    #[test]
+    fn runtime_dir_needs_an_absolute_path() {
+        assert_eq!(app_runtime_dir_from(vars(&[("XDG_RUNTIME_DIR", "/run/user/1000")])), Some(PathBuf::from("/run/user/1000/tre")));
+        assert_eq!(app_runtime_dir_from(vars(&[("XDG_RUNTIME_DIR", "run")])), None);
+        assert_eq!(app_runtime_dir_from(vars(&[])), None);
+    }
+
+    #[test]
+    fn pictures_dir_follows_user_dirs() {
+        let home = Path::new("/home/a");
+        let dirs = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_PICTURES_DIR=\"$HOME/Ảnh\"\n";
+        assert_eq!(pictures_dir_in(Some(dirs), home), PathBuf::from("/home/a/Ảnh"));
+        assert_eq!(pictures_dir_in(Some("XDG_PICTURES_DIR=\"/data/img\"\n"), home), PathBuf::from("/data/img"));
+        assert_eq!(pictures_dir_in(Some("XDG_PICTURES_DIR=\"$HOME/\"\n"), home), PathBuf::from("/home/a/Pictures"), "đã tắt");
+        assert_eq!(pictures_dir_in(None, home), PathBuf::from("/home/a/Pictures"));
     }
 
     #[test]

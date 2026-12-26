@@ -210,10 +210,9 @@ pub struct Fonts {
 }
 
 impl Fonts {
-    /// Chữ: font chung đã chọn trong KDE (thường đúng độ đậm đã chọn, ví dụ Medium; đậm 700), chưa
-    /// chọn thì Google Sans (thường 400, đậm 700); biểu tượng lấy từ font Lucide (thiếu biểu tượng
-    /// nào thì lấy từ RobotoMono Nerd Font Propo). Máy không có cả hai font chữ thì dùng RobotoMono
-    /// Nerd Font Propo, không có nữa thì một font đơn cách thường gặp.
+    /// Chữ: Google Sans (thường 400, đậm 700); biểu tượng lấy từ font Lucide (thiếu biểu tượng nào
+    /// thì lấy từ RobotoMono Nerd Font Propo). Máy không có Google Sans thì dùng RobotoMono Nerd Font
+    /// Propo, không có nữa thì một font đơn cách thường gặp.
     pub fn load() -> Option<Self> {
         let pair = ui_kit::fonts::load_pair((400.0, 700.0), ui_kit::fonts::NERD_BOLD)?;
         Some(Self { regular: pair.first, bold: pair.second, widths: HashMap::new(), fits: HashMap::new() })
@@ -232,6 +231,11 @@ impl Fonts {
         let w = ui_kit::text::measure(&mut self.regular, s, size, scale);
         self.widths.insert(key, w);
         w
+    }
+
+    /// Bề rộng của đồng hồ `clock` vẽ kiểu chữ số đều ([`clock_cells`]), đã nhớ.
+    fn clock_width(&mut self, clock: &str, size: f32, scale: f32) -> f32 {
+        clock_cells(clock, |s| self.width(s, size, scale)).iter().map(|(_, _, cell)| cell).sum()
     }
 
     /// `ui_kit::text::fit` bằng chữ thường, đã nhớ.
@@ -491,7 +495,7 @@ fn status_icons(sys: &System) -> Vec<(&'static str, Rgb, Option<String>)> {
 /// Trả về mép trái của nhóm.
 fn controls_group(c: &mut Vec<Node<Part>>, fonts: &mut Fonts, f: &Frame, width: u32, scale: f32) -> f32 {
     let icons = status_icons(f.system);
-    let clock_w = fonts.width(f.clock, 12.0, scale);
+    let clock_w = fonts.clock_width(f.clock, 12.0, scale);
     let icons_w: f32 = icons
         .iter()
         .map(|(i, _, label)| fonts.width(i, 13.0, scale) + label.as_ref().map_or(0.0, |l| 4.0 + fonts.width(l, 11.0, scale)) + 10.0)
@@ -520,8 +524,30 @@ fn controls(p: &mut BarPainter, r: &mut Renderer, g: &Controls) {
         }
         ix += 10.0;
     }
-    text(p, r, &g.clock, 12.0, ix, if g.panel_open || hover { FG } else { MUTED });
+    let color = if g.panel_open || hover { FG } else { MUTED };
+    let scale = p.scale;
+    for (ch, offset, cell) in clock_cells(&g.clock, |s| ui_kit::text::measure(r, s, 12.0, scale)) {
+        text(p, r, &ch, 12.0, ix + offset, color);
+        ix += cell;
+    }
     p.span(g.x, g.x + g.w, Hit::Controls);
+}
+
+/// Đồng hồ vẽ kiểu chữ số đều (như `tnum` của OpenType): mỗi chữ số nằm giữa một ô rộng bằng chữ số rộng
+/// nhất của font, ký tự khác rộng đúng như nó. Google Sans có chữ số rộng hẹp khác nhau; vẽ liền thì mỗi
+/// phút nhóm trạng thái rộng ra hay hẹp lại, mọi nút bên trái xê dịch và phải vẽ lại. Trả về từng ký tự,
+/// chỗ đặt nó trong ô, bề rộng ô; `width` đo bề rộng một chuỗi (pixel logic).
+fn clock_cells(clock: &str, mut width: impl FnMut(&str) -> f32) -> Vec<(String, f32, f32)> {
+    let digit = ('0'..='9').map(|d| width(&d.to_string())).fold(0.0, f32::max);
+    clock
+        .chars()
+        .map(|c| {
+            let s = c.to_string();
+            let w = width(&s);
+            let cell = if c.is_ascii_digit() { digit } else { w };
+            (s, (cell - w) / 2.0, cell)
+        })
+        .collect()
 }
 
 /// Nút khoá màn hình, nút `+` (menu ứng dụng) và nút clipboard (lịch sử clipboard, như Klipper của
@@ -1135,6 +1161,21 @@ mod tests {
         assert!(drawn.canvas.pixels == full.canvas.pixels, "{what} ở tỉ lệ {scale}: ảnh khác vẽ cả");
         assert_eq!(drawn.regions(), full.regions(), "{what} ở tỉ lệ {scale}: vùng bấm");
         damage
+    }
+
+    /// Đồng hồ: chữ số chiếm ô đều nhau, nên đổi phút không đổi bề rộng.
+    #[test]
+    fn clock_digits_take_equal_cells() {
+        let width = |s: &str| match s {
+            "1" => 4.0,
+            ":" => 2.0,
+            _ => 7.0,
+        };
+        let cells = clock_cells("12:31", width);
+        assert_eq!(cells.iter().map(|c| c.2).collect::<Vec<_>>(), [7.0, 7.0, 2.0, 7.0, 7.0]);
+        assert_eq!(cells[0].1, 1.5, "chữ số hẹp nằm giữa ô");
+        let total = |t: &str| clock_cells(t, width).iter().map(|c| c.2).sum::<f32>();
+        assert_eq!(total("12:31"), total("12:58"));
     }
 
     /// Mỗi phần chỉ vẽ trong vùng của nó (vẽ lại một phần mới ra đúng), dù chuột ở đâu.

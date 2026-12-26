@@ -199,9 +199,18 @@ impl Real {
                 exec("bluetoothctl", &["trust", mac], short)?;
                 exec("bluetoothctl", &["connect", mac], long)
             }
-            Action::SetVolume(v) => exec("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{:.2}", v.clamp(0.0, 1.0))], short),
-            Action::SetMute(on) => exec("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", if *on { "1" } else { "0" }], short),
-            Action::SetMicMute(on) => exec("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", if *on { "1" } else { "0" }], short),
+            Action::SetVolume(v) => match mixer() {
+                Mixer::Wpctl => exec("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{:.2}", v.clamp(0.0, 1.0))], short),
+                Mixer::Pactl => exec("env", &PACTL.iter().copied().chain(["set-sink-volume", "@DEFAULT_SINK@", &format!("{:.0}%", v.clamp(0.0, 1.0) * 100.0)]).collect::<Vec<_>>(), short),
+            },
+            Action::SetMute(on) => match mixer() {
+                Mixer::Wpctl => exec("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", if *on { "1" } else { "0" }], short),
+                Mixer::Pactl => exec("env", &[&PACTL[..], &["set-sink-mute", "@DEFAULT_SINK@", if *on { "1" } else { "0" }]].concat(), short),
+            },
+            Action::SetMicMute(on) => match mixer() {
+                Mixer::Wpctl => exec("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", if *on { "1" } else { "0" }], short),
+                Mixer::Pactl => exec("env", &[&PACTL[..], &["set-source-mute", "@DEFAULT_SOURCE@", if *on { "1" } else { "0" }]].concat(), short),
+            },
             Action::SetBrightness(v) => set_brightness(*v),
             Action::Suspend => exec("systemctl", &["suspend"], short),
             Action::Reboot => exec("systemctl", &["reboot"], short),
@@ -218,12 +227,43 @@ fn read_quick_into(sys: &mut System) {
     sys.backlight_max = backlight().map_or(0, |(_, _, max)| max);
 }
 
+/// Công cụ đọc / đổi âm lượng: wpctl (PipeWire + WirePlumber, như Arch, Debian GNOME); máy chỉ có
+/// PulseAudio (Debian XFCE) thì pactl của nó, không phải cài thêm gì.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mixer {
+    Wpctl,
+    Pactl,
+}
+
+/// Chọn một lần: có wpctl thì wpctl, không có mà có pactl thì pactl.
+fn mixer() -> Mixer {
+    static MIXER: std::sync::OnceLock<Mixer> = std::sync::OnceLock::new();
+    *MIXER.get_or_init(|| pick_mixer(platform::path::program_exists))
+}
+
+fn pick_mixer(exists: impl Fn(&str) -> bool) -> Mixer {
+    if !exists("wpctl") && exists("pactl") { Mixer::Pactl } else { Mixer::Wpctl }
+}
+
+/// `env LC_ALL=C pactl …`: pactl dịch chữ trong kết quả theo ngôn ngữ máy.
+const PACTL: [&str; 2] = ["LC_ALL=C", "pactl"];
+
+fn pactl(args: &[&str]) -> Option<String> {
+    output("env", &[&PACTL[..], args].concat())
+}
+
 fn read_audio() -> Option<Audio> {
-    output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).and_then(|t| parse::parse_wpctl(&t))
+    match mixer() {
+        Mixer::Wpctl => output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).and_then(|t| parse::parse_wpctl(&t)),
+        Mixer::Pactl => parse::parse_pactl(&pactl(&["get-sink-volume", "@DEFAULT_SINK@"])?, &pactl(&["get-sink-mute", "@DEFAULT_SINK@"])?),
+    }
 }
 
 fn read_mic_muted() -> Option<bool> {
-    output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]).and_then(|t| parse::parse_wpctl(&t)).map(|a| a.muted)
+    match mixer() {
+        Mixer::Wpctl => output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]).and_then(|t| parse::parse_wpctl(&t)).map(|a| a.muted),
+        Mixer::Pactl => parse::parse_pactl_mute(&pactl(&["get-source-mute", "@DEFAULT_SOURCE@"])?),
+    }
 }
 
 fn read_brightness() -> Option<f32> {
@@ -284,3 +324,16 @@ fn read_battery() -> Option<Battery> {
     Some(Battery { percent, charging: status == "Charging", full: status == "Full" })
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pactl_only_when_there_is_no_wpctl() {
+        let have = |list: &'static [&'static str]| move |p: &str| list.contains(&p);
+        assert_eq!(pick_mixer(have(&["wpctl", "pactl"])), Mixer::Wpctl, "PipeWire: như trước");
+        assert_eq!(pick_mixer(have(&["pactl"])), Mixer::Pactl, "chỉ PulseAudio (Debian XFCE)");
+        assert_eq!(pick_mixer(have(&[])), Mixer::Wpctl, "không có gì: báo lỗi của wpctl như trước");
+    }
+}

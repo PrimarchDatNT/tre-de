@@ -11,11 +11,15 @@
 //! Điểm ảnh được ghi vào ống ở một luồng khác nữa: ảnh lớn hơn bộ đệm của ống nhiều, và Spectacle
 //! chỉ bắt đầu đọc sau khi nhận được trả lời.
 //!
+//! Máy không có Spectacle (Debian cài GNOME: gói của KDE kéo theo cả Qt) thì phím chụp màn hình dùng
+//! [`save`]: cùng cách chụp, lưu thành PNG trong `~/Pictures/Screenshots` và báo bằng một thông báo.
+//!
 //! Chỉ chạy khi compositor chạy thẳng trên phần cứng: chạy lồng thì desktop bên ngoài lo chụp.
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::{Mutex, mpsc};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 use smithay::output::Output;
@@ -25,7 +29,7 @@ use smithay::utils::{Logical, Point, Rectangle};
 use zvariant::{OwnedFd, OwnedValue, Str};
 
 use crate::state::LoopData;
-use crate::domain::shot::{Shot, Target, stitch};
+use crate::domain::shot::{self, Shot, Target, stitch};
 use crate::state::Comp;
 
 /// Tên dịch vụ, đường dẫn và tên interface: đúng như KWin (Spectacle hỏi đúng các tên này).
@@ -40,6 +44,9 @@ const QIMAGE_RGBX8888: u32 = 16;
 
 /// Chờ vòng sự kiện chính chụp xong tối đa chừng này (Spectacle chờ 4 giây).
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Kênh gửi yêu cầu chụp sang vòng sự kiện chính, cho [`save`] (có từ lúc [`start`]).
+static REQUESTS: OnceLock<Sender<Request>> = OnceLock::new();
 
 /// Một yêu cầu chụp gửi từ luồng D-Bus sang vòng sự kiện chính.
 pub struct Request {
@@ -66,6 +73,7 @@ pub fn start(handle: &LoopHandle<'static, LoopData>) {
         eprintln!("Không nhận được yêu cầu chụp màn hình (lỗi vòng sự kiện).");
         return;
     }
+    let _ = REQUESTS.set(tx.clone());
     let spawned = std::thread::Builder::new().name("screenshot-dbus".into()).spawn(move || {
         if let Err(e) = serve(tx) {
             eprintln!("Không mở được dịch vụ chụp màn hình cho Spectacle (D-Bus {SERVICE}): {e}");
@@ -90,6 +98,96 @@ fn serve(tx: Sender<Request>) -> zbus::Result<()> {
 
 struct ScreenShot2 {
     tx: Mutex<Sender<Request>>,
+}
+
+/// TRE tự chụp (máy không có Spectacle): thứ cần chụp theo `args` của phím tắt
+/// ([`shot::target_for`]; `-r` chọn vùng bằng `slurp` nếu máy có), lưu PNG vào
+/// `~/Pictures/Screenshots`, báo bằng thông báo. Chạy ở luồng riêng: chờ slurp, nén PNG không chặn
+/// vòng sự kiện chính.
+pub fn save(args: &[&str]) {
+    let Some(tx) = REQUESTS.get().cloned() else {
+        eprintln!("Chụp màn hình: chỉ chụp được khi compositor chạy thẳng trên phần cứng.");
+        return;
+    };
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let spawned = std::thread::Builder::new().name("screenshot-save".into()).spawn(move || {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let area = match args.first() {
+            Some(&"-r") if platform::path::program_exists("slurp") => match select_area() {
+                Some(area) => Some(area),
+                None => return, // bấm Esc: không chụp
+            },
+            _ => None,
+        };
+        let result = ask(&tx, shot::target_for(&args, area)).and_then(|s| write_png(&s));
+        match result {
+            Ok(path) => {
+                eprintln!("Đã chụp màn hình: {}", path.display());
+                notify("Screenshot saved", &path.display().to_string(), Some(&path));
+            }
+            Err(e) => {
+                eprintln!("Chụp màn hình không được: {e}");
+                notify("Screenshot failed", &e, None);
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        eprintln!("Không chạy được luồng chụp màn hình: {e}");
+    }
+}
+
+/// Cho người dùng kéo chọn một vùng bằng slurp. `None` nếu huỷ hay slurp lỗi.
+fn select_area() -> Option<Target> {
+    let out = std::process::Command::new("slurp").stderr(std::process::Stdio::null()).output().ok()?;
+    let area = out.status.success().then(|| shot::parse_slurp(&String::from_utf8_lossy(&out.stdout))).flatten();
+    // Lớp tối của slurp vừa đóng: chờ một chút cho nó khỏi lọt vào ảnh.
+    std::thread::sleep(Duration::from_millis(100));
+    area
+}
+
+/// Nhờ vòng sự kiện chính chụp `target`.
+fn ask(tx: &Sender<Request>, target: Target) -> Result<Shot, String> {
+    let (reply, answer) = mpsc::channel();
+    tx.send(Request { target, include_cursor: false, include_decoration: true, reply }).map_err(|_| "compositor đã dừng".to_string())?;
+    answer.recv_timeout(REPLY_TIMEOUT).map_err(|_| "compositor không trả lời kịp".to_string())?
+}
+
+/// Ghi ảnh thành `Screenshot_<ngày>_<giờ>.png` trong `Screenshots` của thư mục ảnh.
+fn write_png(shot: &Shot) -> Result<PathBuf, String> {
+    let dir = platform::xdg::pictures_dir().ok_or("không biết thư mục nhà")?.join("Screenshots");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("không tạo được {}: {e}", dir.display()))?;
+    let path = dir.join(chrono::Local::now().format("Screenshot_%Y%m%d_%H%M%S.png").to_string());
+    encode_png(shot, &path).map_err(|e| format!("không ghi được {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+fn encode_png(shot: &Shot, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::fs::File::create(path)?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), shot.width, shot.height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(&shot.rgb())?;
+    Ok(())
+}
+
+/// Báo qua trình hiện thông báo (mako). Không có thì thôi, đã ghi log.
+fn notify(summary: &str, body: &str, image: Option<&Path>) {
+    let mut hints: HashMap<&str, zvariant::Value> = HashMap::new();
+    if let Some(path) = image {
+        hints.insert("image-path", zvariant::Value::from(path.display().to_string()));
+    }
+    let sent = zbus::blocking::Connection::session().and_then(|c| {
+        c.call_method(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            Some("org.freedesktop.Notifications"),
+            "Notify",
+            &("TRE", 0u32, "camera-photo", summary, body, Vec::<&str>::new(), hints, 5000i32),
+        )
+    });
+    if let Err(e) = sent {
+        eprintln!("Không báo được (thông báo): {e}");
+    }
 }
 
 type Results = HashMap<String, OwnedValue>;
@@ -260,5 +358,24 @@ impl Comp {
         let px = |v: i32| (v as f64 * s).round() as i32;
         shot.crop(px(frame.loc.x - out.loc.x), px(frame.loc.y - out.loc.y), px(frame.size.w), px(frame.size.h))
             .ok_or_else(|| "cửa sổ nằm ngoài màn hình".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn png_keeps_the_pixels() {
+        let shot = Shot { width: 2, height: 2, scale: 1.0, pixels: (0..16).collect(), screen: None };
+        let path = std::env::temp_dir().join(format!("tre-shot-test-{}.png", std::process::id()));
+        encode_png(&shot, &path).unwrap();
+        let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()));
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((info.width, info.height, info.color_type), (2, 2, png::ColorType::Rgb));
+        assert_eq!(&buf[..info.buffer_size()], [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14]);
     }
 }

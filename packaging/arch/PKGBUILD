@@ -109,62 +109,17 @@ check() {
 
 package() {
   _root
-  install -Dm755 "$srcdir/target/release/compositor" "$pkgdir/usr/bin/tre"
+  # Chép file (chung với gói Debian): packaging/install-tree.sh.
+  SRCDIR="$srcdir" packaging/install-tree.sh "$pkgdir"
   # Compositor khoá bộ nhớ của nó trong RAM (mlockall với MCL_FUTURE, cần CAP_IPC_LOCK): máy thiếu RAM
   # thì không phải chờ đọc lại code của nó từ ổ giữa lúc vẽ (crates/platform/src/memlock.rs). Luồng chính và luồng
   # input chạy SCHED_RR, context GPU mức ưu tiên cao (CAP_SYS_NICE, như KWin): máy bận thì compositor
   # vẫn đi trước app (backend/udev/realtime.rs).
   setcap cap_ipc_lock,cap_sys_nice+ep "$pkgdir/usr/bin/tre"
-  install -Dm755 "$srcdir/target/release/bar" "$pkgdir/usr/bin/tre-bar"
   # Thanh bar cũng khoá bộ nhớ: máy hết RAM thì bấm Super vẫn hiện được bảng.
   setcap cap_ipc_lock+ep "$pkgdir/usr/bin/tre-bar"
-  install -Dm755 "$srcdir/target/release/lock" "$pkgdir/usr/bin/tre-lock"
-  # Trình quản lý tiến trình (Ctrl+Shift+Esc), chạy chờ sẵn từ lúc vào phiên. Ba capability để nó tự nâng ưu tiên (nice -10),
-  # khoá bộ nhớ trong RAM (mlock, không bị swap) và miễn nhiễm OOM killer (oom_score_adj -1000):
-  # cửa sổ này phải mở được và chạy được cả khi máy đang quá tải.
-  install -Dm755 "$srcdir/target/release/taskman" "$pkgdir/usr/bin/tre-taskman"
-  install -Dm644 packaging/tre-taskman.desktop "$pkgdir/usr/share/applications/tre-taskman.desktop"
+  # Trình quản lý tiến trình: ba capability để nó tự nâng ưu tiên (nice -10), khoá bộ nhớ trong RAM
+  # (mlock, không bị swap) và miễn nhiễm OOM killer (oom_score_adj -1000): cửa sổ này phải mở được
+  # và chạy được cả khi máy đang quá tải.
   setcap cap_sys_nice,cap_ipc_lock,cap_sys_resource+ep "$pkgdir/usr/bin/tre-taskman"
-  install -Dm755 "$srcdir/target/release/perf" "$pkgdir/usr/bin/tre-perf"
-  install -Dm755 "$srcdir/target-satellite/release/xwayland-satellite" "$pkgdir/usr/lib/tre/xwayland-satellite"
-  install -Dm644 "$srcdir/xwayland-satellite/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/xwayland-satellite-LICENSE"
-  install -Dm644 packaging/tre-perf.desktop "$pkgdir/usr/share/applications/tre-perf.desktop"
-  # Đọc trước file lúc vào phiên trên ổ cứng quay (docs/prefetch.md); bật sẵn.
-  install -Dm755 "$srcdir/target/release/prefetch" "$pkgdir/usr/bin/tre-prefetch"
-  install -Dm644 packaging/tre-prefetch.service "$pkgdir/usr/lib/systemd/system/tre-prefetch.service"
-  install -Dm644 packaging/tre-prefetch-apps.socket "$pkgdir/usr/lib/systemd/system/tre-prefetch-apps.socket"
-  install -Dm644 packaging/tre-prefetch-apps.service "$pkgdir/usr/lib/systemd/system/tre-prefetch-apps.service"
-  install -Dm644 packaging/80-tre.preset "$pkgdir/usr/lib/systemd/system-preset/80-tre.preset"
-  install -Dm644 packaging/tre-lock.pam "$pkgdir/etc/pam.d/tre-lock"
-  # Màn hình đăng nhập cho greetd (docs/login-and-lock.md): bật bằng tre-greeter-setup.
-  install -Dm755 "$srcdir/target/release/greeter" "$pkgdir/usr/bin/tre-greeter"
-  install -Dm755 packaging/tre-greeter-setup "$pkgdir/usr/bin/tre-greeter-setup"
-  install -Dm755 packaging/tre-greeter-session "$pkgdir/usr/lib/tre/greeter-session"
-  install -Dm755 packaging/tre-login-shell "$pkgdir/usr/lib/tre/login-shell"
-  install -Dm755 packaging/tre-session "$pkgdir/usr/bin/tre-session"
-  install -Dm644 packaging/tre.desktop "$pkgdir/usr/share/wayland-sessions/tre.desktop"
-  # Biểu tượng TRE (Icon=tre): bản màu và bản một màu để theme tự tô.
-  install -Dm644 packaging/icons/tre.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/tre.svg"
-  install -Dm644 packaging/icons/tre-symbolic.svg "$pkgdir/usr/share/icons/hicolor/symbolic/apps/tre-symbolic.svg"
-  install -Dm644 packaging/tre-session.target "$pkgdir/usr/lib/systemd/user/tre-session.target"
-  install -Dm644 packaging/mako.conf "$pkgdir/usr/share/tre/mako.conf"
-  # "Mở bằng…", in… của KDE; hộp chọn tệp của tre-portal (xdg-desktop-portal chọn cổng theo tên phiên).
-  install -Dm644 packaging/tre-portals.conf "$pkgdir/usr/share/xdg-desktop-portal/tre-portals.conf"
-  install -Dm755 "$srcdir/target/release/portal" "$pkgdir/usr/lib/tre/tre-portal"
-  install -Dm644 packaging/tre.portal "$pkgdir/usr/share/xdg-desktop-portal/portals/tre.portal"
-  install -Dm644 packaging/org.freedesktop.impl.portal.desktop.tre.service \
-    "$pkgdir/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.tre.service"
-  # App mặc định theo kiểu file như KDE (ảnh: Gwenview, thư mục: Dolphin…): danh sách của Plasma
-  # chỉ được đọc trong phiên tên KDE, nên trỏ tên phiên này tới cùng danh sách đó.
-  install -d "$pkgdir/usr/share/applications"
-  ln -s kde-mimeapps.list "$pkgdir/usr/share/applications/tre-mimeapps.list"
-  # Ưu tiên CPU cho compositor khi máy có ananicy-cpp (CachyOS).
-  install -Dm644 packaging/ananicy-tre.rules "$pkgdir/etc/ananicy.d/tre.rules"
-  install -Dm644 README.md "$pkgdir/usr/share/doc/tre/README.md"
-  install -Dm644 -t "$pkgdir/usr/share/doc/tre/docs" docs/*.md
-  install -Dm644 "$srcdir/GoogleSans.ttf" "$pkgdir/usr/share/fonts/TTF/GoogleSans[GRAD,opsz,wght].ttf"
-  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 "$srcdir/GoogleSans-OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/GoogleSans-OFL.txt"
-  install -Dm644 "$srcdir/package/font/lucide.ttf" "$pkgdir/usr/share/fonts/TTF/lucide.ttf"
-  install -Dm644 "$srcdir/package/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/Lucide-LICENSE"
 }

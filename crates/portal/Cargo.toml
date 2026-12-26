@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# Thư mục chạy của TRE, tệp thiết lập chữ cho portal Settings (platform::app_text).
+platform.workspace = true
 zbus.workspace = true
 zvariant.workspace = true
 # Yêu cầu gửi tre-filemanager và câu trả lời của nó là JSON.

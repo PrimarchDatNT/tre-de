@@ -115,9 +115,36 @@ pub fn parse_wpctl(text: &str) -> Option<Audio> {
     Some(Audio { volume, muted: rest.contains("[MUTED]") })
 }
 
+/// Máy chỉ có PulseAudio (Debian XFCE): `pactl get-sink-volume @DEFAULT_SINK@` (lấy mức của kênh đầu,
+/// ví dụ `Volume: front-left: 42597 /  65% / -11.23 dB,   front-right: …`) và `pactl get-sink-mute
+/// @DEFAULT_SINK@` (`Mute: yes`). Chạy với `LC_ALL=C`: pactl dịch các chữ này.
+pub fn parse_pactl(volume: &str, mute: &str) -> Option<Audio> {
+    let percent: f32 = volume.split_whitespace().find_map(|w| w.strip_suffix('%'))?.parse().ok()?;
+    Some(Audio { volume: percent / 100.0, muted: parse_pactl_mute(mute)? })
+}
+
+/// `pactl get-sink-mute …` / `get-source-mute …`: `Mute: yes` hay `Mute: no`.
+pub fn parse_pactl_mute(text: &str) -> Option<bool> {
+    match text.trim().strip_prefix("Mute:")?.trim() {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pactl_volume_and_mute() {
+        let volume = "Volume: front-left: 42597 /  65% / -11.23 dB,   front-right: 42597 /  65% / -11.23 dB\n        balance 0.00\n";
+        assert_eq!(parse_pactl(volume, "Mute: no\n"), Some(Audio { volume: 0.65, muted: false }));
+        assert_eq!(parse_pactl("Volume: mono: 98304 / 150% / 10.57 dB\n", "Mute: yes"), Some(Audio { volume: 1.5, muted: true }));
+        assert_eq!(parse_pactl(volume, "Tắt tiếng: không"), None, "chữ đã dịch");
+        assert_eq!(parse_pactl("lỗi", "Mute: no"), None);
+        assert_eq!(parse_pactl_mute("Mute: yes\n"), Some(true));
+    }
 
     #[test]
     fn terse_split_handles_escapes() {

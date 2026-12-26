@@ -28,7 +28,7 @@ crates/
   ipc/         Giao thức compositor ↔ bar: mỗi dòng một tin JSON qua Unix socket; tìm socket của phiên.
   compositor/  Compositor Wayland tự viết trên Smithay 0.7 (`tre`). Chỉ chạy trên Linux.
     domain/      luật thuần và dữ liệu: cấu hình, app tự khởi động, terminal, số liệu khung hình,
-                 ảnh chụp, thiết lập chữ của KDE (mọi hệ điều hành, có test)
+                 ảnh chụp, thiết lập chữ của phiên (mọi hệ điều hành, có test)
     ui/          vẽ thanh tiêu đề bằng CPU
     ports.rs     giao diện với bên ngoài: `ProcessLauncher` (mở chương trình con), có bản giả cho test
     state/       `Comp` (trạng thái compositor): ba desktop, xếp cửa sổ, hình học màn hình, khoá màn

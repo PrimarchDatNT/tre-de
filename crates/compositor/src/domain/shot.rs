@@ -1,5 +1,6 @@
-//! Ảnh chụp màn hình (cho Spectacle): thứ cần chụp, ảnh đã chụp, cắt một vùng, ghép nhiều màn hình.
-//! Không dính Smithay hay D-Bus (xem `services::screenshot`), test chạy được trên mọi máy.
+//! Ảnh chụp màn hình (cho Spectacle, hay TRE tự chụp khi máy không có Spectacle): thứ cần chụp, ảnh đã
+//! chụp, cắt một vùng, ghép nhiều màn hình. Không dính Smithay hay D-Bus (xem `services::screenshot`),
+//! test chạy được trên mọi máy.
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
@@ -51,6 +52,34 @@ impl Shot {
     }
 }
 
+impl Shot {
+    /// Điểm ảnh R, G, B liền nhau (bỏ byte thứ tư), để ghi PNG.
+    pub fn rgb(&self) -> Vec<u8> {
+        self.pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
+    }
+}
+
+/// Thứ TRE tự chụp khi máy không có Spectacle, theo tham số của phím tắt (tham số dành cho Spectacle,
+/// `input::keys`): `-f` mọi màn hình, `-a` cửa sổ đang chọn, `-r` vùng `area` đã chọn (bằng slurp; không
+/// có thì cả màn hình có con trỏ), không có gì thì màn hình có con trỏ.
+pub fn target_for(args: &[&str], area: Option<Target>) -> Target {
+    match args {
+        ["-f", ..] => Target::Workspace,
+        ["-a", ..] => Target::ActiveWindow,
+        ["-r", ..] => area.unwrap_or(Target::ActiveScreen),
+        _ => Target::ActiveScreen,
+    }
+}
+
+/// Vùng slurp in ra: `x,y wxh` (toạ độ logic). `None` nếu không đọc được hay vùng rỗng.
+pub fn parse_slurp(out: &str) -> Option<Target> {
+    let (pos, size) = out.trim().split_once(' ')?;
+    let (x, y) = pos.split_once(',')?;
+    let (w, h) = size.split_once('x')?;
+    let (w, h): (u32, u32) = (w.parse().ok()?, h.parse().ok()?);
+    (w > 0 && h > 0).then_some(Target::Area { x: x.parse().ok()?, y: y.parse().ok()?, w, h })
+}
+
 /// Ghép ảnh của nhiều màn hình thành một, mỗi ảnh đặt ở góc `(x, y)` (pixel thật).
 pub fn stitch(parts: &[((i32, i32), Shot)]) -> Option<Shot> {
     let left = parts.iter().map(|((x, _), _)| *x).min()?;
@@ -73,6 +102,21 @@ pub fn stitch(parts: &[((i32, i32), Shot)]) -> Option<Shot> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn own_screenshots_follow_the_shortcut() {
+        let area = Target::Area { x: 10, y: -20, w: 300, h: 200 };
+        assert_eq!(parse_slurp("10,-20 300x200\n"), Some(area.clone()));
+        assert_eq!(parse_slurp("10,20 0x5"), None, "vùng rỗng");
+        assert_eq!(parse_slurp("selection cancelled"), None);
+        assert_eq!(target_for(&["-r"], Some(area.clone())), area);
+        assert_eq!(target_for(&["-r"], None), Target::ActiveScreen, "không có slurp: cả màn hình");
+        assert_eq!(target_for(&["-f"], None), Target::Workspace);
+        assert_eq!(target_for(&["-a"], None), Target::ActiveWindow);
+        assert_eq!(target_for(&[], None), Target::ActiveScreen);
+        let shot = Shot { width: 2, height: 1, scale: 1.0, pixels: vec![1, 2, 3, 0, 4, 5, 6, 0], screen: None };
+        assert_eq!(shot.rgb(), [1, 2, 3, 4, 5, 6]);
+    }
+
     use super::*;
 
     /// Ảnh `w×h`, mỗi điểm ảnh ghi toạ độ của nó (x, y, số hiệu ảnh, 255).

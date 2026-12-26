@@ -14,17 +14,39 @@ export SDL_VIDEODRIVER="wayland,x11"
 export _JAVA_AWT_WM_NONREPARENTING=1
 export ELECTRON_OZONE_PLATFORM_HINT=auto
 
+# Máy có plugin Qt 6 này không: /usr/lib/qt6/plugins (Arch) hay /usr/lib/<multiarch>/qt6/plugins
+# (Debian, Ubuntu: /usr/lib/x86_64-linux-gnu/qt6/plugins).
+has_qt_plugin() {
+    for dir in /usr/lib/qt6/plugins /usr/lib/*/qt6/plugins; do
+        [ -e "$dir/$1" ] && return 0
+    done
+    return 1
+}
+
+# Debian, Ubuntu: phiên mở qua shell đăng nhập (màn hình đăng nhập TRE, SDDM; GDM thì không) đọc
+# /etc/profile.d/im-config_wayland.sh, và im-config đặt các biến bộ gõ cho bộ gõ nó tự chọn (ibus nếu máy có,
+# kể cả khi đã cài fcitx5), rồi mục tự khởi động im-launch.desktop mở bộ gõ đó: ibus chạy cạnh fcitx5 của
+# TRE, app GTK gõ qua ibus, ibus hiện thông báo "IBus should be called from the desktop session in Wayland".
+# TRE tự lo bộ gõ (bên dưới), nên bỏ các biến im-config đặt. IM_CONFIG_PHASE=1 chỉ có khi chính im-config
+# đặt chúng (người dùng tự đặt biến thì im-config để nguyên); không còn nó thì im-launch không mở gì.
+if [ "$IM_CONFIG_PHASE" = 1 ]; then
+    unset XMODIFIERS GTK_IM_MODULE QT_IM_MODULE CLUTTER_IM_MODULE SDL_IM_MODULE IM_CONFIG_PHASE IM_CONFIG_CHECK_ENV
+fi
+
 # Gõ tiếng Việt: fcitx5 chạy qua input-method của compositor; app X11 cần XMODIFIERS. App Qt
-# (konsole…) gõ qua fcitx5-qt nếu máy có, không phụ thuộc giao thức của compositor.
-export XMODIFIERS=@im=fcitx
-export SDL_IM_MODULE=fcitx
-if [ -e /usr/lib/qt6/plugins/platforminputcontexts/libfcitx5platforminputcontextplugin.so ]; then
-    export QT_IM_MODULE=fcitx
+# (konsole…) gõ qua fcitx5-qt nếu máy có, không phụ thuộc giao thức của compositor. Máy không có
+# fcitx5 (Debian cài GNOME dùng ibus) thì để nguyên các biến này cho người dùng tự đặt.
+if command -v fcitx5 >/dev/null 2>&1; then
+    export XMODIFIERS=@im=fcitx
+    export SDL_IM_MODULE=fcitx
+    if has_qt_plugin platforminputcontexts/libfcitx5platforminputcontextplugin.so; then
+        export QT_IM_MODULE=fcitx
+    fi
 fi
 
 # App Qt dùng theme, màu, font, biểu tượng đã chọn trong KDE (kdeglobals) nếu máy có
 # plasma-integration, để konsole, Dolphin… trông như trong Plasma.
-if [ -z "$QT_QPA_PLATFORMTHEME" ] && [ -e /usr/lib/qt6/plugins/platformthemes/KDEPlasmaPlatformTheme6.so ]; then
+if [ -z "$QT_QPA_PLATFORMTHEME" ] && has_qt_plugin platformthemes/KDEPlasmaPlatformTheme6.so; then
     export QT_QPA_PLATFORMTHEME=kde
 fi
 

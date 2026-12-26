@@ -67,22 +67,11 @@ impl Font {
         self.model.charmap().map_unicode(ch as u32).is_some()
     }
 
-    /// Tìm một file font theo tên trong các thư mục font thường gặp của macOS và Linux (và trong
-    /// `$TRE_FONT_DIR` nếu đặt, để thử font chưa cài).
+    /// Tìm một file font theo tên trong [`font_dirs`]: thư mục của gói TRE trước, nên chữ của TRE luôn
+    /// dùng đúng file gói cài kèm, không bị một bản cùng tên khác phiên bản trong thư mục nhà hay của
+    /// distro thay vào. Không qua fontconfig (không phụ thuộc `/etc/fonts` của distro).
     pub fn find(file_name: &str) -> Option<Self> {
-        let mut dirs = Vec::new();
-        if let Some(dir) = std::env::var_os("TRE_FONT_DIR") {
-            dirs.push(std::path::PathBuf::from(dir));
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            let home = std::path::PathBuf::from(home);
-            for d in ["Library/Fonts", ".local/share/fonts", ".fonts"] {
-                dirs.push(home.join(d));
-            }
-        }
-        for d in ["/Library/Fonts", "/usr/share/fonts/TTF", "/usr/share/fonts/truetype", "/usr/share/fonts", "/usr/local/share/fonts"] {
-            dirs.push(std::path::PathBuf::from(d));
-        }
+        let dirs = font_dirs(std::env::var_os("TRE_FONT_DIR"), std::env::var_os("HOME"));
         dirs.iter().find_map(|d| Self::from_file(d.join(file_name), 0).ok().flatten())
     }
 
@@ -96,6 +85,24 @@ impl Font {
             None => LineMetrics { ascent: size * 0.8, descent: size * 0.2, line_gap: 0.0 },
         }
     }
+}
+
+/// Thư mục tìm font của [`Font::find`], theo thứ tự:
+/// 1. `$TRE_FONT_DIR` (`tre_font_dir`) nếu đặt, để thử font chưa cài;
+/// 2. thư mục font của gói TRE: `/usr/share/fonts/truetype/tre` (Debian, packaging/debian/build-deb.sh),
+///    `/usr/share/fonts/TTF` (Arch: Google Sans, Lucide của gói, RobotoMono Nerd Font của
+///    ttf-roboto-mono-nerd, cùng bản với file gói Debian chép vào);
+/// 3. thư mục font trong thư mục nhà `home` (macOS, máy dev chưa cài gói);
+/// 4. các thư mục font khác của hệ thống.
+pub fn font_dirs(tre_font_dir: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let mut dirs: Vec<PathBuf> = tre_font_dir.into_iter().map(PathBuf::from).collect();
+    dirs.extend(["/usr/share/fonts/truetype/tre", "/usr/share/fonts/TTF"].map(PathBuf::from));
+    if let Some(home) = home.map(PathBuf::from) {
+        dirs.extend(["Library/Fonts", ".local/share/fonts", ".fonts"].map(|d| home.join(d)));
+    }
+    dirs.extend(["/Library/Fonts", "/usr/share/fonts/truetype", "/usr/share/fonts", "/usr/local/share/fonts"].map(PathBuf::from));
+    dirs
 }
 
 /// Mức hinting.
@@ -1270,6 +1277,19 @@ mod tests {
         let at = |x: usize, y: usize| c.pixels[(y * 8 + x) * 3];
         assert_eq!((at(0, 0), at(7, 7)), (255, 0));
         assert!(at(3, 4).abs_diff(from_linear(0.5)) <= 1, "đường chéo cắt đôi điểm ảnh: {}", at(3, 4));
+    }
+
+    /// Font của gói TRE đứng trước bản cùng tên trong thư mục nhà hay của distro.
+    #[test]
+    fn package_font_dirs_come_first() {
+        use std::path::PathBuf;
+        let dirs = font_dirs(Some("/tmp/fonts".into()), Some("/home/a".into()));
+        let pos = |d: &str| dirs.iter().position(|x| x == &PathBuf::from(d)).unwrap();
+        assert_eq!(pos("/tmp/fonts"), 0, "TRE_FONT_DIR trước hết");
+        assert!(pos("/usr/share/fonts/truetype/tre") < pos("/home/a/.local/share/fonts"));
+        assert!(pos("/usr/share/fonts/TTF") < pos("/home/a/.local/share/fonts"));
+        assert!(pos("/home/a/.local/share/fonts") < pos("/usr/share/fonts/truetype"));
+        assert_eq!(font_dirs(None, None).first(), Some(&PathBuf::from("/usr/share/fonts/truetype/tre")));
     }
 
     /// Góc vuông bo `r` ra gần như [`Canvas::fill_round_rect`] bán kính `r`.

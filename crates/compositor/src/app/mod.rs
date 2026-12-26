@@ -10,6 +10,7 @@ pub mod output_cli;
 pub mod preview;
 #[cfg(target_os = "linux")]
 mod session;
+mod session_end;
 mod session_target;
 pub mod stats_cli;
 
@@ -78,6 +79,8 @@ pub fn run() -> Result<(), Error> {
         // Kho khoá: Brave/Chrome chỉ chờ nó 3 giây lúc khởi động (services/secret_warm.rs).
         crate::services::secret_warm::start();
         schedule_autostart(&event_loop.handle(), &mut data.state, has_bar);
+        // `loginctl lock-session`, công cụ khoá của GNOME / XFCE, hook ngủ máy: khoá như Super+L.
+        crate::services::logind::start(&event_loop.handle());
         // Tự khoá khi không dùng máy (chạy lồng thì để desktop bên ngoài lo việc này).
         if lock_after > 0 {
             schedule_idle_lock(&event_loop.handle());
@@ -101,7 +104,9 @@ pub fn run() -> Result<(), Error> {
         let _ = std::fs::remove_file(path);
     }
     if hardware && normal {
-        session_target::stop(session_lock);
+        let last = session_target::stop(session_lock);
+        // Dừng mọi thứ TRE đã mở còn sót (at-spi-bus-launcher…), để logind đóng phiên (session_end.rs).
+        session_end::finish(last);
     }
     if let Some(exited) = greeter_exit {
         let code = greeter_exit_code(exited.get());
@@ -281,8 +286,9 @@ fn update_activation_environment(state: &mut Comp) {
     let Some(bin) = platform::path::find_in_path("dbus-update-activation-environment") else { return };
     let Some(bin) = bin.to_str().map(str::to_owned) else { return };
     // XDG_CONFIG_DIRS (có ~/.config/kdedefaults) và QT_QPA_PLATFORMTHEME: cổng KDE và app mở qua
-    // D-Bus thấy đúng giao diện KDE đang chọn (bộ màu tối, biểu tượng). FREETYPE_PROPERTIES: chữ
-    // của app mở qua D-Bus cũng được làm dày nét. Biến chưa đặt thì bỏ qua.
+    // D-Bus thấy đúng giao diện KDE đang chọn (bộ màu tối, biểu tượng). FREETYPE_PROPERTIES,
+    // FONTCONFIG_FILE (máy không phải Arch): chữ của app mở qua D-Bus cũng theo thiết lập của TRE.
+    // Biến chưa đặt thì bỏ qua. Phiên kết thúc thì bỏ lại (`session_end`).
     let vars = [
         "WAYLAND_DISPLAY",
         "DISPLAY",
@@ -292,6 +298,7 @@ fn update_activation_environment(state: &mut Comp) {
         "XDG_CONFIG_DIRS",
         "QT_QPA_PLATFORMTHEME",
         crate::domain::font_settings::FREETYPE_ENV,
+        crate::domain::font_settings::FONTCONFIG_ENV,
         ipc::ENV,
     ];
     let script = session_target::start_script();

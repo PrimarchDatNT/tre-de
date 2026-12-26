@@ -1,7 +1,7 @@
 #![cfg(target_os = "linux")]
 //! Phím âm lượng, độ sáng và phát nhạc trên bàn phím.
 //!
-//! Compositor chỉ nhận phím rồi chuyển cho thanh bar qua IPC; bar lo đổi âm lượng (wpctl), độ sáng
+//! Compositor chỉ nhận phím rồi chuyển cho thanh bar qua IPC; bar lo đổi âm lượng (wpctl, pactl), độ sáng
 //! (logind), điều khiển trình phát nhạc (MPRIS) và hiện bảng mức (OSD), vì bar đã có sẵn những việc
 //! đó cho trung tâm điều khiển.
 //!

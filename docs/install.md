@@ -63,8 +63,8 @@ Cần bật kernel mode setting, `nvidia-drm.modeset=1` (CachyOS thường bật
 
 ## Font và giấy phép
 
-- Font: giao diện dùng font chung của KDE (hoặc Google Sans), `lucide.ttf` và "RobotoMono Nerd Font
-  Propo" trong font hệ thống. Máy chưa có `lucide.ttf` thì chữ vẫn hiện, nhưng biểu tượng sẽ không hiện.
+- Font: giao diện dùng Google Sans, `lucide.ttf` và "RobotoMono Nerd Font Propo" của gói (tìm trong
+  thư mục font của gói trước thư mục nhà). Máy chưa có `lucide.ttf` thì chữ vẫn hiện, nhưng biểu tượng sẽ không hiện.
   Thử font chưa cài: đặt `TRE_FONT_DIR` tới thư mục chứa font.
 - Giấy phép: GPL-3.0-or-later (`LICENSE`). Font Google Sans (OFL 1.1) và Lucide (ISC) cài kèm giữ giấy phép
   riêng, chép vào /usr/share/licenses/tre-desktop/.

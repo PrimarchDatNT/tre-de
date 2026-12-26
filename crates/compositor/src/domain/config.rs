@@ -14,6 +14,7 @@
 //! accent = 3daee9          # màu nhấn của theme (mã màu, không viết dấu #); đổi được trong trung tâm điều khiển
 //! desktop-tabs = strip     # kiểu ba tab chọn desktop: classic, strip, slices, edge; đổi được ở cùng trang với màu nhấn
 //! bar = hidden             # thanh bar: shown (mặc định) hay hidden (cửa sổ dùng hết màn hình); đổi bằng Super+Shift+F
+//! autostart-allow = org.gnome.Evolution-alarm-notify.desktop   # chạy cả mục tự khởi động TRE bỏ qua mặc định
 //! ```
 //!
 //! Module này không phụ thuộc Smithay nên test chạy được trên mọi máy (`cargo test -p compositor`).
@@ -54,6 +55,9 @@ pub struct Config {
     pub desktop_tabs: ipc::DesktopTabs,
     /// Chế độ không thanh bar: cửa sổ dùng cả chỗ của nó.
     pub bar_hidden: bool,
+    /// Mục tự khởi động (tên tệp `.desktop`) vẫn chạy dù TRE bỏ qua chúng mặc định
+    /// (`app::session::SKIPPED_AUTOSTART`).
+    pub autostart_allow: Vec<String>,
 }
 
 impl Default for Config {
@@ -71,6 +75,7 @@ impl Default for Config {
             accent: None,
             desktop_tabs: ipc::DesktopTabs::Classic,
             bar_hidden: false,
+            autostart_allow: Vec::new(),
         }
     }
 }
@@ -199,6 +204,10 @@ impl Config {
                 }
                 "terminal" => {
                     c.terminal = Some(value.to_string()).filter(|v| !v.is_empty());
+                    Ok(())
+                }
+                "autostart-allow" => {
+                    c.autostart_allow = value.split([' ', ',', ';']).filter(|v| !v.is_empty()).map(String::from).collect();
                     Ok(())
                 }
                 "gaps" => match value {
@@ -385,6 +394,14 @@ mod tests {
         }
         let (c, w) = Config::parse("desktop-tabs = round\n");
         assert_eq!((c.desktop_tabs, w.len()), (ipc::DesktopTabs::Classic, 1));
+    }
+
+    #[test]
+    fn autostart_allow_is_a_list_of_desktop_files() {
+        assert!(Config::default().autostart_allow.is_empty());
+        let (c, warnings) = Config::parse("autostart-allow = org.gnome.Evolution-alarm-notify.desktop, xiccd.desktop\n");
+        assert!(warnings.is_empty());
+        assert_eq!(c.autostart_allow, ["org.gnome.Evolution-alarm-notify.desktop", "xiccd.desktop"]);
     }
 
     #[test]

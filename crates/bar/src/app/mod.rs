@@ -337,6 +337,9 @@ struct Bar {
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // Ổ đang ghi dồn thì một dòng log vào session.log cũng bắt luồng ghi chờ: để luồng riêng chờ
+    // (platform::logpipe).
+    platform::logpipe::detach("tre-bar");
     // RAM và swap cùng hết thì bấm Super vẫn phải hiện được bảng (platform::memlock).
     platform::memlock::lock_memory("thanh bar");
     // Màu nhấn người dùng chọn (`accent = …` trong ~/.config/tre/config).

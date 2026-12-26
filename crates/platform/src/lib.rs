@@ -10,7 +10,8 @@
 //! - [`time`]: giờ, tên ngày và tháng (giao diện dùng tiếng Anh);
 //! - [`secret`]: giữ mật khẩu và xoá trắng khi bỏ đi;
 //! - [`input`]: mã nút chuột của Linux;
-//! - `memlock`: giữ bộ nhớ của chương trình trong RAM (chỉ trên Linux).
+//! - `memlock`: giữ bộ nhớ của chương trình trong RAM (chỉ trên Linux);
+//! - `logpipe`: ghi log (stderr) mà không bắt luồng gọi chờ ổ đĩa (chỉ trên Linux).
 //!
 //! Mọi hàm đọc biến môi trường (hay file hệ thống) đều có bản `*_from` nhận hàm đọc biến (hay đọc
 //! file), để test không phải đổi biến môi trường của cả chương trình.
@@ -21,6 +22,8 @@ pub mod distro;
 pub mod host;
 pub mod input;
 pub mod keyfile;
+#[cfg(target_os = "linux")]
+pub mod logpipe;
 #[cfg(target_os = "linux")]
 pub mod memlock;
 pub mod path;

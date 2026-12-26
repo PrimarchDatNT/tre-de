@@ -50,6 +50,9 @@ pub fn run() -> Result<(), Error> {
     if let Some(result) = subcommand() {
         return result;
     }
+    // Log vào session.log đi qua một luồng riêng: ổ đang ghi dồn thì chính luồng ghi phải chờ
+    // (balance_dirty_pages), không được là luồng vẽ (platform::logpipe).
+    platform::logpipe::detach("tre");
     init_logging();
     platform::memlock::lock_memory("compositor");
     let setup = Setup::read()?;
@@ -145,15 +148,18 @@ fn exit_on_error(name: &str, result: Result<(), Error>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Log (`tracing`): lọc theo `RUST_LOG` nếu có.
+/// Log (`tracing`): lọc theo `RUST_LOG` nếu có, không thì từ mức INFO, trừ [`QUIET`].
 #[cfg(target_os = "linux")]
 fn init_logging() {
-    if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
-        tracing_subscriber::fmt().with_env_filter(filter).init();
-    } else {
-        tracing_subscriber::fmt().init();
-    }
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(QUIET));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
 }
+
+/// Lọc log mặc định. calloop báo WARN "Received an event for non-existent source" mỗi lần sự kiện tới
+/// sau khi nguồn đã tự gỡ: nguồn chờ dmabuf của app (`wayland/compositor.rs`) tự gỡ khi buffer sẵn
+/// sàng, nên app vẽ 30 khung/giây (mpv) làm vô hại vài dòng mỗi 8 giây, cả ngày (HP 26-12-2026).
+#[cfg(target_os = "linux")]
+const QUIET: &str = "info,calloop::loop_logic=error";
 
 /// Những gì đọc từ tham số dòng lệnh và cấu hình lúc khởi động.
 #[cfg(target_os = "linux")]

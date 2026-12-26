@@ -23,10 +23,16 @@ use crate::ports::ProcessLauncher;
 /// app cũng không nên chậm theo (hạ nice cần quyền nên khi đó lệnh này không làm gì).
 fn normal_priority(cmd: &mut Command) -> &mut Command {
     use std::os::unix::process::CommandExt;
-    // An toàn: setpriority là lời gọi hệ thống, dùng được giữa fork và exec.
+    // App ghi log thẳng vào session.log, không qua pipe của compositor (platform::logpipe): app ghi
+    // nhiều thì tự nó chờ ổ, không làm đầy pipe mà luồng vẽ cũng ghi vào.
+    let log = platform::logpipe::child_stdio();
+    // An toàn: setpriority, fstat, dup2 là lời gọi hệ thống, dùng được giữa fork và exec.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             libc::setpriority(libc::PRIO_PROCESS, 0, 0);
+            if let Some(log) = log {
+                log.apply();
+            }
             Ok(())
         })
     }

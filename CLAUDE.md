@@ -86,6 +86,12 @@ giây đọc lại là vẽ cả cửa sổ.
   (theme giả làm lần tìm biểu tượng tốn ~1 s cả khi nằm trong RAM). Trên máy thật, lấy mẫu
   `/proc/<tre-bar>/task/<tid>/syscall` của luồng chính mỗi 20 ms để biết nó kẹt ở lời gọi nào khi ra khỏi
   poll lâu.
+- **Log cũng là ghi đĩa (0.71.2).** stderr của compositor, bar, tre-taskman là `session.log` trên ổ; ổ đang ghi dồn
+  thì một `eprintln!` bắt luồng gọi chờ `balance_dirty_pages` hay đọc inode từ ổ (HP 26-12-2026: luồng chính của
+  compositor đứng 60–240 ms mỗi dòng log). Từ 0.71.2 `platform::logpipe::detach` đổi stderr thành pipe 1 MB có luồng
+  riêng ghi vào file; app mở từ TRE vẫn ghi thẳng vào file (`child_stdio` trong `pre_exec` của `normal_priority`).
+  Chương trình TRE mới có stderr là file thì gọi `detach` đầu `run`. Đo: lấy mẫu `/proc/PID/task/TID/{stat,syscall,wchan}`
+  mỗi 10 ms, luồng ở D trong `write session.log` là dấu hiệu.
 - **Đo trên máy yếu, không chỉ desktop.** Desktop nhanh gấp ~3 lần HP nên lag không lộ ra ở đây. Cách đo
   đã dùng: thêm tạm vòng lặp có `TRE_BENCH` vào `preview_panel` (`crates/bar/src/main.rs`), dựng
   `cargo build --release -p bar`, chép `target/release/bar` sang HP, chạy

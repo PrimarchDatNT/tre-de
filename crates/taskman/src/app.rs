@@ -395,6 +395,8 @@ pub fn run(standby: bool, show: bool) -> Result<(), Box<dyn std::error::Error>> 
             None
         }
     };
+    // Log vào session.log qua luồng riêng: ổ đang ghi dồn thì luồng ghi phải chờ (platform::logpipe).
+    platform::logpipe::detach("tre-taskman");
     keep_heap();
     // Nạp font có thể chạy `fc-match`: làm trước `survive`, để tiến trình con không thừa hưởng
     // nice -10 và oom_score_adj -1000.

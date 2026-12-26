@@ -274,14 +274,17 @@ do_install() {
 
     local before
     before=$(installed_packages)
-    local -a apt_args=(install --install-recommends)
+    # Danh sách "gói tự cài không còn cần" của apt nói về gói khác của máy, không phải TRE: ẩn đi.
+    local -a apt_env=() apt_args=(-o APT::Get::HideAutoRemove=true install --install-recommends)
     if [ "$interactive" -eq 0 ]; then
         apt_args+=(-y)
+        # Gói TRE không hỏi gì qua debconf; không có terminal thì đừng để debconf thử từng kiểu hỏi.
+        apt_env=(env DEBIAN_FRONTEND=noninteractive)
     fi
     say ""
     say "Cài bằng apt…"
     local apt_status=0
-    "${sudo_cmd[@]}" apt-get "${apt_args[@]}" "${apt_files[@]}" || apt_status=$?
+    "${sudo_cmd[@]}" "${apt_env[@]}" apt-get "${apt_args[@]}" "${apt_files[@]}" || apt_status=$?
 
     # Nhớ các gói apt kéo theo (cả khi apt dừng giữa chừng), để --uninstall gỡ cùng.
     local pulled
@@ -405,12 +408,18 @@ do_uninstall() {
     fi
 
     say "Gỡ bằng apt…"
-    if ! "${sudo_cmd[@]}" apt-get purge -y "${ours[@]}" "${extra[@]}"; then
+    local -a purge=(env DEBIAN_FRONTEND=noninteractive apt-get -o APT::Get::HideAutoRemove=true purge -y)
+    if ! "${sudo_cmd[@]}" "${purge[@]}" "${ours[@]}" "${extra[@]}"; then
         [ ${#extra[@]} -gt 0 ] && [ ${#ours[@]} -gt 0 ] || die "apt không gỡ được; xem thông báo ở trên."
         warn "apt không gỡ được cùng các gói cài kèm; chỉ gỡ các gói TRE."
-        "${sudo_cmd[@]}" apt-get purge -y "${ours[@]}" || die "apt không gỡ được; xem thông báo ở trên."
+        "${sudo_cmd[@]}" "${purge[@]}" "${ours[@]}" || die "apt không gỡ được; xem thông báo ở trên."
     fi
     remove_record
+    # postrm của tre-desktop nhắc gỡ mako-notifier, mate-polkit khi chúng còn lúc nó chạy, kể cả khi chính
+    # lệnh apt này gỡ chúng ngay sau đó.
+    if [[ " ${extra[*]} " == *" mako-notifier "* ]] && [ -z "$(installed_version mako-notifier)" ]; then
+        say "(mako-notifier, mate-polkit cũng đã gỡ cùng: bỏ qua lời nhắc của tre-desktop ở trên.)"
+    fi
 
     local left=()
     for pkg in tre-desktop tre-term tre-filemanager; do
@@ -425,8 +434,13 @@ do_uninstall() {
     if grep -qs '/usr/lib/tre/greeter-session' /etc/greetd/config.toml; then
         warn "/etc/greetd/config.toml vẫn chạy màn hình đăng nhập TRE: sửa tệp đó trước khi khởi động lại máy."
     fi
-    if [ -n "$(installed_version greetd)" ]; then
-        say "greetd vẫn cài (bạn tự cài cho màn hình đăng nhập TRE); không dùng nữa: sudo apt purge greetd"
+    if [ -n "$(installed_version greetd)" ] && [ "$dm" != greetd ]; then
+        # Gói greetd của Debian 13 xoá /etc/systemd/system/display-manager.service khi purge, kể cả khi nó
+        # đang trỏ tới GDM / LightDM (đã thử 2026-12-26): máy khởi động ra màn hình chữ. dpkg-reconfigure
+        # của màn hình đăng nhập đang dùng tạo lại liên kết đó.
+        say "greetd vẫn cài (cài cho màn hình đăng nhập TRE). Không dùng nữa thì gỡ bằng:"
+        say "  sudo apt purge greetd && sudo dpkg-reconfigure ${dm:-gdm3}"
+        say "  (purge greetd xoá cả liên kết tới ${dm:-màn hình đăng nhập}; dpkg-reconfigure tạo lại, không thì máy khởi động ra màn hình chữ.)"
     fi
 }
 

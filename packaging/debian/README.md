@@ -37,6 +37,18 @@ terminal mà không có `--yes` thì dùng câu trả lời mặc định. Các 
 gỡ chúng cùng các gói TRE, chỉ khi không gói nào khác của máy còn cần (apt chạy thử trước), nên gỡ xong máy về
 đúng danh sách gói lúc trước.
 
+Đã thử (2026-12-26) trên máy ảo Debian 13 GNOME và XFCE nguyên bản, bộ cài `tre-debian-0.71.1`:
+- chạy có terminal, trả lời C / k (GNOME: Tre Term có, tre-filemanager không; XFCE ngược lại), rồi `--yes`
+  cài nốt gói còn lại, chạy lần ba thì "Không có gì cần cài";
+- apt cài kèm: GNOME `libseat1 libxcb-cursor0 mako-notifier mate-polkit mate-polkit-common` (tải 165 KB);
+  XFCE `libseat1 libxcb-cursor0 xwayland` (949 KB); Tre Term, tre-filemanager không kéo thêm gì;
+- vào phiên TRE (GDM sau `systemctl restart gdm3`, LightDM sau `restart lightdm`): File Manager mở từ menu
+  ứng dụng, chữ bằng font của gói TRE; Open của Text Editor (GNOME) và Ristretto (XFCE) hiện hộp của
+  tre-filemanager (Mousepad tự dựng hộp chọn tệp của GTK, có ô bảng mã, nên không đi qua portal và giữ hộp
+  của GTK); Super+Enter mở Tre Term;
+- `--uninstall` (GNOME: lúc màn hình đăng nhập TRE đang bật): trả lại GDM, purge gói TRE và gói cài kèm;
+  danh sách gói về y như trước khi cài, GDM / LightDM không còn phiên TRE, vào GNOME / Xfce bình thường.
+
 Dựng bộ cài từ các gói mới nhất trong `~/inbox/tre-debian/` (dựng ba gói trước bằng `build-deb.sh` của
 tre-de, tre-term, tre-filemanager):
 
@@ -140,4 +152,8 @@ phiên GNOME khi còn cài.
   dùng tài khoản `_greetd`, VT 7 như greetd của Debian, và ghi greetd vào `/etc/X11/default-display-manager`
   để lần nâng cấp gdm3, lightdm sau không tự bật lại màn hình đăng nhập cũ. `sudo tre-greeter-setup --undo`
   trả lại màn hình đăng nhập cũ (GDM, LightDM).
+  Gỡ greetd sau đó thì chạy thêm `dpkg-reconfigure` của màn hình đăng nhập đang dùng:
+  `sudo apt purge greetd && sudo dpkg-reconfigure gdm3` (hay `lightdm`). Gói greetd của Debian 13 xoá
+  `/etc/systemd/system/display-manager.service` khi purge, kể cả khi nó trỏ tới GDM (đã thử trên máy ảo,
+  không cần bật greetd lần nào), và máy khởi động ra màn hình chữ.
 - **ananicy-cpp:** Debian không có gói, nên `/etc/ananicy.d/tre.rules` nằm đó mà không ai đọc.

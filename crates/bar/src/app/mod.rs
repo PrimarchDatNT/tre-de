@@ -342,6 +342,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     platform::logpipe::detach("tre-bar");
     // RAM và swap cùng hết thì bấm Super vẫn phải hiện được bảng (platform::memlock).
     platform::memlock::lock_memory("thanh bar");
+    // Cả binary và thư viện nhỏ vào RAM ngay (luồng nền): bảng mở lần đầu không chờ ổ.
+    platform::memlock::preload("thanh bar");
     // Màu nhấn người dùng chọn (`accent = …` trong ~/.config/tre/config).
     ui_kit::palette::load_accent();
     let desktop_tabs = platform::xdg::app_config_dir()

@@ -95,6 +95,10 @@ packaging/debian/build-deb.sh                      # gói ra ở ~/inbox/tre-deb
 sudo apt install ./tre-desktop_0.71.1-1_amd64.deb
 ```
 
+Cài cả TRE, Tre Term và tre-filemanager bằng một lệnh: `packaging/debian/make-bundle.sh` gói ba `.deb` cùng
+script `install-tre.sh` thành `tre-debian-<bản>.tar.gz`; trên máy Debian giải nén rồi chạy `./install-tre.sh`
+(hỏi có cài Tre Term, tre-filemanager không; `--yes` không hỏi, `--uninstall` gỡ).
+
 GDM chỉ đọc danh sách phiên lúc nó mở: đăng xuất một lần (hay `sudo systemctl restart gdm`) là thấy phiên
 **TRE**. LightDM (máy XFCE) cũng liệt kê nó. Màn hình đăng nhập của TRE là tuỳ chọn: `sudo apt install greetd`
 rồi `sudo tre-greeter-setup`; `sudo tre-greeter-setup --undo` trả lại GDM hay LightDM. Cách gỡ, khác gói Arch

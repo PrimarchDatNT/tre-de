@@ -7,6 +7,43 @@ Arch (`packaging/install-tree.sh`). Cài xong, màn hình đăng nhập (GDM, Li
 hệ thống đang có giữ nguyên. TRE dùng lại đồ của desktop đã cài (GNOME, XFCE, KDE): terminal, trình hiện
 thông báo, hộp hỏi mật khẩu, kho khoá, portal; phiên của desktop đó không bị đổi gì (kể cả chữ).
 
+## Cài bằng một lệnh (bộ cài)
+
+Bộ cài gồm `install-tre.sh`, ba gói `.deb` (tre-desktop, tre-term, tre-filemanager), `README.txt` và
+`SHA256SUMS`, trong một tệp nén. Chép tệp nén sang máy Debian 13 amd64 rồi:
+
+```sh
+tar xzf tre-debian-0.71.1.tar.gz && cd tre-debian-0.71.1
+./install-tre.sh
+```
+
+Script kiểm máy là Debian 13 amd64 (`--force` bỏ qua), kiểm `SHA256SUMS`, luôn cài tre-desktop, hỏi có cài
+thêm Tre Term và tre-filemanager không (Enter là có), rồi cài mọi gói đã chọn bằng **một** lệnh
+`sudo apt-get install --install-recommends` để apt giải phụ thuộc cùng lúc. Gói nào máy đã có bản bằng hay mới
+hơn thì bỏ qua (không bao giờ hạ cấp), nên chạy lại bao nhiêu lần cũng được. Cài xong nó in các bước tiếp
+theo: đăng xuất và chọn phiên TRE, fcitx5 để gõ tiếng Việt, màn hình đăng nhập TRE (tuỳ chọn), cách gỡ.
+
+| Tham số | Làm gì |
+|---|---|
+| `-y`, `--yes` | cài cả ba, không hỏi |
+| `--no-term`, `--no-filemanager` | không cài Tre Term / tre-filemanager (không hỏi) |
+| `--uninstall` | gỡ hẳn (purge) các gói TRE, trả lại màn hình đăng nhập cũ nếu đang dùng màn hình của TRE |
+| `--force` | chạy cả trên máy không phải Debian 13 amd64, hay bằng root |
+| `--help` | cách dùng |
+
+Chạy bằng tài khoản thường có sudo (script từ chối chạy bằng root nếu không có `--force`). Stdin không phải
+terminal mà không có `--yes` thì dùng câu trả lời mặc định. Các gói apt kéo theo lúc cài (máy GNOME:
+`mako-notifier`, `mate-polkit`, `libseat1`…) được ghi ở `/var/lib/tre-installer/pulled-packages`; `--uninstall`
+gỡ chúng cùng các gói TRE, chỉ khi không gói nào khác của máy còn cần (apt chạy thử trước), nên gỡ xong máy về
+đúng danh sách gói lúc trước.
+
+Dựng bộ cài từ các gói mới nhất trong `~/inbox/tre-debian/` (dựng ba gói trước bằng `build-deb.sh` của
+tre-de, tre-term, tre-filemanager):
+
+```sh
+packaging/debian/make-bundle.sh     # -> ~/inbox/tre-debian/tre-debian-<bản>/ và tre-debian-<bản>.tar.gz
+```
+
 ## Dựng gói
 
 Trên một máy Linux có `podman` (không cần root, không cài gì lên máy):

@@ -57,6 +57,7 @@ crates/
                (số liệu cả máy: phân tích /proc, /sys, tính tốc độ, có test), `draw` (vẽ, mọi hệ điều
                hành, `--preview` ra PNG), `poll` (luồng hỏi), `sample` (đọc /proc, /sys), `app/` (sctk).
   taskman/     Quản lý tiến trình (`tre-taskman`, Ctrl+Shift+Esc): chạy chờ sẵn trong RAM nên mở được cả khi máy hết RAM.
+               Máy đang chậm vì đâu (CPU, RAM, swap, ổ đĩa, GPU, PSI, biểu đồ 60 giây), dừng được Waydroid.
   prefetch/    Đọc trước file trên ổ cứng quay (`tre-prefetch`): lúc vào phiên và lúc mở app.
   portal/      Hộp chọn tệp của phiên (`tre-portal`, cổng FileChooser của xdg-desktop-portal): mở / lưu
                tệp bằng `tre-filemanager --file-dialog` nếu máy có, không thì chuyển sang cổng KDE.

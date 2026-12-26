@@ -81,7 +81,7 @@ app và lỡ nhịp; giờ compositor cắt phần thừa đó của cửa sổ 
 ## TRE Performance (tre-perf)
 
 Xem số liệu đó dạng biểu đồ, theo thời gian thật. Cửa sổ nổi như tre-taskman (hộp công cụ kiểu JetBrains
-Toolbox): nổi trên mọi desktop, không theo luật xếp ô, mở trên màn hình có con trỏ, nhỏ bằng tre-taskman
+Toolbox): nổi trên mọi desktop, không theo luật xếp ô, mở trên màn hình có con trỏ, mở nhỏ
 (680×520, cũng là cỡ nhỏ nhất); kéo mép hay phóng to để đổi cỡ tới cả màn hình. Lúc nhỏ có dòng tóm tắt,
 *Frame interval*, *System* và bốn dòng app; cao hơn thì lần lượt thêm *Render and present*, *Frames per
 second*, rồi thêm dòng app; rộng hơn thì dòng tóm tắt thêm upload, GPU, con trỏ phần cứng.
@@ -141,6 +141,25 @@ swap.
 `crates/compositor/src/services/taskman.rs`), đã nạp font, vẽ thử và khoá hết trong RAM; phím tắt chỉ bảo nó
 hiện cửa sổ, đóng cửa sổ thì nó về chờ tiếp. Mở một chương trình mới lúc đó có khi không bao giờ xong: kernel
 vứt code của nó khỏi RAM trước khi nó kịp chạy.
+
+Từ 0.71.0 cửa sổ đó (980×680) cũng là chỗ xem máy đang chậm vì đâu, không cần mở thêm gì:
+- câu kết luận trên cùng (`taskman::sys::verdict`), tô đỏ khi máy đứng: "The disk is the bottleneck" khi "full"
+  của /proc/pressure/io từ 20% (vụ 26-12-2026 trên desktop: CPU rảnh, I/O full 56%, swap 12 GB), "Out of
+  memory" khi full của bộ nhớ từ 10%, rồi các mức nhẹ hơn;
+- thẻ CPU (từng lõi, iowait), Memory (đang dùng / bộ nhớ đệm / còn dùng được), Swap (vào / ra mỗi giây, tiến
+  trình chiếm swap nhiều nhất), Disk (% bận của ổ bận nhất, đọc / ghi), GPU, mỗi thẻ một biểu đồ 60 giây;
+  ba ô áp lực (PSI) của CPU, bộ nhớ, ổ đĩa;
+- danh sách tiến trình thêm cột Swap (VmSwap), Read / Write (/proc/<pid>/io, chỉ tiến trình của mình), GPU
+  (fdinfo DRM), bấm đầu cột để sắp.
+
+GPU: thẻ lấy phần trăm thời gian GPU thức từ thời gian ngủ RC6 (i915) / gtidle (xe) hay `gpu_busy_percent`
+(amdgpu), ai cũng đọc được; cột GPU lấy bộ nhớ và thời gian bận của từng client trong fdinfo DRM (chỉ tiến trình
+của mình; compositor có file capability nên không đọc được). i915 của HD 3000 (HP) chỉ báo bộ nhớ, không báo
+thời gian bận (`drm-engine-*`): cột chỉ hiện MB. i915 PMU cần CAP_PERFMON (perf_event_paranoid là 2): không dùng.
+
+Chỉ đọc khi cửa sổ đang mở (bản chạy chờ không tốn gì). Đo 26-12-2026 ở tỉ lệ 1: HP vẽ cả 13 ms, mỗi giây
+(số đổi) 5,6 ms, rê chuột qua một dòng 0,8 ms; đọc /proc ~9 ms mỗi giây (66 tiến trình). Desktop: vẽ cả 4,8 ms,
+mỗi giây 1,9 ms; cả cửa sổ tốn 2,1% một lõi khi mở (0.70.3: 1,2%), 0 khi ẩn (`kwin_wayland --virtual`).
 
 ### Thanh bar không chờ ổ đĩa
 

@@ -85,14 +85,26 @@ pub const SAVE: &str = "\u{e14d}";
 pub const ACTIVITY: &str = "\u{e038}";
 pub const PALETTE: &str = "\u{e1dd}";
 
+// Trình quản lý tiến trình (tre-taskman).
+pub const CPU: &str = "\u{e0a9}";
+pub const MEMORY_STICK: &str = "\u{e445}";
+pub const LAYERS_2: &str = "\u{e52a}";
+pub const HARD_DRIVE: &str = "\u{e0ed}";
+pub const GPU: &str = "\u{e66a}";
+pub const GAUGE: &str = "\u{e1bf}";
+pub const ALERT_TRIANGLE: &str = "\u{e193}";
+pub const CHECK_CIRCLE: &str = "\u{e07c}";
+pub const SQUARE_STOP: &str = "\u{e685}";
+
 /// Mọi biểu tượng ở trên (để kiểm tra font có đủ).
-pub const ALL: [&str; 63] = [
+pub const ALL: [&str; 72] = [
     WIFI, WIFI_HIGH, WIFI_LOW, WIFI_ZERO, WIFI_OFF, NETWORK, BLUETOOTH, VOLUME_2, VOLUME_1, VOLUME, VOLUME_X, MIC,
     MIC_OFF, MUSIC, SUN, MOON_STAR, MONITOR, PLUS, BATTERY_FULL, BATTERY_MEDIUM, BATTERY_LOW, BATTERY, ZAP, PLAY, PAUSE,
     SQUARE, SKIP_BACK, SKIP_FORWARD, REWIND, FAST_FORWARD, LOCK, MONITOR_OFF, LOG_OUT, MOON, ROTATE_CW, POWER, USER,
     APP_WINDOW, COLUMNS_2, COPY, MINUS, X, HEADPHONES, KEYBOARD, MOUSE, GAMEPAD_2, SMARTPHONE, LAPTOP,
     SEARCH, CLIPBOARD, CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, REFRESH_CW, CIRCLE, CIRCLE_DOT, STAR, QR_CODE, PENCIL,
-    FILE, SAVE, ACTIVITY, PALETTE,
+    FILE, SAVE, ACTIVITY, PALETTE, CPU, MEMORY_STICK, LAYERS_2, HARD_DRIVE, GPU, GAUGE, ALERT_TRIANGLE, CHECK_CIRCLE,
+    SQUARE_STOP,
 ];
 
 #[cfg(test)]

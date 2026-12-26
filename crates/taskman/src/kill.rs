@@ -3,6 +3,11 @@
 //! kết quả, và lúc nào thì SIGKILL tiến trình không chịu thoát. Phần quyết định là thuần, test
 //! được trên mọi hệ điều hành; phần gửi tín hiệu qua pidfd ([`pidfd`]) chỉ có trên Linux.
 //!
+//! Không phải tiến trình nào cũng kết thúc được bằng tín hiệu: [`plan`] chọn cách trước. Tiến trình của
+//! người dùng khác thì giải thích (kernel trả EPERM, trước đây hiện thành một câu khó hiểu); một phần của
+//! Waydroid thì dừng cả phiên Waydroid qua tiến trình `waydroid session` của mình, vì Android chạy bằng
+//! uid riêng trong container của root (vụ HP 26-12-2026: bấm End task trên Waydroid chỉ nhận lỗi).
+//!
 //! Chữ hiện trên cửa sổ (câu cảnh báo, lỗi) bằng tiếng Anh như mọi chữ khác của giao diện.
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -10,10 +15,15 @@
 use std::time::{Duration, Instant};
 
 use crate::draw::{Button, Tone};
+use crate::proc::{Proc, Tag, Waydroid, owned_by};
 
 /// Sau SIGTERM chừng này mà tiến trình vẫn sống thì gửi SIGKILL (như Windows: End task nhắc
 /// lần hai thì giết hẳn).
 pub const FORCE_AFTER: Duration = Duration::from_secs(2);
+
+/// Phiên Waydroid đã nhận SIGTERM được chừng này để tự dừng container (Android tắt mất vài giây, lâu hơn
+/// trên ổ HDD) trước khi bị SIGKILL: giết sớm thì nó không kịp báo dịch vụ container.
+pub const WAYDROID_GRACE: Duration = Duration::from_secs(30);
 
 /// Thời gian để bấm lần hai xác nhận, cũng là thời gian một dòng trạng thái còn hiện.
 pub const CONFIRM_FOR: Duration = Duration::from_secs(5);
@@ -51,6 +61,56 @@ pub fn danger(pid: i32, name: &str, me: Me) -> Option<String> {
     }
     None
 }
+
+/// Bấm End task trên một tiến trình thì làm gì (trước khi hỏi lại, xem [`Confirm`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Plan {
+    /// Kết thúc nó cùng mọi con cháu (SIGTERM, rồi SIGKILL nếu không thoát).
+    End,
+    /// Dừng cả Waydroid: SIGTERM tiến trình `waydroid session` của mình (`session`), không có thì chạy
+    /// `waydroid session stop` (dịch vụ container nhận lệnh dừng từ mọi người dùng qua D-Bus).
+    StopWaydroid { session: Option<Target> },
+    /// Không làm được: câu giải thích.
+    Refuse(String),
+}
+
+/// Câu ngắn hiện sẵn dưới tên tiến trình đang chọn, và cách bấm End task (xem [`Plan`]). `owner`: tên
+/// người dùng của uid thật của nó ("root", "uid 10057" cho app Android); `session`: tiến trình
+/// `waydroid session` của mình đang chạy, nếu có.
+pub fn plan(p: &Proc, my_uid: u32, owner: &str, session: Option<Target>) -> (Plan, Option<String>) {
+    let mine = p.uids.is_none_or(|u| owned_by(u, my_uid));
+    match &p.tag {
+        Tag::Waydroid(Waydroid::Android) if !mine => {
+            (Plan::StopWaydroid { session }, Some("Android app in Waydroid: close its window, or stop all of Waydroid here.".into()))
+        }
+        Tag::Waydroid(Waydroid::Android | Waydroid::Host | Waydroid::Session) => {
+            (Plan::StopWaydroid { session }, Some("Part of Waydroid: End task stops Waydroid and every Android app in it.".into()))
+        }
+        _ if mine => (Plan::End, None),
+        Tag::Container(kind) => (
+            Plan::Refuse(format!(
+                "{} (pid {}) runs as {owner} in a {kind} container: Task Manager can only end your own processes. Stop the container instead.",
+                p.comm, p.pid
+            )),
+            Some(format!("Runs as {owner} in a {kind} container: can't be ended from here.")),
+        ),
+        _ => (
+            Plan::Refuse(format!("{} (pid {}) runs as {owner}, not as you: only an administrator can end it (sudo kill {}).", p.comm, p.pid, p.pid)),
+            Some(format!("Runs as {owner}: only an administrator can end it.")),
+        ),
+    }
+}
+
+/// Câu cảnh báo khi dừng Waydroid (phải bấm lần hai).
+pub const STOP_WAYDROID: &str = "Stops Waydroid and every Android app in it.";
+
+/// Câu báo đã nhờ phiên Waydroid tự dừng.
+pub fn stopping_waydroid(session: &Target) -> String {
+    format!("Stopping Waydroid: asked its session ({}, pid {}) to shut Android down...", session.name, session.pid)
+}
+
+/// Câu báo đã chạy `waydroid session stop` (không có phiên nào của mình).
+pub const STOPPING_WAYDROID_CMD: &str = "Stopping Waydroid with \"waydroid session stop\"...";
 
 /// Một tiến trình sẽ nhận tín hiệu: pid, lúc bắt đầu (nhận ra pid đã bị cấp lại) và tên.
 #[derive(Clone, Debug, PartialEq)]
@@ -139,11 +199,12 @@ impl Confirm {
     }
 
     /// Nút End task trông thế nào khi đang chọn tiến trình `selected`: mờ khi không có gì để kết
-    /// thúc (danh sách trống, hay chính cửa sổ này), đỏ khi đang chờ xác nhận.
-    pub fn button(&self, selected: Option<i32>, me: Me, now: Instant) -> Button {
+    /// thúc (danh sách trống, chính cửa sổ này, hay `refused`: tiến trình của người khác, xem [`plan`]),
+    /// đỏ khi đang chờ xác nhận.
+    pub fn button(&self, selected: Option<i32>, refused: bool, me: Me, now: Instant) -> Button {
         match selected {
             None => Button::Disabled,
-            Some(pid) if pid == me.pid => Button::Disabled,
+            Some(pid) if pid == me.pid || refused => Button::Disabled,
             Some(pid) if self.waiting_for(pid, now) => Button::Confirm,
             Some(_) => Button::Ready,
         }
@@ -198,7 +259,7 @@ pub fn already_ending(name: &str, pid: i32) -> String {
 /// Câu báo lỗi khi gửi tín hiệu cho tiến trình `name` thất bại với mã lỗi `errno`.
 pub fn failure(name: &str, pid: i32, errno: i32) -> String {
     match errno {
-        libc::EPERM => format!("Not allowed to end {name} (pid {pid}): it runs as another user."),
+        libc::EPERM => format!("Not allowed to end {name} (pid {pid}): it belongs to another user, so only an administrator can end it."),
         libc::ESRCH => format!("{name} (pid {pid}) has already exited."),
         _ => format!("Could not end {name} (pid {pid}): {}.", std::io::Error::from_raw_os_error(errno)),
     }
@@ -300,13 +361,14 @@ mod tests {
     fn the_button_shows_what_a_press_does() {
         let mut c = Confirm::default();
         let t0 = Instant::now();
-        assert_eq!(c.button(None, ME, t0), Button::Disabled, "danh sách trống");
-        assert_eq!(c.button(Some(ME.pid), ME, t0), Button::Disabled, "chính cửa sổ này");
-        assert_eq!(c.button(Some(400), ME, t0), Button::Ready);
+        assert_eq!(c.button(None, false, ME, t0), Button::Disabled, "danh sách trống");
+        assert_eq!(c.button(Some(ME.pid), false, ME, t0), Button::Disabled, "chính cửa sổ này");
+        assert_eq!(c.button(Some(400), false, ME, t0), Button::Ready);
+        assert_eq!(c.button(Some(400), true, ME, t0), Button::Disabled, "tiến trình của người khác");
         c.request(400, "tre", ME, t0);
-        assert_eq!(c.button(Some(400), ME, t0), Button::Confirm);
-        assert_eq!(c.button(Some(401), ME, t0), Button::Ready, "chỉ tiến trình đang hỏi");
-        assert_eq!(c.button(Some(400), ME, t0 + CONFIRM_FOR), Button::Ready, "hết hạn");
+        assert_eq!(c.button(Some(400), false, ME, t0), Button::Confirm);
+        assert_eq!(c.button(Some(401), false, ME, t0), Button::Ready, "chỉ tiến trình đang hỏi");
+        assert_eq!(c.button(Some(400), false, ME, t0 + CONFIRM_FOR), Button::Ready, "hết hạn");
     }
 
     #[test]
@@ -377,7 +439,7 @@ mod tests {
 
     #[test]
     fn failures_read_naturally() {
-        assert_eq!(failure("sshd", 700, libc::EPERM), "Not allowed to end sshd (pid 700): it runs as another user.");
+        assert_eq!(failure("sshd", 700, libc::EPERM), "Not allowed to end sshd (pid 700): it belongs to another user, so only an administrator can end it.");
         assert_eq!(failure("brave", 9, libc::ESRCH), "brave (pid 9) has already exited.");
         assert!(failure("brave", 9, libc::EINVAL).starts_with("Could not end brave (pid 9): "));
     }
@@ -411,6 +473,41 @@ mod tests {
         assert_eq!(ending_tree("brave", 9, 0), "Ending brave (pid 9)...");
         assert_eq!(ending_tree("zsh", 9, 1), "Ending zsh (pid 9) and 1 child process...");
         assert_eq!(ending_tree("cargo", 9, 5), "Ending cargo (pid 9) and 5 child processes...");
+    }
+
+    fn proc_of(uids: (u32, u32), tag: Tag) -> Proc {
+        Proc { uids: Some(uids), tag, ..Proc::new(5980, "surfaceflinger", 'S', 40_000) }
+    }
+
+    #[test]
+    fn waydroid_is_stopped_through_its_session() {
+        let session = Target { pid: 4100, start: 7, name: "waydroid".into() };
+        // Android `system` (uid 1000 = người dùng của máy): kernel cho giết, nhưng phải dừng cả phiên.
+        let (p, hint) = plan(&proc_of((1000, 1000), Tag::Waydroid(Waydroid::Android)), 1000, "datnt", Some(session.clone()));
+        assert_eq!(p, Plan::StopWaydroid { session: Some(session.clone()) });
+        assert!(hint.unwrap().starts_with("Part of Waydroid"));
+        // App Android (uid 10057): không giết được, vẫn dừng được cả Waydroid.
+        let (p, hint) = plan(&proc_of((10057, 10057), Tag::Waydroid(Waydroid::Android)), 1000, "uid 10057", None);
+        assert_eq!(p, Plan::StopWaydroid { session: None });
+        assert!(hint.unwrap().contains("close its window"));
+        // Dịch vụ container của root.
+        let (p, _) = plan(&proc_of((0, 0), Tag::Waydroid(Waydroid::Host)), 1000, "root", Some(session.clone()));
+        assert_eq!(p, Plan::StopWaydroid { session: Some(session) });
+        // `waydroid app launch` của mình: kết thúc như thường.
+        assert_eq!(plan(&proc_of((1000, 1000), Tag::Waydroid(Waydroid::Tool)), 1000, "datnt", None), (Plan::End, None));
+    }
+
+    #[test]
+    fn other_users_get_an_explanation_not_an_error() {
+        let (p, hint) = plan(&proc_of((0, 0), Tag::None), 1000, "root", None);
+        assert_eq!(p, Plan::Refuse("surfaceflinger (pid 5980) runs as root, not as you: only an administrator can end it (sudo kill 5980).".into()));
+        assert_eq!(hint.as_deref(), Some("Runs as root: only an administrator can end it."));
+        let (p, _) = plan(&proc_of((0, 0), Tag::Container("Docker".into())), 1000, "root", None);
+        assert!(matches!(p, Plan::Refuse(m) if m.contains("in a Docker container")));
+        assert_eq!(plan(&proc_of((1000, 0), Tag::None), 1000, "datnt", None).0, Plan::End, "sudo mình mở");
+        assert_eq!(plan(&proc_of((1000, 1000), Tag::Container("Flatpak".into())), 1000, "datnt", None).0, Plan::End, "Flatpak của mình");
+        let unknown = Proc::new(9, "x", 'S', 1);
+        assert_eq!(plan(&unknown, 1000, "?", None).0, Plan::End, "chưa đọc được chủ: thử, lỗi thì báo");
     }
 
     #[test]

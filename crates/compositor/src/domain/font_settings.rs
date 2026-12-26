@@ -1,9 +1,11 @@
 //! Một thiết lập chữ cho cả phiên: chữ của TRE và chữ của mọi app khử răng cưa cùng một kiểu.
 //!
 //! Nguồn: thiết lập chữ của KDE (`kdeglobals`: `XftAntialias`, `XftSubPixel`, `XftHintStyle`, chỉnh
-//! ở System Settings → Text & Fonts). KDE chưa đặt gì thì theo cách xếp điểm con mà màn hình đầu tiên
-//! báo qua DRM (không báo thì R, G, B ngang, như terminal của Zed). Lúc vào phiên compositor chép
-//! thiết lập này sang chỗ từng loại app đọc:
+//! ở System Settings → Text & Fonts). Máy không có KDE (không có `kdeglobals`, như Debian cài GNOME)
+//! thì theo GNOME (gsettings `org.gnome.desktop.interface`), để vào TRE không đổi chữ của phiên GNOME
+//! (hai phiên dùng chung gsettings và tệp fontconfig). Không có cả hai thì theo cách xếp điểm con mà
+//! màn hình đầu tiên báo qua DRM (không báo thì R, G, B ngang, như terminal của Zed). Lúc vào phiên
+//! compositor chép thiết lập này sang chỗ từng loại app đọc:
 //!
 //! - chữ của TRE (thanh bar, thanh tiêu đề, màn khoá, màn đăng nhập): biến `TRE_TEXT_AA` và
 //!   `TRE_TEXT_HINT` mà `textrender` đọc ([`FontSettings::text_aa_env`], [`FontSettings::text_hint_env`]);
@@ -33,6 +35,10 @@ pub const FREETYPE_ENV: &str = "FREETYPE_PROPERTIES";
 /// Qt đã dùng bộ hinting tự động với `hintslight`, nên chỉ cần bật làm dày nét.
 pub const FREETYPE_DEFAULT: &str = "autofitter:no-stem-darkening=0 autofitter:darkening-parameters=500,450,1000,450,1667,450,2333,0";
 
+/// Lệnh đọc thiết lập chữ của GNOME, theo thứ tự [`FontSettings::from_gsettings`] đọc.
+pub const GSETTINGS_QUERY: &str = "for k in font-antialiasing font-rgba-order font-hinting; do \
+    gsettings get org.gnome.desktop.interface $k || exit 1; done";
+
 /// Tên tệp fontconfig của TRE trong `~/.config/fontconfig/conf.d/` (fontconfig đọc thư mục này
 /// trước `~/.config/fontconfig/fonts.conf`, nên luật người dùng hay KDE ghi ở đó vẫn được ưu tiên).
 pub const FONTCONFIG_FILE: &str = "90-tre-text.conf";
@@ -60,9 +66,24 @@ pub struct FontSettings {
 }
 
 impl FontSettings {
-    /// Thiết lập của phiên: của KDE (`kdeglobals`), KDE chưa đặt gì thì theo màn hình.
-    pub fn effective(kdeglobals: Option<&str>, screen: Subpixels) -> Self {
-        kdeglobals.and_then(Self::from_kdeglobals).unwrap_or_else(|| Self::for_screen(screen))
+    /// Thiết lập của phiên: của KDE (`kdeglobals`), KDE chưa đặt gì thì của GNOME (`gnome`: kết quả
+    /// [`GSETTINGS_QUERY`]), không có nữa thì theo màn hình.
+    pub fn effective(kdeglobals: Option<&str>, gnome: Option<&str>, screen: Subpixels) -> Self {
+        kdeglobals
+            .and_then(Self::from_kdeglobals)
+            .or_else(|| gnome.and_then(Self::from_gsettings))
+            .unwrap_or_else(|| Self::for_screen(screen))
+    }
+
+    /// Đọc kết quả của [`GSETTINGS_QUERY`]: ba dòng `'grayscale'`, `'rgb'`, `'slight'`. `None` nếu
+    /// thiếu dòng hay giá trị lạ.
+    pub fn from_gsettings(text: &str) -> Option<Self> {
+        let mut lines = text.lines().map(|l| l.trim().trim_matches('\''));
+        let pick = |v: Option<&str>, allowed: &[&'static str]| allowed.iter().copied().find(|a| Some(*a) == v);
+        let antialiasing = pick(lines.next(), &["none", "grayscale", "rgba"])?;
+        let rgba_order = pick(lines.next(), &["rgb", "bgr", "vrgb", "vbgr"])?;
+        let hinting = pick(lines.next(), &["none", "slight", "medium", "full"])?;
+        Some(Self { antialiasing, rgba_order, hinting })
     }
 
     /// Đọc nhóm `[General]` của `kdeglobals`. `None` nếu KDE chưa đặt gì.
@@ -223,16 +244,33 @@ mod tests {
     #[test]
     fn kde_wins_over_the_screen() {
         let kde_gray = "[General]\nXftSubPixel=none\n";
-        assert_eq!(FontSettings::effective(Some(kde_gray), Subpixels::HorizontalBgr).antialiasing, "grayscale");
+        assert_eq!(FontSettings::effective(Some(kde_gray), None, Subpixels::HorizontalBgr).antialiasing, "grayscale");
         // KDE chưa đặt (hoặc không có kdeglobals, như tài khoản của màn đăng nhập): theo màn hình.
-        assert_eq!(FontSettings::effective(Some("[General]\nfont=Noto Sans\n"), Subpixels::HorizontalBgr).rgba_order, "bgr");
-        assert_eq!(FontSettings::effective(None, Subpixels::Unknown), FontSettings::for_screen(Subpixels::HorizontalRgb));
+        assert_eq!(FontSettings::effective(Some("[General]\nfont=Noto Sans\n"), None, Subpixels::HorizontalBgr).rgba_order, "bgr");
+        assert_eq!(FontSettings::effective(None, None, Subpixels::Unknown), FontSettings::for_screen(Subpixels::HorizontalRgb));
         assert_eq!(FontSettings::for_screen(Subpixels::VerticalBgr).rgba_order, "vbgr");
     }
 
     #[test]
+    fn gnome_settings_come_after_kde_and_before_the_screen() {
+        let gnome = "'grayscale'\n'rgb'\n'slight'\n";
+        let s = FontSettings::from_gsettings(gnome).unwrap();
+        assert_eq!(s, FontSettings { antialiasing: "grayscale", rgba_order: "rgb", hinting: "slight" });
+        assert_eq!(FontSettings::effective(None, Some(gnome), Subpixels::HorizontalBgr), s, "máy GNOME: không đổi chữ của GNOME");
+        let kde_rgb = "[General]\nXftSubPixel=rgb\n";
+        assert_eq!(FontSettings::effective(Some(kde_rgb), Some(gnome), Subpixels::Unknown).antialiasing, "rgba", "KDE trước");
+        assert_eq!(
+            FontSettings::effective(None, Some("'rgba'\n'bgr'\n"), Subpixels::HorizontalRgb),
+            FontSettings::for_screen(Subpixels::HorizontalRgb),
+            "thiếu dòng: theo màn hình"
+        );
+        assert_eq!(FontSettings::from_gsettings("'rgba'\n'rgb'\n'hintfull'\n"), None, "giá trị lạ");
+        assert_eq!(FontSettings::from_gsettings("'rgba'\n'bgr'\n'full'\n").map(|s| s.text_aa_env()), Some(Some("bgr")));
+    }
+
+    #[test]
     fn tre_text_follows_the_same_choice() {
-        let tre = |kde: &str, screen| FontSettings::effective(Some(kde), screen).text_aa_env();
+        let tre = |kde: &str, screen| FontSettings::effective(Some(kde), None, screen).text_aa_env();
         assert_eq!(tre("", Subpixels::HorizontalRgb), None, "mặc định của textrender");
         assert_eq!(tre("", Subpixels::Unknown), None);
         assert_eq!(tre("", Subpixels::HorizontalBgr), Some("bgr"));
@@ -248,7 +286,7 @@ mod tests {
 
     #[test]
     fn tre_text_hinting_follows_kde() {
-        let hint = |kde: &str| FontSettings::effective(Some(kde), Subpixels::HorizontalRgb).text_hint_env();
+        let hint = |kde: &str| FontSettings::effective(Some(kde), None, Subpixels::HorizontalRgb).text_hint_env();
         assert_eq!(hint(""), None, "KDE chưa đặt: hinting nhẹ, mặc định của textrender");
         assert_eq!(hint("[General]\nXftHintStyle=hintslight\n"), None);
         assert_eq!(hint("[General]\nXftHintStyle=hintnone\n"), Some("none"));

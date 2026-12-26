@@ -68,7 +68,8 @@ impl Font {
     }
 
     /// Tìm một file font theo tên trong các thư mục font thường gặp của macOS và Linux (và trong
-    /// `$TRE_FONT_DIR` nếu đặt, để thử font chưa cài).
+    /// `$TRE_FONT_DIR` nếu đặt, để thử font chưa cài). Font gói TRE cài kèm nằm ở `/usr/share/fonts/TTF`
+    /// (Arch) hay `/usr/share/fonts/truetype/tre` (Debian, packaging/debian/build-deb.sh).
     pub fn find(file_name: &str) -> Option<Self> {
         let mut dirs = Vec::new();
         if let Some(dir) = std::env::var_os("TRE_FONT_DIR") {
@@ -80,7 +81,14 @@ impl Font {
                 dirs.push(home.join(d));
             }
         }
-        for d in ["/Library/Fonts", "/usr/share/fonts/TTF", "/usr/share/fonts/truetype", "/usr/share/fonts", "/usr/local/share/fonts"] {
+        for d in [
+            "/Library/Fonts",
+            "/usr/share/fonts/TTF",
+            "/usr/share/fonts/truetype/tre",
+            "/usr/share/fonts/truetype",
+            "/usr/share/fonts",
+            "/usr/local/share/fonts",
+        ] {
             dirs.push(std::path::PathBuf::from(d));
         }
         dirs.iter().find_map(|d| Self::from_file(d.join(file_name), 0).ok().flatten())

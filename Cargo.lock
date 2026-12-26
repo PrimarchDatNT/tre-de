@@ -476,6 +476,7 @@ dependencies = [
  "layout",
  "libc",
  "platform",
+ "png 0.18.1",
  "serde_json",
  "smithay",
  "smithay-drm-extras",

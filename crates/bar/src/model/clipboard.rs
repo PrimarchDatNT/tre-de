@@ -444,7 +444,8 @@ pub fn sample() -> History {
     let size = 48u32;
     let rgba = (0..size * size).flat_map(|i| [0x3a + (i % size) as u8, 0x7c, 0xc7 - (i / size) as u8, 255]).collect();
     let thumb = Some(Arc::new(Icon { w: size, h: size, rgba }));
-    let mut pinned = Entry::text("sudo pacman -Syu");
+    // Lệnh cập nhật máy theo đúng distro đang chạy (pacman hay apt).
+    let mut pinned = Entry::text(platform::distro::family().upgrade_command());
     pinned.starred = true;
     History {
         items: vec![

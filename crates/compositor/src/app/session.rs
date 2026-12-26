@@ -2,6 +2,8 @@
 //! Những gì chạy khi vào phiên: app tự khởi động, trình hiện thông báo, thiết lập chữ chung cho TRE
 //! và mọi app. App X11 ở `services::xwayland`.
 
+use platform::distro::{Package, install_hint};
+
 use crate::domain::font_settings::{self, FontSettings, Subpixels};
 use crate::ports::ProcessLauncher;
 
@@ -66,16 +68,23 @@ fn fcitx_command(x11_on_demand: bool) -> String {
 /// Trình hỏi mật khẩu polkit (pkexec, Pamac, System Settings, mount ổ cần xác thực…) ở chỗ từng distro
 /// đặt, bản KDE trước (cùng giao diện với app Qt của KDE). Mục tự khởi động của chúng chỉ dành cho
 /// desktop của mình (`OnlyShowIn=KDE`), nên ngoài KDE không ai mở: pkexec báo "Error creating textual
-/// authentication agent", Pamac không cài được gì.
-const POLKIT_AGENTS: [&str; 7] = [
+/// authentication agent", Pamac không cài được gì. GNOME không có bản chạy riêng (GNOME Shell tự hỏi),
+/// nên máy GNOME dùng bản của MATE hay LXDE (gói Debian gợi ý cài `mate-polkit`).
+const POLKIT_AGENTS: [&str; 9] = [
     "/usr/lib/polkit-kde-authentication-agent-1",
     "/usr/libexec/polkit-kde-authentication-agent-1",
     "/usr/lib/x86_64-linux-gnu/libexec/polkit-kde-authentication-agent-1",
     "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1",
     "/usr/libexec/polkit-gnome-authentication-agent-1",
     "/usr/lib/mate-polkit/polkit-mate-authentication-agent-1",
+    "/usr/libexec/polkit-mate-authentication-agent-1",
     "/usr/bin/lxqt-policykit-agent",
+    "/usr/bin/lxpolkit",
 ];
+
+/// Gói trình hỏi mật khẩu polkit nên cài: bản KDE trên Arch; trên Debian (thường là máy GNOME, không
+/// có KDE) bản của MATE, nhỏ và chỉ cần GTK 3.
+const POLKIT_AGENT_PACKAGE: Package = Package { arch: "polkit-kde-agent", debian: "mate-polkit" };
 
 /// Trình hỏi mật khẩu polkit đầu tiên có trên máy (`exists`).
 fn polkit_agent(exists: impl Fn(&str) -> bool) -> Option<&'static str> {
@@ -90,12 +99,14 @@ fn is_polkit_agent(program: &str) -> bool {
 fn start_polkit_agent(launcher: &mut dyn ProcessLauncher) {
     match polkit_agent(|p| std::path::Path::new(p).is_file()) {
         Some(agent) => spawn(launcher, std::path::Path::new(agent), &[]),
-        None => eprintln!("Không có trình hỏi mật khẩu polkit: pkexec, Pamac không hỏi được mật khẩu (cài: polkit-kde-agent)."),
+        None => eprintln!("Không có trình hỏi mật khẩu polkit: pkexec, Pamac không hỏi được mật khẩu (cài: {}).", install_hint(POLKIT_AGENT_PACKAGE)),
     }
 }
 
 /// Cấu hình mako kèm theo distro (packaging/mako.conf), dùng khi người dùng chưa có cấu hình riêng.
 const MAKO_CONFIG: &str = "/usr/share/tre/mako.conf";
+/// Gói của mako (Debian đặt tên khác).
+const MAKO: Package = Package { arch: "mako", debian: "mako-notifier" };
 
 /// Mở trình hiện thông báo mako (nếu máy có). Thiếu trình hiện thông báo, app hiện thông báo qua
 /// D-Bus (Slack khi có tin nhắn mới…) phải chờ 25 giây rồi mới bỏ cuộc, vì file dịch vụ của Plasma
@@ -106,7 +117,7 @@ const MAKO_CONFIG: &str = "/usr/share/tre/mako.conf";
 /// hình riêng thì hai bản như nhau, không đụng tới.
 fn start_notifications(launcher: &mut dyn ProcessLauncher) {
     if platform::path::find_in_path("mako").is_none() {
-        eprintln!("Không có mako: app hiện thông báo sẽ bị treo 25 giây mỗi lần (cài: sudo pacman -S mako).");
+        eprintln!("Không có mako: app hiện thông báo sẽ bị treo 25 giây mỗi lần (cài: {}).", install_hint(MAKO));
         return;
     }
     let own = platform::xdg::config_home().is_some_and(|c| c.join("mako/config").is_file());
@@ -123,22 +134,32 @@ fn mako_command(tre_config: bool) -> String {
     }
 }
 
-/// Quyết định thiết lập chữ của phiên (xem `domain::font_settings`): của KDE, KDE chưa đặt thì theo
-/// màn hình `screen`. Gọi một lần lúc vào phiên, khi chương trình còn một luồng và trước khi mở thanh
-/// bar, vì nó đặt biến môi trường cho mọi chương trình mở sau đó:
+/// Quyết định thiết lập chữ của phiên (xem `domain::font_settings`): của KDE, máy không có KDE thì của
+/// GNOME, không có nữa thì theo màn hình `screen`. Gọi một lần lúc vào phiên, khi chương trình còn một
+/// luồng và trước khi mở thanh bar, vì nó đặt biến môi trường cho mọi chương trình mở sau đó:
 ///
 /// - `TRE_TEXT_AA` và `TRE_TEXT_HINT` cho chữ của TRE, nếu `tre_text` (cả màn hình đăng nhập);
 /// - còn lại chỉ trong phiên của người dùng (`session`): `FREETYPE_PROPERTIES` (làm dày nét chữ của
 ///   app) và tệp fontconfig của TRE. Biến người dùng đã tự đặt thì giữ nguyên.
 pub fn apply_text_settings(screen: Subpixels, tre_text: bool, session: bool) -> FontSettings {
     let kde = platform::xdg::kdeglobals().and_then(|p| std::fs::read_to_string(p).ok());
-    let settings = FontSettings::effective(kde.as_deref(), screen);
+    // Không có kdeglobals (máy GNOME): hỏi gsettings, chỉ trong phiên người dùng (tài khoản của màn
+    // đăng nhập không có thiết lập GNOME nào).
+    let gnome = (session && kde.is_none()).then(gnome_text_settings).flatten();
+    let settings = FontSettings::effective(kde.as_deref(), gnome.as_deref(), screen);
+    let source = if kde.as_deref().and_then(FontSettings::from_kdeglobals).is_some() {
+        "KDE"
+    } else if gnome.as_deref().and_then(FontSettings::from_gsettings).is_some() {
+        "GNOME"
+    } else {
+        "màn hình"
+    };
     eprintln!(
         "Chữ: khử răng cưa {} {}, hinting {} (theo {}).",
         settings.antialiasing,
         settings.rgba_order,
         settings.hinting,
-        if kde.as_deref().and_then(FontSettings::from_kdeglobals).is_some() { "KDE" } else { "màn hình" }
+        source
     );
     if tre_text {
         for (name, value) in [(textrender::AA_ENV, settings.text_aa_env()), (textrender::HINT_ENV, settings.text_hint_env())] {
@@ -157,6 +178,15 @@ pub fn apply_text_settings(screen: Subpixels, tre_text: bool, session: bool) -> 
         write_fontconfig(&settings);
     }
     settings
+}
+
+/// Thiết lập chữ của GNOME (kết quả `font_settings::GSETTINGS_QUERY`), nếu máy có gsettings.
+fn gnome_text_settings() -> Option<String> {
+    if !platform::path::program_exists("gsettings") {
+        return None;
+    }
+    let out = std::process::Command::new("sh").args(["-c", font_settings::GSETTINGS_QUERY]).stderr(std::process::Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Ghi tệp fontconfig của TRE (`~/.config/fontconfig/conf.d/90-tre-text.conf`), chỉ khi nội dung đổi:
@@ -195,6 +225,7 @@ mod tests {
         assert_eq!(polkit_agent(|_| false), None);
         assert!(is_polkit_agent("polkit-kde-authentication-agent-1"));
         assert!(is_polkit_agent("lxqt-policykit-agent"));
+        assert!(is_polkit_agent("lxpolkit"), "mục tự khởi động của lxpolkit chạy cả trong phiên TRE");
         assert!(!is_polkit_agent("fcitx5"));
     }
 

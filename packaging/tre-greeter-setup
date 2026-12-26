@@ -154,13 +154,14 @@ disable_dm() {
     fi
 }
 
-# Bật lại màn hình đăng nhập $1; dịch vụ không có [Install] thì trỏ display-manager.service tới nó
-# như postinst của nó làm.
+# Bật lại màn hình đăng nhập $1; dịch vụ không có [Install] (gdm3 của Debian) thì trỏ
+# display-manager.service tới nó như postinst của nó làm, không gọi `systemctl enable` (chỉ in ra một
+# trang giải thích "The unit files have no installation config").
 enable_dm() {
-    if systemctl enable "$1"; then
+    unit=$(unit_file "$1") || return 1
+    if grep -qs '^\[Install\]' "$unit" && systemctl enable "$1"; then
         [ "$(current_dm || true)" = "$1" ] && return 0
     fi
-    unit=$(unit_file "$1") || return 1
     ln -sf "$unit" /etc/systemd/system/display-manager.service
 }
 

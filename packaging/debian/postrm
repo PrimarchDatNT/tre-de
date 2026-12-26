@@ -16,6 +16,19 @@ if [ "$1" = purge ] && command -v deb-systemd-helper >/dev/null; then
     deb-systemd-helper unmask $units >/dev/null || true
 fi
 
+if [ "$1" = purge ]; then
+    # Trạng thái màn hình đăng nhập TRE do tre-greeter-setup tạo (người dùng, phiên lần trước, log, bộ đệm).
+    rm -rf /var/lib/tre-greeter
+fi
+
+# mako-notifier (Recommends) ở lại sau khi gỡ: apt autoremove không gỡ vì libnotify4 gợi ý một trình hiện
+# thông báo. mako.service của nó bật cho mọi phiên đồ hoạ, mà tệp drop-in giữ nó ngoài phiên GNOME, Plasma
+# vừa đi theo gói này: mỗi lần vào GNOME nó giành tên D-Bus thông báo với GNOME Shell (thua thì ghi lỗi
+# "Failed to start mako.service"). Nhắc gỡ nếu nó chỉ được cài cho TRE.
+if [ "$1" = remove ] && [ -e /usr/lib/systemd/user/mako.service ]; then
+    echo "tre-desktop: mako-notifier, mate-polkit (cài kèm TRE) vẫn còn. Không dùng nữa thì gỡ: sudo apt purge mako-notifier mate-polkit mate-polkit-common" >&2
+fi
+
 if [ -d /run/systemd/system ]; then
     systemctl --system daemon-reload >/dev/null || true
 fi

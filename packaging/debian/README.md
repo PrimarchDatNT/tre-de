@@ -28,9 +28,23 @@ sudo apt install ./tre-desktop_*_amd64.deb
 
 apt cài thêm vài gói nhỏ (Recommends): `mako-notifier` (thông báo), `mate-polkit` (hộp hỏi mật khẩu polkit,
 vì GNOME Shell không chạy trong phiên TRE), `xdg-desktop-portal-gtk`, `xwayland`, một terminal nếu máy chưa
-có. Máy cài GNOME (task-gnome-desktop) đã có sẵn mọi thứ trừ `mako-notifier`, `mate-polkit` và hai thư viện
-nhỏ (`libseat1`, `libxcb-cursor0`): thêm chừng 0,2 MB tải về ngoài gói TRE (14 MB, cài 61 MB). Không kéo theo
-Qt hay KDE.
+có. Máy cài GNOME (task-gnome-desktop) đã có sẵn mọi thứ trừ `mako-notifier`, `mate-polkit` và `libseat1`:
+thêm chừng 0,15 MB tải về ngoài gói TRE (15 MB, cài cả thảy 65 MB). Không kéo theo Qt hay KDE.
+
+Màn hình đăng nhập đọc danh sách phiên lúc nó mở: cài trong lúc GDM đang hiện (qua ssh) thì phải đăng xuất,
+khởi động lại máy hay `sudo systemctl restart gdm` mới thấy phiên TRE.
+
+## Gỡ
+
+```sh
+sudo apt purge tre-desktop
+sudo apt purge mako-notifier mate-polkit mate-polkit-common   # nếu chỉ cài cho TRE
+```
+
+`apt autoremove` không gỡ `mako-notifier`, `mate-polkit` (gói khác của GNOME gợi ý / cần một trình hiện thông
+báo, một trình hỏi mật khẩu polkit, và hai gói này cũng tính). Để lại thì `mako.service` của `mako-notifier`
+chạy ở mỗi lần vào GNOME, thua GNOME Shell tên D-Bus thông báo và ghi lỗi vào journal: gói chỉ giữ nó ngoài
+phiên GNOME khi còn cài.
 
 ## Khác với gói Arch
 

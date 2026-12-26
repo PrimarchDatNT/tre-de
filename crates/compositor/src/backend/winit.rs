@@ -16,7 +16,7 @@ use smithay::backend::allocator::dmabuf::Dmabuf;
 use crate::state::LoopData;
 use crate::render::backend::Backend;
 use crate::render::cursor::{PointerLook, dnd_icon_elements};
-use crate::render::elements::{CLEAR, Scene};
+use crate::render::elements::Scene;
 use crate::domain::input::CursorShape;
 
 /// Chạy lồng: tự vẽ liên tục theo nhịp cửa sổ (`Redraw`), không chụp màn hình, không có TTY.
@@ -104,7 +104,7 @@ pub fn init_winit(event_loop: &mut EventLoop<LoopData>, data: &mut LoopData) -> 
                             return;
                         }
                     }
-                    let states = damage_tracker.render_output(renderer, &mut framebuffer, 0, &elements, CLEAR).expect("vẽ màn hình").states;
+                    let states = damage_tracker.render_output(renderer, &mut framebuffer, 0, &elements, state.clear).expect("vẽ màn hình").states;
                     // Màn hình chính của từng cửa sổ, để `send_frames` báo vẽ đúng nhịp.
                     state.update_primary_outputs(&output, &states);
                 }

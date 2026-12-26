@@ -159,6 +159,8 @@ pub struct Comp {
     pub launcher_request: bool,
     /// Đang chạy làm màn hình đăng nhập (`tre --greeter`): phím tắt không chạy, như lúc khoá.
     pub greeter: bool,
+    /// Màu chỗ không có gì che: `CLEAR`, hay nền của màn hình đăng nhập (`/etc/tre/greeter.conf`).
+    pub clear: [f32; 4],
     /// Hình con trỏ trong lúc kéo cửa sổ tự do (ưu tiên hơn hình theo khe).
     pub grab_cursor: Option<CursorShape>,
     /// Cửa sổ tự do đang được kéo đổi cỡ.
@@ -339,6 +341,7 @@ impl Comp {
             super_alone: false,
             launcher_request: false,
             greeter: false,
+            clear: crate::render::elements::CLEAR,
             grab_cursor: None,
             resizing: None,
             snap_preview: None,

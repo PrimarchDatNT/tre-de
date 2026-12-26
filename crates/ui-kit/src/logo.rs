@@ -52,12 +52,12 @@ fn outline(corners: &Corners) -> Vec<(f32, f32)> {
 }
 
 /// Vẽ biểu tượng cạnh `size`, góc trên bên trái ở `(x, y)` (pixel logic). `size` chia hết cho 8 thì mép
-/// rãnh ngang rơi đúng vào điểm ảnh ở mọi tỉ lệ nguyên.
-pub fn draw(p: &mut Painter, x: f32, y: f32, size: f32) {
+/// rãnh ngang rơi đúng vào điểm ảnh ở mọi tỉ lệ nguyên. Có `tint` thì cả ba dóng cùng màu đó.
+pub fn draw(p: &mut Painter, x: f32, y: f32, size: f32, tint: Option<Rgb>) {
     let k = size / GRID;
     for (color, corners) in PARTS {
         let points: Vec<_> = outline(&corners).into_iter().map(|(px, py)| (x + px * k, y + py * k, 0.0)).collect();
-        p.polygon(&points, color);
+        p.polygon(&points, tint.unwrap_or(color));
     }
 }
 
@@ -97,7 +97,7 @@ mod tests {
     fn outer_corners_are_round() {
         let mut logo = Canvas::new(128, 128, [0; 3]);
         let mut square = logo.clone();
-        draw(&mut Painter::new(&mut logo, 1.0), 0.0, 0.0, 128.0);
+        draw(&mut Painter::new(&mut logo, 1.0), 0.0, 0.0, 128.0, None);
         square.fill_round_rect(0.0, 0.0, 128.0, 128.0, R / 2.0, [255; 3]);
         for (x, y) in (0..22).flat_map(|y| (0..22).map(move |x| (x, y))) {
             for (x, y) in [(x, y), (127 - x, y), (x, 127 - y), (127 - x, 127 - y)] {
@@ -113,7 +113,7 @@ mod tests {
         const BG: Rgb = [9, 9, 9];
         for scale in [1.0, 1.5, 2.0] {
             let mut c = Canvas::new(200, 200, BG);
-            draw(&mut Painter::new(&mut c, scale), 8.0, 8.0, 64.0);
+            draw(&mut Painter::new(&mut c, scale), 8.0, 8.0, 64.0, None);
             // Toạ độ trên lưới 256 của hình.
             let at = |gx: f32, gy: f32| {
                 let px = |g: f32| ((8.0 + g / 4.0) * scale) as usize;

@@ -8,6 +8,7 @@
 //! - [`fonts`]: nạp font giao diện (Google Sans, RobotoMono Nerd Font, font dự phòng);
 //! - [`lucide`]: biểu tượng giao diện (ký tự của font Lucide);
 //! - [`logo`]: biểu tượng TRE;
+//! - [`greeter_look`]: nền và biểu tượng của màn đăng nhập (`/etc/tre/greeter.conf`);
 //! - [`icon`]: ảnh biểu tượng RGBA và cách vẽ thu nhỏ;
 //! - [`shape`]: bo góc cả ảnh, trộn ảnh trong suốt;
 //! - [`region`]: vùng bấm và tìm vùng dưới con trỏ;
@@ -18,6 +19,7 @@
 //! - `wl` (tính năng `wayland`, chỉ Linux): phần smithay-client-toolkit dùng chung cho các client.
 
 pub mod fonts;
+pub mod greeter_look;
 pub mod icon;
 pub mod logo;
 pub mod lucide;
@@ -34,6 +36,7 @@ pub mod text;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 pub mod wl;
 
+pub use greeter_look::GreeterLook;
 pub use icon::Icon;
 pub use painter::Painter;
 pub use region::{Region, hit_test};

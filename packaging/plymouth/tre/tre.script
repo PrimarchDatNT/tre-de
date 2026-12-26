@@ -1,0 +1,79 @@
+# TRE: nền #080808, biểu tượng trắng đứng yên giữa màn hình (docs/login-and-lock.md).
+
+# 8/255 = 0,03137. Plymouth nhân 255 rồi bỏ phần lẻ, nên viết nhích lên cho khỏi thành #070707.
+Window.SetBackgroundTopColor(0.0315, 0.0315, 0.0315);
+Window.SetBackgroundBottomColor(0.0315, 0.0315, 0.0315);
+
+sw = Window.GetWidth();
+sh = Window.GetHeight();
+wx = Window.GetX();
+wy = Window.GetY();
+
+# Plymouth thu nhỏ ảnh bị răng cưa: mỗi cỡ một ảnh vẽ sẵn (make-logos.sh), chọn ảnh lớn nhất không quá 18%
+# chiều cao màn hình.
+file = "logo-96.png";
+if (sh * 0.18 >= 128) file = "logo-128.png";
+if (sh * 0.18 >= 192) file = "logo-192.png";
+if (sh * 0.18 >= 256) file = "logo-256.png";
+if (sh * 0.18 >= 384) file = "logo-384.png";
+logo.image = Image(file);
+logo.w = logo.image.GetWidth();
+logo.h = logo.image.GetHeight();
+logo.sprite = Sprite(logo.image);
+logo.sprite.SetPosition(wx + Math.Int((sw - logo.w) / 2), wy + Math.Int((sh - logo.h) / 2), 0);
+
+# Hỏi mật khẩu ổ mã hoá, và lời báo (fsck…): chỉ có chữ, hiện khi cần.
+
+prompt_sprite = Sprite();
+entry_sprite = Sprite();
+message_sprite = Sprite();
+
+fun center (sprite, image, y)
+  {
+    sprite.SetImage(image);
+    sprite.SetPosition(wx + Math.Int((sw - image.GetWidth()) / 2), y, 10);
+    sprite.SetOpacity(1);
+  }
+
+fun show_entry (label, value)
+  {
+    p = Image.Text(label, 0.63, 0.67, 0.67);
+    y = wy + Math.Int((sh + logo.h) / 2 + sh * 0.06);
+    center(prompt_sprite, p, y);
+    center(entry_sprite, Image.Text(value + "_", 1, 1, 1), y + p.GetHeight() + 10);
+  }
+
+fun password_callback (prompt, bullets)
+  {
+    if (prompt == "") prompt = "Password";
+    stars = "";
+    for (i = 0; i < bullets; i++) stars = stars + "*";
+    show_entry(prompt, stars);
+  }
+
+fun question_callback (prompt, entry)
+  {
+    show_entry(prompt, entry);
+  }
+
+fun normal_callback ()
+  {
+    prompt_sprite.SetOpacity(0);
+    entry_sprite.SetOpacity(0);
+  }
+
+fun message_callback (text)
+  {
+    center(message_sprite, Image.Text(text, 0.63, 0.67, 0.67), wy + Math.Int(sh * 0.91));
+  }
+
+fun hide_message_callback (text)
+  {
+    message_sprite.SetOpacity(0);
+  }
+
+Plymouth.SetDisplayPasswordFunction(password_callback);
+Plymouth.SetDisplayQuestionFunction(question_callback);
+Plymouth.SetDisplayNormalFunction(normal_callback);
+Plymouth.SetDisplayMessageFunction(message_callback);
+Plymouth.SetHideMessageFunction(hide_message_callback);

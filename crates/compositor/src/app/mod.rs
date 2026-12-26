@@ -236,6 +236,11 @@ fn new_comp(
     let launcher = Box::new(crate::services::process::Children::default());
     let mut state = Comp::new(event_loop, display, mod_key, config, lock_command, launcher);
     state.greeter = !normal;
+    if state.greeter {
+        // Trước khung hình đầu của màn hình đăng nhập đã là nền của nó, không chớp màu khác.
+        let look = ui_kit::GreeterLook::load(Path::new(ui_kit::greeter_look::PATH));
+        state.clear = look.background.map_or(state.clear, |c| ui_kit::palette::rgba(c, 1.0));
+    }
 
     // Màn hình đăng nhập không mở socket IPC: không ai cần, và lệnh `quit` qua đó làm compositor thoát
     // mã 0, mà greeter-session coi mã 0 là đã đăng nhập (không chuyển sang màn đăng nhập chữ).

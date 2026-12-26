@@ -46,6 +46,43 @@ Gỡ gói `tre-desktop` khi màn hình đăng nhập TRE đang bật thì gói t
 trước không cần greetd: `tre-greeter --preview dn.png [--state
 idle|typing|checking|finger|empty|wrong|problem|confirm]`, `tre-greeter --list` (người dùng, phiên sẽ hiện).
 
+### Nền và biểu tượng riêng, từ lúc bật máy tới lúc đăng nhập
+
+Mặc định màn hình đăng nhập có nền xám `#1d1d1d` và biểu tượng TRE ba sắc xanh. Đổi cho cả máy bằng file
+`/etc/tre/greeter.conf` (gói không cài file này; ai cũng đọc được, root ghi):
+
+```sh
+background = 080808   # nền, chỉ nhận màu tối vì chữ là chữ sáng
+logo = ffffff         # tô biểu tượng một màu
+```
+
+Có dòng `logo` thì biểu tượng to hơn (96 thay vì 56 px) và cùng khối đăng nhập nằm giữa màn hình; nó đứng ngay
+trên đồng hồ chứ không ở chính giữa, vì chỗ đó là đồng hồ và ô mật khẩu. Compositor cũng đọc file này để tô nền
+trước khi màn hình đăng nhập kịp vẽ. Thiếu file hay dòng nào sai thì mục đó như mặc định, lý do ghi trong
+`greeter.log`. Xem trước: `tre-greeter --preview dn.png --config greeter.conf`.
+
+Màn hình lúc bật máy (Plymouth) có theme cùng kiểu trong `packaging/plymouth/tre`: nền `#080808`, biểu tượng trắng
+đứng yên chính giữa, chỉ hiện chữ khi ổ mã hoá hỏi mật khẩu hay fsck báo. Gói không kèm theme này, cài tay:
+
+```sh
+sudo cp -r packaging/plymouth/tre /usr/share/plymouth/themes/
+sudo plymouth-set-default-theme tre    # ghi Theme=tre vào /etc/plymouth/plymouthd.conf
+sudo mkinitcpio -P                     # Arch; Debian: sudo update-initramfs -u
+```
+
+Menu GRUB cũng có theme cùng kiểu, `packaging/grub/tre`: biểu tượng ở đúng chỗ Plymouth sẽ vẽ nó, danh sách mục ngay
+dưới. Trong `/etc/default/grub` chỉ đổi dòng `GRUB_THEME`; sinh ra file tạm rồi so với bản đang dùng trước khi thay:
+
+```sh
+sudo cp -r packaging/grub/tre /usr/share/grub/themes/
+# /etc/default/grub: GRUB_THEME='/usr/share/grub/themes/tre/theme.txt'
+sudo grub-mkconfig -o /boot/grub/grub.cfg.new && sudo diff /boot/grub/grub.cfg /boot/grub/grub.cfg.new
+sudo mv /boot/grub/grub.cfg.new /boot/grub/grub.cfg
+```
+
+Ảnh sinh từ `packaging/icons/tre-symbolic.svg` bằng `packaging/plymouth/make-logos.sh` và
+`packaging/grub/make-assets.sh`; file sau còn đổi Google Sans sang phông của GRUB (giấy phép OFL để cạnh phông).
+
 ## Khoá màn hình
 
 `Super+L`, nút ổ khoá cạnh đồng hồ, hoặc tự khoá sau 10 phút không dùng (trừ khi app đang hiện xin giữ màn

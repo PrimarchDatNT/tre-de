@@ -8,8 +8,10 @@
 //! ```sh
 //! tre-greeter                          # chạy thật (cần GREETD_SOCK và một compositor Wayland)
 //! tre-greeter --list                   # người dùng và phiên mà màn hình sẽ cho chọn
-//! tre-greeter --preview dn.png [--width 1366] [--height 768] [--scale 1] [--state idle|typing|checking|finger|empty|wrong|problem|confirm] [--many]
+//! tre-greeter --preview dn.png [--width 1366] [--height 768] [--scale 1] [--state idle|typing|checking|finger|empty|wrong|problem|confirm] [--many] [--config FILE]
 //! ```
+//!
+//! Nền và màu biểu tượng: `/etc/tre/greeter.conf` (`ui_kit::greeter_look`); `--config` xem trước với file khác.
 
 // Ngoài Linux chỉ có bản xem trước: phần dùng cho bản chạy thật không được gọi tới.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -60,7 +62,7 @@ fn list() {
     println!("Lần trước: người dùng {:?}, phiên {:?}", m.user, m.session);
 }
 
-fn preview(path: &str, width: u32, height: u32, scale: f32, state: &str, many: bool) {
+fn preview(path: &str, (width, height): (u32, u32), scale: f32, state: &str, many: bool, config: &str) {
     let Some(mut fonts) = draw::Fonts::load() else {
         eprintln!("Không tìm thấy font để vẽ.");
         std::process::exit(1);
@@ -95,6 +97,7 @@ fn preview(path: &str, width: u32, height: u32, scale: f32, state: &str, many: b
         caps_lock: state == "wrong",
         hover: (state == "idle").then_some(draw::Hit::Session),
         confirm,
+        look: ui_kit::GreeterLook::load(std::path::Path::new(config)),
     };
     let (canvas, _) = draw::draw(&mut fonts, &view, width, height, scale);
     ui_kit::png::save(path, &canvas);
@@ -107,6 +110,7 @@ fn main() {
     let (mut width, mut height, mut scale) = (1366u32, 768u32, 1.0f32);
     let mut state = String::from("typing");
     let mut many = false;
+    let mut config = String::from(ui_kit::greeter_look::PATH);
     let number = |v: Option<String>, name: &str| -> f32 {
         v.and_then(|v| v.parse().ok()).unwrap_or_else(|| {
             eprintln!("{name} cần một số");
@@ -121,6 +125,7 @@ fn main() {
             "--scale" => scale = number(args.next(), "--scale"),
             "--state" => state = args.next().unwrap_or_default(),
             "--many" => many = true,
+            "--config" => config = args.next().unwrap_or_default(),
             "--list" => {
                 list();
                 return;
@@ -132,7 +137,7 @@ fn main() {
         }
     }
     if let Some(path) = preview_path {
-        preview(&path, width, height, scale, &state, many);
+        preview(&path, (width, height), scale, &state, many, &config);
         return;
     }
     run();

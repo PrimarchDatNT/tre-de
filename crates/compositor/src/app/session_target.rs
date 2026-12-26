@@ -54,11 +54,12 @@ pub fn start_script() -> String {
 
 /// Phiên kết thúc: tắt target, trừ khi còn phiên TRE khác; `graphical-session.target` và dịch vụ gắn
 /// với nó (portal, dịch vụ của người dùng) dừng theo. `--no-block`: chỉ xếp việc cho systemd, đăng
-/// xuất không chờ dịch vụ dừng. Phiên sập thì `tre-session` tắt target cũ ở lần vào sau.
-pub fn stop(lock: Option<SessionLock>) {
+/// xuất không chờ dịch vụ dừng. Phiên sập thì `tre-session` tắt target cũ ở lần vào sau. Trả về
+/// `true` nếu đây là phiên TRE cuối cùng (đã tắt target).
+pub fn stop(lock: Option<SessionLock>) -> bool {
     if lock.as_ref().is_some_and(|l| !l.is_last()) {
         eprintln!("Còn phiên TRE khác đang chạy: để nguyên {TARGET}.");
-        return;
+        return false;
     }
     let stopped = std::process::Command::new("systemctl")
         .args(["--user", "stop", "--no-block", TARGET])
@@ -67,6 +68,7 @@ pub fn stop(lock: Option<SessionLock>) {
     if let Err(e) = stopped {
         eprintln!("Không tắt được {TARGET}: {e}");
     }
+    true
 }
 
 #[cfg(test)]

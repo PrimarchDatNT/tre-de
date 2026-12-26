@@ -10,6 +10,7 @@ pub mod output_cli;
 pub mod preview;
 #[cfg(target_os = "linux")]
 mod session;
+mod session_end;
 mod session_target;
 pub mod stats_cli;
 
@@ -101,7 +102,9 @@ pub fn run() -> Result<(), Error> {
         let _ = std::fs::remove_file(path);
     }
     if hardware && normal {
-        session_target::stop(session_lock);
+        let last = session_target::stop(session_lock);
+        // Dừng mọi thứ TRE đã mở còn sót (at-spi-bus-launcher…), để logind đóng phiên (session_end.rs).
+        session_end::finish(last);
     }
     if let Some(exited) = greeter_exit {
         let code = greeter_exit_code(exited.get());

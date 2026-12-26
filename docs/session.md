@@ -34,22 +34,27 @@ mở konsole; muốn terminal khác: `terminal =` trong [cấu hình](config.md)
 ## Chữ của app
 
 Chữ của TRE và của mọi app khử răng cưa cùng một kiểu (compositor `domain/font_settings.rs`,
-`app/session.rs`). Lúc vào phiên compositor lấy thiết lập chữ của KDE (`XftAntialias`, `XftSubPixel`,
-`XftHintStyle` trong `kdeglobals`, chỉnh ở System Settings → Text & Fonts). KDE chưa đặt gì thì theo cách xếp
-điểm con mà màn hình đầu tiên báo; màn không báo thì R, G, B ngang như terminal của Zed. Thiết lập đó được
-chép sang chỗ từng loại app đọc:
+`app/session.rs`). Thiết lập là của TRE, không theo desktop nào (KDE, GNOME, XFCE): khử răng cưa điểm con theo
+cách xếp mà màn hình đầu tiên báo (màn không báo thì R, G, B ngang như terminal của Zed), hinting nhẹ. Thiết lập
+đó được chép sang chỗ từng loại app đọc:
 
-| Chữ của | Đọc từ |
-|---|---|
-| TRE (thanh bar, thanh tiêu đề, màn khoá) | biến `TRE_TEXT_AA`, `TRE_TEXT_HINT` ([Bộ render chữ](text-rendering.md#đổi-kiểu)) |
-| app Qt (konsole, Dolphin), Chromium, Electron, mọi app đọc fontconfig | `~/.config/fontconfig/conf.d/90-tre-text.conf` |
-| app GTK, Chromium, Electron (Brave, Slack, VS Code) | gsettings `org.gnome.desktop.interface` |
-| app X11 (qua xwayland-satellite) | tài nguyên Xft (`xrdb`, chép vào lúc Xwayland mở) |
+| Chữ của | Arch | Distro khác (Debian…) |
+|---|---|---|
+| TRE (thanh bar, thanh tiêu đề, màn khoá) | biến `TRE_TEXT_AA`, `TRE_TEXT_HINT` ([Bộ render chữ](text-rendering.md#đổi-kiểu)) | như Arch |
+| app Qt (konsole, Dolphin), Chromium, Electron, mọi app đọc fontconfig | `~/.config/fontconfig/conf.d/90-tre-text.conf` | `FONTCONFIG_FILE=$XDG_RUNTIME_DIR/tre/fonts.conf` |
+| app GTK, Chromium, Electron (Brave, Slack, VS Code) | gsettings `org.gnome.desktop.interface` | portal Settings của tre-portal (`$XDG_RUNTIME_DIR/tre/app-text`) |
+| app X11 (qua xwayland-satellite) | tài nguyên Xft (`xrdb`, chép vào lúc Xwayland mở) | như Arch |
 
-Đổi trong KDE thì có hiệu lực từ lần vào phiên sau. Đừng sửa tay tệp `90-tre-text.conf` (TRE ghi lại mỗi lần
-vào phiên); muốn luật riêng thì thêm vào `~/.config/fontconfig/fonts.conf`, fontconfig đọc tệp đó sau. Trong
-Plasma, Chromium đọc thẳng thiết lập KDE qua Qt; ở đây nó đọc qua GTK, thiếu gsettings thì chữ bị khử răng cưa
-xám, mảnh hơn.
+Ngoài Arch, máy thường còn chạy desktop khác trên cùng tài khoản (Debian cài GNOME, XFCE), nên TRE không ghi gì
+vào `~/.config` hay dconf: tệp fontconfig của phiên đọc cấu hình của hệ thống rồi thêm luật của TRE, app GTK 3
+(`GTK_USE_PORTAL=1`) và GTK 4 đọc ba khoá chữ qua portal (`Settings=tre;kde;gtk;` trong `tre-portals.conf`).
+Bản Debian cũ đã ghi `90-tre-text.conf` thì TRE xoá nó. Phiên kết thúc thì `FONTCONFIG_FILE`,
+`FREETYPE_PROPERTIES` được bỏ khỏi môi trường của systemd, D-Bus, để phiên GNOME mở ngay sau đó không thừa hưởng.
+
+Đừng sửa tay tệp `90-tre-text.conf` (TRE ghi lại mỗi lần vào phiên); muốn luật riêng thì thêm vào
+`~/.config/fontconfig/fonts.conf`, fontconfig đọc tệp đó sau (cả trong tệp của phiên). Trong Plasma, Chromium
+đọc thẳng thiết lập KDE qua Qt; ở đây nó đọc qua GTK, thiếu gsettings (hay portal) thì chữ bị khử răng cưa xám,
+mảnh hơn.
 
 Trong phiên TRE, FreeType làm dày nét chữ (`FREETYPE_PROPERTIES`, giá trị ở `font_settings::FREETYPE_DEFAULT`;
 compositor đặt cho mọi app nó mở và cho app mở qua D-Bus, systemd). Qt chỉ chỉnh gamma khi trộn chữ của font

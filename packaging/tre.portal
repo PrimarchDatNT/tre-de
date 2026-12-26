@@ -1,5 +1,6 @@
 # Cổng hộp chọn tệp của phiên TRE (tre-portal, crates/portal): tre-filemanager nếu máy có, không thì KDE.
+# Settings: ba khoá chữ cho app GTK khi máy còn chạy desktop khác (máy Arch: không trả khoá nào).
 # Chỉ dùng trong phiên TRE: tre-portals.conf chọn nó (không có UseIn, nó lỗi thời).
 [portal]
 DBusName=org.freedesktop.impl.portal.desktop.tre
-Interfaces=org.freedesktop.impl.portal.FileChooser;
+Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.Settings;

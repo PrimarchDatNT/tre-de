@@ -9,9 +9,13 @@
 //!
 //! Frontend đóng yêu cầu (app thoát, hay huỷ hộp thoại) qua `org.freedesktop.impl.portal.Request.Close`
 //! ở đường dẫn `handle`: tắt tre-filemanager, hay chuyển Close sang cổng đang giữ hộp thoại.
+//!
+//! Cùng tên đó còn có cổng `org.freedesktop.impl.portal.Settings` (`settings`): ba khoá chữ cho app GTK
+//! khi máy còn chạy desktop khác.
 
 mod mime;
 mod picker;
+mod settings;
 mod spec;
 
 use std::collections::HashMap;
@@ -168,7 +172,7 @@ async fn forward(
 fn main() {
     let serve = || -> zbus::Result<zbus::blocking::Connection> {
         // Dựng đối tượng trước rồi mới giữ tên, để lời gọi tới ngay sau đó không bị mất.
-        zbus::blocking::connection::Builder::session()?.serve_at(PATH, FileChooser)?.name(NAME)?.build()
+        zbus::blocking::connection::Builder::session()?.serve_at(PATH, FileChooser)?.serve_at(PATH, settings::Settings)?.name(NAME)?.build()
     };
     match serve() {
         // Kết nối tự phục vụ lời gọi trên luồng của nó (mỗi lời gọi một tác vụ: nhiều hộp thoại cùng lúc).

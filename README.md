@@ -51,9 +51,8 @@ hoặc bằng dòng `desktop-tabs = edge` trong [file cấu hình](docs/config.m
 </tr>
 </table>
 
-Giao diện dùng bảng màu "Materia Manjaro" (giống Ghostty). Chữ dùng font chung đã chọn trong KDE
-(System Settings → Text & Fonts, ví dụ Noto Sans Medium), giống mọi app KDE; chưa chọn thì dùng Google
-Sans (giấy phép OFL, gói của distro cài kèm). Biểu tượng lấy từ bộ [Lucide](https://lucide.dev)
+Giao diện dùng bảng màu "Materia Manjaro" (giống Ghostty). Chữ dùng Google Sans (giấy phép OFL, gói
+của distro cài kèm), không theo font của KDE hay desktop khác: chữ của TRE giống nhau trên mọi máy. Biểu tượng lấy từ bộ [Lucide](https://lucide.dev)
 (font `lucide.ttf`, giấy phép ISC, gói của distro cài kèm). Chữ trên giao diện bằng tiếng Anh (tài liệu
 và chú thích trong code vẫn tiếng Việt).
 

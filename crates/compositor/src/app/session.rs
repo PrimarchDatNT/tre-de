@@ -4,7 +4,7 @@
 
 use platform::distro::{Package, install_hint};
 
-use crate::domain::font_settings::{self, FontSettings, Subpixels};
+use crate::domain::font_settings::{self, AppScope, FontSettings, Subpixels};
 use crate::ports::ProcessLauncher;
 
 pub fn spawn(launcher: &mut dyn ProcessLauncher, cmd: &std::path::Path, args: &[&str]) {
@@ -134,78 +134,95 @@ fn mako_command(tre_config: bool) -> String {
     }
 }
 
-/// Quyết định thiết lập chữ của phiên (xem `domain::font_settings`): của KDE, máy không có KDE thì của
-/// GNOME, không có nữa thì theo màn hình `screen`. Gọi một lần lúc vào phiên, khi chương trình còn một
-/// luồng và trước khi mở thanh bar, vì nó đặt biến môi trường cho mọi chương trình mở sau đó:
+/// Quyết định thiết lập chữ của phiên (xem `domain::font_settings`): của TRE, theo màn hình `screen`,
+/// không theo desktop nào. Gọi một lần lúc vào phiên, khi chương trình còn một luồng và trước khi mở
+/// thanh bar, vì nó đặt biến môi trường cho mọi chương trình mở sau đó:
 ///
 /// - `TRE_TEXT_AA` và `TRE_TEXT_HINT` cho chữ của TRE, nếu `tre_text` (cả màn hình đăng nhập);
 /// - còn lại chỉ trong phiên của người dùng (`session`): `FREETYPE_PROPERTIES` (làm dày nét chữ của
-///   app) và tệp fontconfig của TRE. Biến người dùng đã tự đặt thì giữ nguyên.
+///   app) và luật fontconfig của TRE, ghi theo [`AppScope`]. Biến người dùng đã tự đặt thì giữ nguyên.
 pub fn apply_text_settings(screen: Subpixels, tre_text: bool, session: bool) -> FontSettings {
-    let kde = platform::xdg::kdeglobals().and_then(|p| std::fs::read_to_string(p).ok());
-    // Không có kdeglobals (máy GNOME): hỏi gsettings, chỉ trong phiên người dùng (tài khoản của màn
-    // đăng nhập không có thiết lập GNOME nào).
-    let gnome = (session && kde.is_none()).then(gnome_text_settings).flatten();
-    let settings = FontSettings::effective(kde.as_deref(), gnome.as_deref(), screen);
-    let source = if kde.as_deref().and_then(FontSettings::from_kdeglobals).is_some() {
-        "KDE"
-    } else if gnome.as_deref().and_then(FontSettings::from_gsettings).is_some() {
-        "GNOME"
-    } else {
-        "màn hình"
-    };
-    eprintln!(
-        "Chữ: khử răng cưa {} {}, hinting {} (theo {}).",
-        settings.antialiasing,
-        settings.rgba_order,
-        settings.hinting,
-        source
-    );
+    let settings = FontSettings::for_screen(screen);
+    eprintln!("Chữ: khử răng cưa {} {}, hinting {} (của TRE, theo màn hình).", settings.antialiasing, settings.rgba_order, settings.hinting);
     if tre_text {
         for (name, value) in [(textrender::AA_ENV, settings.text_aa_env()), (textrender::HINT_ENV, settings.text_hint_env())] {
-            if let Some(value) = value
-                && std::env::var_os(name).is_none()
-            {
-                // An toàn: lúc này chương trình mới chạy một luồng (xem app/mod.rs).
-                unsafe { std::env::set_var(name, value) };
+            if let Some(value) = value {
+                set_env_default(name, value);
             }
         }
     }
     if session {
-        if std::env::var_os(font_settings::FREETYPE_ENV).is_none() {
-            unsafe { std::env::set_var(font_settings::FREETYPE_ENV, font_settings::FREETYPE_DEFAULT) };
+        set_env_default(font_settings::FREETYPE_ENV, font_settings::FREETYPE_DEFAULT);
+        match app_scope() {
+            AppScope::Account => write_fontconfig(&settings),
+            AppScope::Session => write_session_text(&settings),
         }
-        write_fontconfig(&settings);
     }
     settings
 }
 
-/// Thiết lập chữ của GNOME (kết quả `font_settings::GSETTINGS_QUERY`), nếu máy có gsettings.
-fn gnome_text_settings() -> Option<String> {
-    if !platform::path::program_exists("gsettings") {
-        return None;
-    }
-    let out = std::process::Command::new("sh").args(["-c", font_settings::GSETTINGS_QUERY]).stderr(std::process::Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+/// Thiết lập chữ của TRE đến với app bằng cách nào trên máy này (xem `domain::font_settings`).
+fn app_scope() -> AppScope {
+    AppScope::for_family(platform::distro::family())
 }
 
-/// Ghi tệp fontconfig của TRE (`~/.config/fontconfig/conf.d/90-tre-text.conf`), chỉ khi nội dung đổi:
-/// thời điểm sửa của thư mục cấu hình fontconfig làm bộ đệm font của TRE tìm lại font (`ui_kit::fontconfig`).
+/// Đặt biến môi trường `name` nếu người dùng chưa đặt.
+fn set_env_default(name: &str, value: &str) {
+    if std::env::var_os(name).is_none() {
+        // An toàn: chỉ gọi lúc chương trình mới chạy một luồng (xem app/mod.rs).
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
+/// Ghi tệp fontconfig của TRE (`~/.config/fontconfig/conf.d/90-tre-text.conf`, [`AppScope::Account`]),
+/// chỉ khi nội dung đổi.
 fn write_fontconfig(settings: &FontSettings) {
     let Some(dir) = platform::xdg::config_home().map(|c| c.join("fontconfig/conf.d")) else { return };
-    let path = dir.join(font_settings::FONTCONFIG_FILE);
-    let content = settings.fontconfig_conf();
-    if std::fs::read_to_string(&path).is_ok_and(|old| old == content) {
+    write_if_changed(&dir.join(font_settings::FONTCONFIG_FILE), &settings.fontconfig_conf());
+}
+
+/// [`AppScope::Session`]: tệp fontconfig của phiên (đặt `FONTCONFIG_FILE` chỉ tới nó) và thiết lập cho
+/// portal Settings của tre-portal, trong `$XDG_RUNTIME_DIR/tre`. Bỏ tệp trong `~/.config/fontconfig` mà
+/// bản cũ đã ghi (phiên GNOME, XFCE cũng đọc nó).
+fn write_session_text(settings: &FontSettings) {
+    remove_account_fontconfig();
+    let Some(dir) = platform::xdg::app_runtime_dir() else {
+        eprintln!("Không có XDG_RUNTIME_DIR: app trong phiên dùng thiết lập chữ của hệ thống.");
         return;
+    };
+    let conf = dir.join(font_settings::SESSION_FONTCONFIG);
+    if write_if_changed(&conf, &settings.session_fontconfig(font_settings::SYSTEM_FONTCONFIG)) {
+        set_env_default(font_settings::FONTCONFIG_ENV, &conf.to_string_lossy());
     }
-    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, content)) {
-        eprintln!("Không ghi được {}: {e}", path.display());
+    write_if_changed(&dir.join(platform::app_text::FILE), &settings.app_text());
+}
+
+/// Xoá `~/.config/fontconfig/conf.d/90-tre-text.conf` nếu đúng là tệp TRE ghi.
+fn remove_account_fontconfig() {
+    let Some(path) = platform::xdg::config_home().map(|c| c.join("fontconfig/conf.d").join(font_settings::FONTCONFIG_FILE)) else { return };
+    if std::fs::read_to_string(&path).is_ok_and(|t| t.contains("TRE ghi lúc vào phiên")) {
+        match std::fs::remove_file(&path) {
+            Ok(()) => eprintln!("Đã xoá {} (bản cũ ghi; nay thiết lập chữ của TRE chỉ dùng trong phiên TRE).", path.display()),
+            Err(e) => eprintln!("Không xoá được {}: {e}", path.display()),
+        }
     }
 }
 
-/// Chép thiết lập chữ của phiên sang gsettings.
+/// Ghi `content` vào `path` (tạo thư mục) nếu khác nội dung đang có. `true` nếu tệp có đúng nội dung đó.
+fn write_if_changed(path: &std::path::Path, content: &str) -> bool {
+    if std::fs::read_to_string(path).is_ok_and(|old| old == content) {
+        return true;
+    }
+    let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, content));
+    if let Err(e) = &written {
+        eprintln!("Không ghi được {}: {e}", path.display());
+    }
+    written.is_ok()
+}
+
+/// Chép thiết lập chữ của phiên sang gsettings ([`AppScope::Account`]; máy khác dùng portal Settings).
 fn sync_text_settings(settings: &FontSettings, mut spawn: impl FnMut(&str)) {
-    if platform::path::program_exists("gsettings") {
+    if app_scope() == AppScope::Account && platform::path::program_exists("gsettings") {
         spawn(&settings.gsettings_command());
     }
 }

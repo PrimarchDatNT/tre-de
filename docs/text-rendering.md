@@ -59,29 +59,26 @@ nhập TRE mở phiên qua shell đăng nhập), hoặc đặt trước lệnh `
 
 - `TRE_TEXT_AA=rgb` (mặc định), `bgr` (màn có điểm con xếp B, G, R), `gray` (khử răng cưa xám như Zed,
   hợp màn xoay đứng hay TV tự co giãn hình), `classic` (kiểu 5, kiểu cũ). Chưa đặt thì compositor chọn
-  theo thiết lập chữ chung của phiên ([Chữ của app](session.md#chữ-của-app)), cùng kiểu với app: KDE tắt điểm con (hay tắt
-  khử răng cưa) thì `gray`, KDE chọn BGR thì `bgr`; KDE chưa đặt thì theo màn hình đầu tiên: màn báo
-  B, G, R thì `bgr`, điểm con xếp dọc thì `gray`.
+  theo màn hình đầu tiên, cùng kiểu với app ([Chữ của app](session.md#chữ-của-app)): màn báo B, G, R thì
+  `bgr`, điểm con xếp dọc thì `gray`, còn lại giữ mặc định. Không theo thiết lập chữ của KDE, GNOME hay XFCE:
+  cùng một màn hình thì chữ của TRE giống hệt nhau trên mọi máy.
 - `TRE_TEXT_HINT=slight` (mặc định, hinting dọc), `full` (hinting của font, đúng như terminal Zed, kiểu 7),
-  `none` (không hinting). Chưa đặt thì compositor theo `XftHintStyle` của KDE: `hintnone` thì `none`,
-  `hintmedium`, `hintfull` thì `full`, còn lại (cả khi KDE chưa đặt) giữ mặc định.
+  `none` (không hinting). Chưa đặt thì giữ mặc định.
 - `TRE_TEXT_GAMMA` (1.0…2.2, mặc định 1.8) và `TRE_TEXT_CONTRAST` (từ 0, mặc định 0.5 với điểm con, 1.0
   với xám): như `ZED_FONTS_GAMMA`, `ZED_FONTS_SUBPIXEL_ENHANCED_CONTRAST` của Zed.
 
 ## Chọn font
 
-Chọn font theo thứ tự:
+Chữ giao diện luôn là Google Sans biến thiên của gói, đậm hơn một chút (`UI_WEIGHT_BOOST`); không theo font
+đã chọn trong KDE hay desktop nào khác (trước đây TRE dùng font chung của KDE nếu có). Không có Google Sans
+(máy dev chưa cài gói) thì RobotoMono Nerd Font Propo, không có nữa thì một font đơn cách thường gặp.
 
-1. Font chung đã chọn trong KDE: dòng `font=` nhóm `[General]` của `kdeglobals`. File font tìm bằng
-   `fc-match` như app Qt, GTK. Chữ thường đúng độ đậm đã chọn (Medium thì 500), chữ đậm 700. Cỡ chữ vẫn
-   theo thiết kế của từng giao diện. Đổi font trong KDE thì màn khoá nhận ngay lần khoá sau, thanh bar
-   và thanh tiêu đề nhận ở lần vào phiên sau. Kết quả `fc-match` được nhớ trong `~/.cache/tre/fonts`
-   (lúc vừa vào phiên, đĩa còn nguội, một lần `fc-match` mất hơn một giây trên ổ cứng quay); cài / gỡ
-   font hay đổi luật trong `~/.config/fontconfig` thì thời điểm sửa của bộ đệm, cấu hình fontconfig đổi
-   và các font được tìm lại. Chép tay font thẳng vào `~/.local/share/fonts` (hoặc `~/.fonts`) cũng vậy;
-   chép vào thư mục con trong đó thì chạy `fc-cache` (hoặc xoá `~/.cache/tre/fonts`).
-2. Chưa chọn (hoặc máy không có font đó): Google Sans, đậm hơn một chút (`UI_WEIGHT_BOOST`).
-3. Không có Google Sans: RobotoMono Nerd Font Propo, không có nữa thì một font đơn cách thường gặp.
+File font tìm theo tên (`textrender::Font::find`, không qua fontconfig nên không phụ thuộc `/etc/fonts` của
+distro), thư mục của gói trước: `$TRE_FONT_DIR`, `/usr/share/fonts/truetype/tre` (gói Debian),
+`/usr/share/fonts/TTF` (gói Arch), rồi thư mục font trong thư mục nhà, rồi thư mục font khác của hệ thống. Một
+bản cùng tên khác phiên bản trong `~/.local/share/fonts` không thay được font của gói. Gói Debian và Arch cài
+đúng cùng các file (Google Sans, Lucide, RobotoMono Nerd Font Propo 3.5.1), nên chữ của TRE ra giống nhau
+từng điểm ảnh trên hai distro.
 
 ## Biểu tượng
 

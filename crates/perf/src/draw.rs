@@ -787,6 +787,11 @@ mod tests {
     #[test]
     fn narrow_window_shows_all_details() {
         // Cỡ lúc mở: hai dòng đủ chỗ cho mọi số của máy (GPU ở cuối) và của một khung (app vẽ ở cuối).
+        // Cỡ đó tính cho Google Sans; font đơn cách dự phòng rộng hơn nên không đo.
+        if !ui_kit::fonts::has_ui_font() {
+            eprintln!("Bỏ qua: không có Google Sans (đặt TRE_FONT_DIR hay cài gói).");
+            return;
+        }
         let Some(mut fonts) = Fonts::load() else { return };
         let mut canvas = Canvas::new(1, 1, PAGE);
         let p = Painter::new(&mut canvas, 1.0);

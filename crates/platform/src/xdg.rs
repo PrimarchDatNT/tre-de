@@ -93,6 +93,16 @@ pub fn app_state_dir() -> Option<PathBuf> {
     state_home().map(|s| app_dir_in(&s))
 }
 
+/// Thư mục chạy của TRE trong phiên: `$XDG_RUNTIME_DIR/tre` (mất khi người dùng không còn phiên nào).
+pub fn app_runtime_dir() -> Option<PathBuf> {
+    app_runtime_dir_from(env)
+}
+
+/// Như [`app_runtime_dir`], đọc biến bằng `get`. `XDG_RUNTIME_DIR` phải là đường dẫn tuyệt đối.
+pub fn app_runtime_dir_from(get: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    get("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute()).map(|d| d.join(APP_DIR))
+}
+
 /// Thư mục `tre` trong `base`. Chưa có mà còn thư mục tên cũ (`linux-distro`) thì đổi tên thư mục cũ,
 /// để giữ cấu hình, lịch sử clipboard, lượt mở app… Script phiên (`tre-session`) cũng làm vậy trước
 /// khi tạo thư mục log; ở đây cho lần chạy không qua script (chạy lồng trong desktop khác).
@@ -153,6 +163,13 @@ mod tests {
         assert_eq!(data_dirs_from(&get), [PathBuf::from("/a"), PathBuf::from("/b")]);
         assert_eq!(config_dirs_from(&get), [PathBuf::from("/etc/xdg")]);
         assert_eq!(data_dirs_from(vars(&[])), [PathBuf::from("/usr/local/share"), PathBuf::from("/usr/share")]);
+    }
+
+    #[test]
+    fn runtime_dir_needs_an_absolute_path() {
+        assert_eq!(app_runtime_dir_from(vars(&[("XDG_RUNTIME_DIR", "/run/user/1000")])), Some(PathBuf::from("/run/user/1000/tre")));
+        assert_eq!(app_runtime_dir_from(vars(&[("XDG_RUNTIME_DIR", "run")])), None);
+        assert_eq!(app_runtime_dir_from(vars(&[])), None);
     }
 
     #[test]

@@ -281,8 +281,9 @@ fn update_activation_environment(state: &mut Comp) {
     let Some(bin) = platform::path::find_in_path("dbus-update-activation-environment") else { return };
     let Some(bin) = bin.to_str().map(str::to_owned) else { return };
     // XDG_CONFIG_DIRS (có ~/.config/kdedefaults) và QT_QPA_PLATFORMTHEME: cổng KDE và app mở qua
-    // D-Bus thấy đúng giao diện KDE đang chọn (bộ màu tối, biểu tượng). FREETYPE_PROPERTIES: chữ
-    // của app mở qua D-Bus cũng được làm dày nét. Biến chưa đặt thì bỏ qua.
+    // D-Bus thấy đúng giao diện KDE đang chọn (bộ màu tối, biểu tượng). FREETYPE_PROPERTIES,
+    // FONTCONFIG_FILE (máy không phải Arch): chữ của app mở qua D-Bus cũng theo thiết lập của TRE.
+    // Biến chưa đặt thì bỏ qua. Phiên kết thúc thì bỏ lại (`session_end`).
     let vars = [
         "WAYLAND_DISPLAY",
         "DISPLAY",
@@ -292,6 +293,7 @@ fn update_activation_environment(state: &mut Comp) {
         "XDG_CONFIG_DIRS",
         "QT_QPA_PLATFORMTHEME",
         crate::domain::font_settings::FREETYPE_ENV,
+        crate::domain::font_settings::FONTCONFIG_ENV,
         ipc::ENV,
     ];
     let script = session_target::start_script();

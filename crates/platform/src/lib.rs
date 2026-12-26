@@ -1,8 +1,8 @@
 //! Phần dùng chung của compositor, thanh bar và màn khoá mà không dính tới giao diện hay Wayland:
 //!
-//! - [`xdg`]: thư mục theo chuẩn XDG (cấu hình, dữ liệu, trạng thái);
+//! - [`xdg`]: thư mục theo chuẩn XDG (cấu hình, dữ liệu, trạng thái, thư mục chạy);
+//! - [`app_text`]: thiết lập chữ TRE đưa cho app GTK qua portal (máy còn desktop khác);
 //! - [`keyfile`]: đọc file kiểu INI của freedesktop (`.desktop`, `kdeglobals`);
-//! - [`qt_font`]: font ghi theo kiểu Qt, font chung đã chọn trong KDE;
 //! - [`desktop_entry`]: luật chung của file `.desktop` (hiện trong desktop nào, mã `%u` trong `Exec`);
 //! - [`distro`]: distro của máy (`/etc/os-release`), để gợi ý lệnh cài gói đúng distro;
 //! - [`path`]: tìm chương trình trong `PATH`;
@@ -14,6 +14,7 @@
 //! Mọi hàm đọc biến môi trường (hay file hệ thống) đều có bản `*_from` nhận hàm đọc biến (hay đọc
 //! file), để test không phải đổi biến môi trường của cả chương trình.
 
+pub mod app_text;
 pub mod desktop_entry;
 pub mod distro;
 pub mod input;
@@ -21,7 +22,6 @@ pub mod keyfile;
 #[cfg(target_os = "linux")]
 pub mod memlock;
 pub mod path;
-pub mod qt_font;
 pub mod secret;
 pub mod time;
 pub mod xdg;

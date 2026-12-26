@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" version="1">
+<defs><linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b3f26"/><stop offset="1" stop-color="#16603c"/></linearGradient><linearGradient id="m" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2fb06c"/><stop offset="1" stop-color="#1f8a52"/></linearGradient><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c4f2d9"/><stop offset="1" stop-color="#6fdc9f"/></linearGradient><clipPath id="c"><rect x="6" y="6" width="52" height="52" rx="9"/></clipPath></defs>
+<g style="opacity:0.2" transform="translate(0,1)"><rect x="6" y="6" width="52" height="52" rx="9"/></g>
+<rect style="fill:url(#b)" x="6" y="6" width="52" height="52" rx="9"/>
+<g clip-path="url(#c)"><path style="fill:url(#m)" d="M6.00 29.40 C13.28 29.40 16.40 17.44 22.64 17.44 S30.96 32.00 37.20 27.84 S47.60 12.24 58.00 15.36 V58 H6 Z"/><path style="fill:url(#f)" d="M6.00 43.44 C12.24 43.44 16.40 32.00 23.16 33.04 S33.04 47.60 40.32 40.32 S50.72 28.88 58.00 30.96 V58 H6 Z"/></g>
+<path style="opacity:0.2;fill:#ffffff" d="M15 6h34a9 9 0 0 1 9 9v1a9 9 0 0 0 -9 -9h-34a9 9 0 0 0 -9 9v-1a9 9 0 0 1 9 -9z"/>
+</svg>

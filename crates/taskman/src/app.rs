@@ -24,7 +24,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
@@ -47,17 +47,23 @@ use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shell::xdg::window::{
     Window, WindowConfigure, WindowDecorations, WindowHandler,
 };
+use smithay_client_toolkit::reexports::client::protocol::wl_shm;
 use smithay_client_toolkit::shm::slot::{Buffer, SlotPool};
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 
 use platform::input::BTN_LEFT;
 use platform::memlock::CAP_IPC_LOCK;
+use textrender::Canvas;
+use ui_kit::retained::{Damage, PixelRect};
 use ui_kit::wl;
 
-use crate::draw::{Sort, Tone};
-use crate::kill::{self, Decision, Step, pidfd::PidFd};
+use crate::draw::{Action, Drawn, Hit, Sort, Tone};
+use crate::kill::{self, Decision, Plan, Step, Target, pidfd::PidFd};
 use crate::list::{List, Wheel};
-use crate::{draw, proc};
+use crate::proc::{Tag, Waydroid, owned_by};
+use crate::sample::{self, Sampler};
+use crate::sys::{History, Stats};
+use crate::draw;
 
 /// Hai lần đọc /proc cách nhau ít nhất chừng này (F5 ngay sau lần đọc mỗi giây thì bỏ qua): %CPU
 /// tính trên khoảng quá ngắn chỉ có vài tick, nhảy lung tung.
@@ -67,9 +73,9 @@ const MIN_SCAN_GAP: Duration = Duration::from_millis(500);
 /// người dùng đã thấy trước đó: mắt thấy dòng mới, nhắm và bấm mất hơn chừng này.
 const AIM_GRACE: Duration = Duration::from_millis(300);
 
-/// Số tên đầy đủ chờ luồng đọc dòng lệnh đọc (xem [`spawn_name_reader`]). Luồng đó kẹt thì hàng
-/// chờ đầy, tiến trình mới hiện tên comm, bộ nhớ không phình.
-const NAME_QUEUE: usize = 64;
+/// Lần đọc thứ hai sau khi mở cửa sổ (tốc độ cần hai lần đọc): sớm hơn nhịp mỗi giây cho các thẻ có số
+/// nhanh, không sớm hơn [`MIN_SCAN_GAP`].
+const FIRST_TICK: Duration = Duration::from_millis(500);
 
 /// Giữ lại các capability trong `keep` (số bit, như CAP_IPC_LOCK = 14), bỏ mọi cái khác khỏi tập
 /// effective, permitted và inheritable: bỏ rồi không lấy lại được. Chương trình có file capability
@@ -239,29 +245,6 @@ fn ask_compositor() {
     }
 }
 
-/// Đọc và phân tích /proc/<pid>/stat (đọc thô rồi đổi lossy: comm bị kernel cắt giữa một ký tự
-/// UTF-8 vẫn đọc được).
-fn read_stat(path: &std::path::Path, page_kb: u64) -> Option<proc::Stat> {
-    let raw = std::fs::read(path).ok()?;
-    proc::parse_stat(&String::from_utf8_lossy(&raw), page_kb)
-}
-
-/// `pid` vẫn là tiến trình bắt đầu lúc `start` (chưa chết rồi pid được cấp cho tiến trình khác).
-fn same_process(pid: i32, start: u64) -> bool {
-    read_stat(std::path::Path::new(&format!("/proc/{pid}/stat")), 4).is_some_and(|s| s.start == start)
-}
-
-/// Mọi tiến trình lúc này (trừ luồng của kernel: không phải chương trình, không kết thúc được).
-/// Chỉ đọc /proc/<pid>/stat: kernel trả ngay, không chờ khoá bộ nhớ của tiến trình nào.
-fn read_all(page_kb: u64) -> Vec<proc::Stat> {
-    let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
-    rd.flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())))
-        .filter_map(|e| read_stat(&e.path().join("stat"), page_kb))
-        .filter(|st| !st.is_kernel_thread())
-        .collect()
-}
-
 /// SIGTERM cho đúng tiến trình (`pid`, `start`): qua pidfd (trả về pidfd để SIGKILL sau nếu nó
 /// không thoát), kernel không có pidfd thì kill(pid). Cả hai đường đều kiểm tra lại pid chưa bị
 /// cấp cho tiến trình khác ngay trước khi gửi. Lỗi: mã errno.
@@ -270,7 +253,7 @@ fn send_term(pid: i32, start: u64) -> Result<Option<PidFd>, i32> {
     match PidFd::open(pid) {
         Ok(fd) => {
             // pidfd mở sau lần đọc /proc: pid phải vẫn là tiến trình đang hiện.
-            if !same_process(pid, start) {
+            if !sample::same_process(pid, start) {
                 return Err(libc::ESRCH);
             }
             fd.signal(libc::SIGTERM).map_err(errno)?;
@@ -282,7 +265,7 @@ fn send_term(pid: i32, start: u64) -> Result<Option<PidFd>, i32> {
             // đầu (khe giữa hai việc còn lại vài micro giây), không hẹn SIGKILL vì lúc tới hạn pid
             // có thể đã thuộc tiến trình khác.
             eprintln!("tre-taskman: không mở được pidfd ({e}), gửi SIGTERM thường cho pid {pid}");
-            if !same_process(pid, start) {
+            if !sample::same_process(pid, start) {
                 return Err(libc::ESRCH);
             }
             // An toàn: kill chỉ gửi tín hiệu; pid > 0 (tên thư mục số trong /proc).
@@ -291,34 +274,41 @@ fn send_term(pid: i32, start: u64) -> Result<Option<PidFd>, i32> {
     }
 }
 
-/// Yêu cầu đọc tên đầy đủ: (pid, lúc bắt đầu), comm lúc hỏi.
-type NameAsk = ((i32, u64), String);
-/// Kết quả: (pid, lúc bắt đầu), comm lúc hỏi, tên đầy đủ (không có thì chính comm).
-type NameGot = ((i32, u64), String, String);
-
-/// Luồng đọc tên đầy đủ từ /proc/<pid>/cmdline cho tiến trình có comm bị cắt 15 byte. Đọc cmdline
-/// phải chờ khoá bộ nhớ của tiến trình đó và có thể phải lấy trang từ swap: tiến trình kẹt thì
-/// luồng này kẹt theo, luồng vẽ cửa sổ vẫn chạy. Tạo trước khi khoá bộ nhớ (mlockall): ngăn xếp
-/// nhỏ để phần bị khoá theo nó nhỏ. Không tạo được luồng thì không có tên đầy đủ (hiện comm).
-fn spawn_name_reader() -> (SyncSender<NameAsk>, Receiver<NameGot>) {
-    let (ask, asked) = mpsc::sync_channel::<NameAsk>(NAME_QUEUE);
-    let (tell, got) = mpsc::channel::<NameGot>();
-    let reader = move || {
-        for ((pid, start), comm) in asked {
-            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-            // Đọc xong mà pid vẫn là tiến trình đó thì dòng lệnh là của nó (pid chỉ được cấp lại
-            // sau khi tiến trình cũ chết).
-            let full = if same_process(pid, start) { proc::full_name(&comm, &cmdline) } else { None };
-            let full = full.unwrap_or_else(|| comm.clone());
-            if tell.send(((pid, start), comm, full)).is_err() {
-                return;
+/// Chạy `waydroid session stop` (không có phiên Waydroid nào của mình để gửi SIGTERM). Tiến trình con
+/// không được thừa hưởng phần sinh tồn của cửa sổ này: trả nice về 0 và oom_score_adj về 0 (tăng thì
+/// không cần quyền; tiến trình có file capability không dump được nên /proc/self thuộc root, bật
+/// dumpable trước khi ghi, như `set_oom_score_adj`). mlockall không theo qua fork / exec, capability
+/// cũng mất khi exec một chương trình thường.
+fn spawn_waydroid_stop() -> std::io::Result<Child> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new("waydroid");
+    cmd.args(["session", "stop"]).stdin(Stdio::null());
+    // An toàn: chỉ gọi hàm hệ thống an toàn sau fork (setpriority, prctl, open, write, close), không cấp
+    // phát; đường dẫn là chuỗi C hằng.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 0);
+            libc::prctl(libc::PR_SET_DUMPABLE, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong);
+            let fd = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY);
+            if fd >= 0 {
+                libc::write(fd, b"0".as_ptr().cast(), 1);
+                libc::close(fd);
             }
-        }
-    };
-    if let Err(e) = std::thread::Builder::new().name("cmdline".into()).stack_size(256 * 1024).spawn(reader) {
-        eprintln!("tre-taskman: không tạo được luồng đọc tên ({e}), chỉ hiện comm");
+            Ok(())
+        });
     }
-    (ask, got)
+    cmd.spawn()
+}
+
+/// Chép phần `r` của ảnh RGB `canvas` vào ảnh B, G, R, 0xff `dst` cùng cỡ.
+fn bgrx_rect(canvas: &Canvas, dst: &mut [u8], r: PixelRect) {
+    let w = canvas.width as usize;
+    for y in r.y.max(0) as usize..(r.y.max(0) as usize + r.h as usize).min(canvas.height as usize) {
+        for x in r.x.max(0) as usize..(r.x.max(0) as usize + r.w as usize).min(w) {
+            let (s, d) = ((y * w + x) * 3, (y * w + x) * 4);
+            dst[d..d + 4].copy_from_slice(&[canvas.pixels[s + 2], canvas.pixels[s + 1], canvas.pixels[s], 0xff]);
+        }
+    }
 }
 
 /// Tiến trình đã nhận SIGTERM qua pidfd, chờ thoát.
@@ -359,25 +349,28 @@ struct App {
     locked: bool,
 
     fonts: draw::Fonts,
+    /// Ảnh đang hiện và các phần trên nó (giữ qua các lần đóng / mở: mở lại chỉ vẽ phần khác).
+    frame: Option<Drawn>,
+    /// `frame` đã đổi sang định dạng bộ đệm Wayland; chỉ vùng vẽ lại được đổi lại.
+    bgrx: Vec<u8>,
+    /// Bề mặt mới tạo chưa có ảnh: lần gửi đầu phải gửi cả ảnh dù không phần nào đổi.
+    fresh_surface: bool,
+    /// State đã đổi từ lần vẽ trước: vẽ một lần sau loạt sự kiện đang chờ (`flush`).
+    dirty: bool,
+    /// Chuột đang ở trên phần bấm được nào.
+    hover: Option<Hit>,
 
-    mem: proc::Mem,
+    sampler: Sampler,
+    stats: Stats,
+    history: History,
     list: List,
     wheel: Wheel,
-    /// Tick CPU của từng tiến trình ở lần đọc trước, theo (pid, lúc bắt đầu).
-    prev_ticks: HashMap<(i32, u64), u64>,
-    prev_total: u64,
     last_scan: Option<Instant>,
-    /// Cỡ trang bộ nhớ (KB) để đổi rss từ số trang.
-    page_kb: u64,
-    /// Tên đầy đủ của tiến trình có comm bị cắt, theo (pid, lúc bắt đầu): (comm lúc hỏi, tên khi
-    /// luồng đọc dòng lệnh đã đọc xong). Mỗi tiến trình chỉ hỏi một lần.
-    names: HashMap<(i32, u64), (String, Option<String>)>,
-    /// Gửi yêu cầu cho luồng đọc dòng lệnh ([`spawn_name_reader`]) và nhận kết quả.
-    name_ask: SyncSender<NameAsk>,
-    name_got: Receiver<NameGot>,
     /// Các dòng đang hiện trước lần đọc /proc gần nhất làm chúng đổi, và lúc đổi (xem [`AIM_GRACE`]).
     /// Người dùng tự cuộn / dời vệt chọn / đổi cột sắp xếp thì bỏ.
     reordered: Option<(Vec<(i32, u64)>, Instant)>,
+    /// `waydroid session stop` đang chạy (dọn khi nó thoát).
+    helpers: Vec<Child>,
 
     me: kill::Me,
     confirm: kill::Confirm,
@@ -418,17 +411,18 @@ pub fn run(standby: bool, show: bool) -> Result<(), Box<dyn std::error::Error>> 
     let seat_state = SeatState::new(&globals, &qh);
     let output_state = OutputState::new(&globals, &qh);
     let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
-    let pool = SlotPool::new(2 * draw::WIDTH as usize * draw::HEIGHT as usize * 4 * 4, &shm)?;
+    // Đủ hai ảnh ở tỉ lệ 1; tỉ lệ lớn hơn thì lần vẽ thử của bản chạy chờ (hay lần vẽ đầu) nới ra, trước
+    // khi khoá bộ nhớ.
+    let pool = SlotPool::new(2 * draw::WIDTH as usize * draw::HEIGHT as usize * 4, &shm)?;
 
     // Bảo hiểm sinh tồn (mỗi cái lỗi thì bỏ qua, không chặn cửa sổ mở), rồi bỏ quyền thừa. Từ đây
     // không mở tiến trình con nào nữa.
     survive();
-    // Luồng đọc tên đầy đủ: tạo sau `survive` (thừa hưởng nice -10), trước mlockall.
-    let (name_ask, name_got) = spawn_name_reader();
-
     // An toàn: sysconf và getppid không nhận con trỏ nào.
     let page_kb = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) / 1024) as u64;
     let ppid = unsafe { libc::getppid() };
+    // Luồng đọc dòng lệnh: tạo sau `survive` (thừa hưởng nice -10), trước mlockall.
+    let sampler = Sampler::new(page_kb);
     let parent_comm = std::fs::read_to_string(format!("/proc/{ppid}/comm")).unwrap_or_default();
 
     let mut app = App {
@@ -453,17 +447,19 @@ pub fn run(standby: bool, show: bool) -> Result<(), Box<dyn std::error::Error>> 
         orphan: false,
         locked: false,
         fonts,
-        mem: proc::Mem::default(),
+        frame: None,
+        bgrx: Vec::new(),
+        fresh_surface: false,
+        dirty: false,
+        hover: None,
+        sampler,
+        stats: Stats::default(),
+        history: History::default(),
         list: List::new(Sort::Ram),
         wheel: Wheel::default(),
-        prev_ticks: HashMap::new(),
-        prev_total: 0,
         last_scan: None,
-        page_kb,
-        names: HashMap::new(),
-        name_ask,
-        name_got,
         reordered: None,
+        helpers: Vec::new(),
         me: kill::Me { pid: std::process::id() as i32, parent: kill::parent_compositor(ppid, &parent_comm) },
         confirm: kill::Confirm::default(),
         status: kill::Status::default(),
@@ -492,6 +488,7 @@ pub fn run(standby: bool, show: bool) -> Result<(), Box<dyn std::error::Error>> 
     loop {
         while !app.exit {
             event_loop.dispatch(None, &mut app)?;
+            app.flush();
         }
         if app.orphan || !standby {
             return Ok(());
@@ -501,8 +498,8 @@ pub fn run(standby: bool, show: bool) -> Result<(), Box<dyn std::error::Error>> 
 }
 
 impl App {
-    /// Tạo cửa sổ và bắt đầu đọc /proc mỗi giây. Đang có cửa sổ thì thôi (đưa nó ra trước là việc của
-    /// compositor).
+    /// Tạo cửa sổ và bắt đầu đọc số liệu (lần hai sau [`FIRST_TICK`], rồi mỗi giây). Đang có cửa sổ thì
+    /// thôi (đưa nó ra trước là việc của compositor).
     fn show(&mut self) {
         if self.window.is_some() {
             return;
@@ -518,19 +515,21 @@ impl App {
         window.set_max_size(Some((self.width, self.height)));
         window.commit();
         self.window = Some(window);
+        self.fresh_surface = true;
         self.rescan();
         if self.ticking {
             return;
         }
         let every = Duration::from_secs(1);
-        let timer = self.loop_handle.insert_source(Timer::from_duration(every), move |_, _, app| {
+        let timer = self.loop_handle.insert_source(Timer::from_duration(FIRST_TICK), move |_, _, app| {
             app.ticking = app.window.is_some();
             if !app.ticking {
                 return TimeoutAction::Drop;
             }
             app.rescan();
             app.force_pending();
-            app.redraw();
+            app.helpers.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+            app.dirty = true;
             TimeoutAction::ToDuration(every)
         });
         match timer {
@@ -539,8 +538,8 @@ impl App {
         }
     }
 
-    /// Đóng cửa sổ và về chạy chờ: lần hiện sau bắt đầu như mới mở (sắp theo RAM, chưa chọn gì). Hẹn
-    /// SIGKILL cũng bỏ, như khi đóng cửa sổ là thoát.
+    /// Đóng cửa sổ và về chạy chờ: lần hiện sau bắt đầu như mới mở (sắp theo RAM, chưa chọn gì, biểu đồ
+    /// trống). Hẹn SIGKILL cũng bỏ, như khi đóng cửa sổ là thoát. Ảnh đã vẽ thì giữ.
     fn hide(&mut self) {
         self.window = None;
         self.configured = false;
@@ -552,10 +551,12 @@ impl App {
     fn forget(&mut self) {
         self.list = List::new(Sort::Ram);
         self.wheel = Wheel::default();
-        self.prev_ticks.clear();
-        self.prev_total = 0;
+        self.sampler.reset();
+        self.stats = Stats::default();
+        self.history = History::default();
         self.last_scan = None;
         self.reordered = None;
+        self.hover = None;
         self.confirm = kill::Confirm::default();
         self.status = kill::Status::default();
         self.pending.clear();
@@ -566,11 +567,11 @@ impl App {
     }
 
     /// Vẽ thử ở tỉ lệ của màn hình (font, hình chữ, ảnh, bộ đệm SHM đều được cấp và chạm tới) rồi khoá
-    /// hết trong RAM. Hai khung: khung thứ hai tới khi compositor còn giữ bộ đệm của khung đầu.
+    /// hết trong RAM. Hai bộ đệm cùng lúc: khung thứ hai tới khi compositor còn giữ bộ đệm của khung đầu.
     fn warm_up(&mut self) {
         self.scale = self.output_scales().max().unwrap_or(1).max(1) as f32;
         self.rescan();
-        drop((self.render(), self.render()));
+        drop((self.render(true), self.render(true)));
         self.forget();
         self.locked = true;
         lock_memory();
@@ -580,55 +581,17 @@ impl App {
         draw::rows_for(self.height as f32)
     }
 
-    /// Đọc lại /proc (toàn bộ trong RAM của kernel, không đụng đĩa). Lần đọc trước chưa quá
-    /// MIN_SCAN_GAP thì bỏ qua. Không vẽ.
+    /// Đọc lại số liệu (/proc, /sys: toàn bộ trong RAM của kernel, không đụng đĩa). Lần đọc trước chưa
+    /// quá MIN_SCAN_GAP thì bỏ qua. Không vẽ.
     fn rescan(&mut self) {
         let now = Instant::now();
         if self.last_scan.is_some_and(|t| now.duration_since(t) < MIN_SCAN_GAP) {
             return;
         }
         self.last_scan = Some(now);
-        if let Some(m) = std::fs::read_to_string("/proc/meminfo").ok().as_deref().and_then(proc::parse_meminfo) {
-            self.mem = m;
-        }
-        let total = std::fs::read_to_string("/proc/stat").ok().and_then(|t| t.lines().next().and_then(proc::parse_cpu_total)).unwrap_or(0);
-        let dt = total.saturating_sub(self.prev_total);
-        self.prev_total = total;
-
-        // Tên đầy đủ luồng đọc dòng lệnh đã đọc xong từ lần trước (không chờ).
-        while let Ok((key, comm, full)) = self.name_got.try_recv() {
-            if let Some(entry) = self.names.get_mut(&key).filter(|e| e.0 == comm) {
-                entry.1 = Some(full);
-            }
-        }
-
-        let mut rows: Vec<(proc::Proc, f32)> = Vec::new();
-        let mut ticks_now: HashMap<(i32, u64), u64> = HashMap::new();
-        let mut names: HashMap<(i32, u64), (String, Option<String>)> = HashMap::new();
-        for st in read_all(self.page_kb) {
-            let key = (st.pid, st.start);
-            let name = if st.comm.len() >= 15 {
-                // comm bị kernel cắt còn 15 byte: tên đầy đủ do luồng đọc dòng lệnh đọc, hỏi một
-                // lần cho mỗi tiến trình; chưa có thì hiện comm. Hàng chờ đầy (luồng đó đang kẹt)
-                // thì lần đọc /proc sau hỏi lại.
-                let entry = match self.names.remove(&key) {
-                    Some(e) if e.0 == st.comm => Some(e),
-                    _ => self.name_ask.try_send((key, st.comm.clone())).ok().map(|()| (st.comm.clone(), None)),
-                };
-                let shown = entry.as_ref().and_then(|e| e.1.clone()).unwrap_or_else(|| st.comm.clone());
-                if let Some(e) = entry {
-                    names.insert(key, e);
-                }
-                shown
-            } else {
-                st.comm.clone()
-            };
-            let cpu = proc::cpu_percent(st.ticks.saturating_sub(self.prev_ticks.get(&key).copied().unwrap_or(st.ticks)), dt);
-            ticks_now.insert(key, st.ticks);
-            rows.push((proc::Proc { pid: st.pid, comm: name, state: st.state, rss_kb: st.rss_kb, ticks: st.ticks, start: st.start }, cpu));
-        }
-        self.prev_ticks = ticks_now;
-        self.names = names;
+        let (stats, rows) = self.sampler.sample();
+        self.history.push(&stats);
+        self.stats = stats;
         let visible = self.rows();
         let before = self.list.visible_keys(visible);
         if self.list.replace(rows, visible) {
@@ -637,6 +600,7 @@ impl App {
         if self.list.visible_keys(visible) != before {
             self.reordered = Some((before, now));
         }
+        self.dirty = true;
     }
 
     /// Vệt chọn sang tiến trình khác: huỷ lần hỏi lại đang chờ (cùng câu cảnh báo của nó).
@@ -646,8 +610,8 @@ impl App {
         }
     }
 
-    /// Tiến trình đã nhận SIGTERM: đã thoát thì bỏ (đóng pidfd); quá FORCE_AFTER mà vẫn sống thì
-    /// SIGKILL qua đúng pidfd đó, không thể trúng tiến trình khác dù pid đã được cấp lại.
+    /// Tiến trình đã nhận SIGTERM: đã thoát thì bỏ (đóng pidfd); quá hạn mà vẫn sống thì SIGKILL qua
+    /// đúng pidfd đó, không thể trúng tiến trình khác dù pid đã được cấp lại.
     fn force_pending(&mut self) {
         let now = Instant::now();
         let mut forced = None;
@@ -667,23 +631,96 @@ impl App {
         });
         if let Some(msg) = forced {
             self.status.set(msg, Tone::Info, now);
+            self.dirty = true;
         }
     }
 
-    /// Bấm nút End task / phím Del: kết thúc tiến trình đang chọn cùng mọi con cháu của nó (kết
-    /// thúc `cargo` mà để `rustc` chạy tiếp thì máy vẫn quá tải). Trong cây có tiến trình mà kết
-    /// thúc là mất cả phiên thì hỏi lại trước; rồi SIGTERM, FORCE_AFTER sau vẫn sống thì SIGKILL
-    /// (xem `force_pending`).
+    /// Tiến trình `waydroid session` của mình đang chạy (cái mở sớm nhất), để dừng Waydroid.
+    fn waydroid_session(&self) -> Option<Target> {
+        let me = self.sampler.my_uid;
+        self.list
+            .rows
+            .iter()
+            .map(|r| &r.proc)
+            .filter(|p| p.tag == Tag::Waydroid(Waydroid::Session) && p.uids.is_some_and(|u| owned_by(u, me)))
+            .min_by_key(|p| p.start)
+            .map(|p| Target { pid: p.pid, start: p.start, name: p.comm.clone() })
+    }
+
+    /// Bấm End task trên tiến trình đang chọn làm gì, và câu ngắn về nó (xem `kill::plan`).
+    fn plan(&self) -> Option<(Plan, Option<String>)> {
+        let p = self.list.selected()?;
+        let owner = p.uids.map_or_else(|| "another user".to_string(), |u| self.sampler.user(u.0));
+        Some(kill::plan(p, self.sampler.my_uid, &owner, self.waydroid_session()))
+    }
+
+    /// Bấm nút End task / phím Del. Tiến trình của người khác: giải thích. Một phần của Waydroid: hỏi
+    /// lại, rồi dừng cả Waydroid. Còn lại: kết thúc tiến trình đang chọn cùng mọi con cháu của nó (kết
+    /// thúc `cargo` mà để `rustc` chạy tiếp thì máy vẫn quá tải); trong cây có tiến trình mà kết thúc là
+    /// mất cả phiên thì hỏi lại trước; rồi SIGTERM, FORCE_AFTER sau vẫn sống thì SIGKILL (xem
+    /// `force_pending`).
     fn end_task(&mut self) {
         let now = Instant::now();
+        let Some((plan, _)) = self.plan() else { return };
         let Some(p) = self.list.selected() else { return };
         let (pid, start, name) = (p.pid, p.start, p.comm.clone());
-        let kids = self.children_of(pid, start);
-        let inner = kill::tree_danger(&kids, self.me);
-        match self.confirm.request_tree(pid, &name, inner, self.me, now) {
-            Decision::Refuse(msg) => self.status.set(msg, Tone::Error, now),
-            Decision::Ask(msg) => self.status.set(msg, Tone::Warn, now),
-            Decision::End => self.terminate(pid, start, &name, &kids, now),
+        match plan {
+            Plan::Refuse(msg) => {
+                self.confirm.cancel();
+                self.status.set(msg, Tone::Error, now);
+            }
+            Plan::StopWaydroid { session } => match self.confirm.request_tree(pid, &name, Some(kill::STOP_WAYDROID.into()), self.me, now) {
+                Decision::Refuse(msg) => self.status.set(msg, Tone::Error, now),
+                Decision::Ask(msg) => self.status.set(msg, Tone::Warn, now),
+                Decision::End => self.stop_waydroid(session, now),
+            },
+            Plan::End => {
+                let kids = self.children_of(pid, start);
+                let inner = kill::tree_danger(&kids, self.me);
+                match self.confirm.request_tree(pid, &name, inner, self.me, now) {
+                    Decision::Refuse(msg) => self.status.set(msg, Tone::Error, now),
+                    Decision::Ask(msg) => self.status.set(msg, Tone::Warn, now),
+                    Decision::End => self.terminate(pid, start, &name, &kids, now),
+                }
+            }
+        }
+    }
+
+    /// Dừng cả Waydroid: SIGTERM phiên `waydroid session` của mình (nó tự báo dịch vụ container dừng
+    /// Android, rồi thoát), cho nó [`kill::WAYDROID_GRACE`] trước khi SIGKILL. Không có phiên nào (đã
+    /// chết, hay phiên của người khác) thì chạy `waydroid session stop`: dịch vụ container nhận lệnh dừng
+    /// từ mọi người dùng.
+    fn stop_waydroid(&mut self, session: Option<Target>, now: Instant) {
+        self.pending.retain(|p| !p.fd.exited());
+        if let Some(t) = session {
+            if self.pending.iter().any(|p| p.pid == t.pid) {
+                self.status.set("Already stopping Waydroid.", Tone::Info, now);
+                return;
+            }
+            match send_term(t.pid, t.start) {
+                Ok(fd) => {
+                    eprintln!("tre-taskman: dừng Waydroid: SIGTERM phiên {} ({})", t.name, t.pid);
+                    if let Some(fd) = fd {
+                        self.pending.push(Pending { fd, pid: t.pid, name: t.name.clone(), force_at: now + kill::WAYDROID_GRACE });
+                    }
+                    self.status.set(kill::stopping_waydroid(&t), Tone::Info, now);
+                    return;
+                }
+                // Phiên vừa thoát: thử bằng lệnh.
+                Err(libc::ESRCH) => {}
+                Err(errno) => {
+                    self.status.set(kill::failure(&t.name, t.pid, errno), Tone::Error, now);
+                    return;
+                }
+            }
+        }
+        match spawn_waydroid_stop() {
+            Ok(child) => {
+                eprintln!("tre-taskman: dừng Waydroid: chạy waydroid session stop (pid {})", child.id());
+                self.helpers.push(child);
+                self.status.set(kill::STOPPING_WAYDROID_CMD, Tone::Info, now);
+            }
+            Err(e) => self.status.set(format!("Could not run \"waydroid session stop\": {e}."), Tone::Error, now),
         }
     }
 
@@ -691,11 +728,11 @@ impl App {
     /// đang hiện có thể cũ tới một giây). Không gồm chính cửa sổ này. Tiến trình đó đã thoát (pid
     /// có thể đã thuộc tiến trình khác) thì không có con cháu nào.
     fn children_of(&self, pid: i32, start: u64) -> Vec<kill::Target> {
-        let all = read_all(self.page_kb);
+        let all = sample::read_all(4);
         if !all.iter().any(|s| s.pid == pid && s.start == start) {
             return Vec::new();
         }
-        let by_pid: HashMap<i32, &proc::Stat> = all.iter().map(|s| (s.pid, s)).collect();
+        let by_pid: HashMap<i32, &crate::proc::Stat> = all.iter().map(|s| (s.pid, s)).collect();
         let table: Vec<(i32, i32)> = all.iter().map(|s| (s.pid, s.ppid)).collect();
         kill::descendants(pid, &table, self.me.pid)
             .into_iter()
@@ -775,7 +812,7 @@ impl App {
         if moved {
             self.selection_changed();
         }
-        self.redraw();
+        self.dirty = true;
     }
 
     /// Người dùng tự dời vệt chọn (có thể cuộn danh sách): từ đây bấm chuột theo đúng những gì
@@ -785,22 +822,31 @@ impl App {
         f(&mut self.list)
     }
 
+    /// Phần bấm được dưới (x, y) của ảnh đang hiện.
+    fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
+        self.frame.as_ref().and_then(|f| ui_kit::hit_test(&f.regions(), x, y))
+    }
+
+    /// Chuột tới (x, y), hay rời cửa sổ (`None`): chỉ phần có câu trả lời "đang rê chuột" đổi mới vẽ lại.
+    fn hover_at(&mut self, at: Option<(f32, f32)>) {
+        let hover = at.and_then(|(x, y)| self.hit_at(x, y));
+        if hover != self.hover {
+            self.hover = hover;
+            self.dirty = true;
+        }
+    }
+
     /// Bấm chuột trái. Không đọc lại /proc (chỉ đồng hồ mỗi giây và F5 đọc): đổi cột sắp xếp chỉ
     /// sắp lại danh sách đang có.
     fn click(&mut self, x: f32, y: f32) {
         let now = Instant::now();
         let visible = self.rows();
-        let l = draw::layout(visible);
-        match draw::hit(&l, x, y) {
-            Some(draw::Hit::SortCpu) => {
+        match self.hit_at(x, y) {
+            Some(Hit::Sort(sort)) => {
                 self.reordered = None;
-                self.list.set_sort(Sort::Cpu, visible);
+                self.list.set_sort(sort, visible);
             }
-            Some(draw::Hit::SortRam) => {
-                self.reordered = None;
-                self.list.set_sort(Sort::Ram, visible);
-            }
-            Some(draw::Hit::Row(i)) => {
+            Some(Hit::Row(i)) => {
                 // Danh sách vừa tự sắp lại chưa tới AIM_GRACE: người dùng nhắm vào tiến trình đã
                 // thấy ở dòng đó trước khi sắp lại (nó đã thoát thì không chọn gì).
                 let aimed = self.reordered.as_ref().filter(|(_, at)| now.duration_since(*at) < AIM_GRACE).and_then(|(old, _)| old.get(i).copied());
@@ -812,42 +858,81 @@ impl App {
                     self.selection_changed();
                 }
             }
-            Some(draw::Hit::Kill) => self.end_task(),
+            Some(Hit::Kill) => self.end_task(),
             None => return,
         }
-        self.redraw();
+        self.dirty = true;
     }
 
-    /// Vẽ khung hình lúc này vào một bộ đệm của `pool`; `None` nếu không cấp được.
-    fn render(&mut self) -> Option<Buffer> {
+    /// Đưa ảnh về state lúc này (chỉ vẽ lại phần đổi) rồi chép vào một bộ đệm của `pool`. `force`: cần
+    /// một bộ đệm dù không có gì đổi (bề mặt mới, vẽ thử). `None`: không có gì để gửi, hay không cấp được.
+    fn render(&mut self, force: bool) -> Option<(Buffer, Damage)> {
         let now = Instant::now();
-        let v = draw::View {
-            mem: &self.mem,
-            procs: &self.list.procs,
-            cpu: &self.list.cpu,
+        let selected = self.list.selected();
+        let (plan, hint) = self.plan().unzip();
+        let refused = matches!(plan, Some(Plan::Refuse(_)));
+        let button = self.confirm.button(selected.map(|p| p.pid), refused, self.me, now);
+        let action = if matches!(plan, Some(Plan::StopWaydroid { .. })) { Action::StopWaydroid } else { Action::EndTask };
+        let hint = hint.flatten();
+        let view = draw::View {
+            stats: &self.stats,
+            history: &self.history,
+            rows: &self.list.rows,
             sel: self.list.selected_index(),
             scroll: self.list.scroll,
             sort: self.list.sort,
             status: self.status.visible(now),
-            button: self.confirm.button(self.list.selected().map(|p| p.pid), self.me, now),
+            hint: hint.as_deref(),
+            button,
+            action,
         };
-        let canvas = draw::draw(&mut self.fonts, &v, self.width, self.height, self.scale);
-        // Cửa sổ có thanh tiêu đề do compositor vẽ: góc vuông, đục; chép thẳng RGB sang XRGB.
-        wl::opaque_buffer(&mut self.pool, &canvas)
+        let size = (self.width, self.height);
+        let damage = match self.frame.as_mut() {
+            Some(frame) => draw::update(&mut self.fonts, frame, &view, size, self.scale, self.hover),
+            None => {
+                self.frame = Some(draw::draw(&mut self.fonts, &view, size, self.scale, self.hover));
+                Damage::Full
+            }
+        };
+        let canvas = &self.frame.as_ref()?.canvas;
+        let len = canvas.pixels.len() / 3 * 4;
+        let damage = if self.bgrx.len() != len { Damage::Full } else { damage };
+        match &damage {
+            Damage::None if !force => return None,
+            Damage::None => {}
+            Damage::Full => {
+                self.bgrx.resize(len, 0);
+                ui_kit::pixels::write_bgrx(canvas, &mut self.bgrx);
+            }
+            Damage::Rects(rects) => rects.iter().for_each(|r| bgrx_rect(canvas, &mut self.bgrx, *r)),
+        }
+        let (w, h) = (canvas.width as i32, canvas.height as i32);
+        let Ok((buffer, data)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Xrgb8888) else {
+            eprintln!("tre-taskman: không cấp được bộ nhớ cho ảnh {w}×{h}");
+            return None;
+        };
+        data[..len].copy_from_slice(&self.bgrx);
+        Some((buffer, if force { Damage::Full } else { damage }))
     }
 
-    fn redraw(&mut self) {
-        if self.window.is_none() || !self.configured {
+    /// Vẽ nếu state đã đổi (sau mỗi loạt sự kiện), chỉ báo compositor các vùng vẽ lại.
+    fn flush(&mut self) {
+        if !self.dirty || self.window.is_none() || !self.configured {
             return;
         }
-        let Some(buffer) = self.render() else { return };
+        self.dirty = false;
+        let fresh = self.fresh_surface;
+        let Some((buffer, damage)) = self.render(fresh) else { return };
         let Some(window) = &self.window else { return };
-        let (w, h) = (buffer.stride() / 4, buffer.height());
         let surface = window.wl_surface();
         wl::set_scale(surface, None, (self.width as i32, self.height as i32), self.scale);
-        surface.damage_buffer(0, 0, w, h);
+        match &damage {
+            Damage::Rects(rects) => rects.iter().for_each(|r| surface.damage_buffer(r.x, r.y, r.w as i32, r.h as i32)),
+            _ => surface.damage_buffer(0, 0, i32::MAX, i32::MAX),
+        }
         if buffer.attach_to(surface).is_ok() {
             window.commit();
+            self.fresh_surface = false;
             // Khung hình đầu đã gửi: kết nối Wayland, bộ đệm SHM, font đều đã có, khoá hết.
             if !self.locked {
                 self.locked = true;
@@ -862,7 +947,7 @@ impl CompositorHandler for App {
         let factor = factor.max(1) as f32;
         if factor != self.scale {
             self.scale = factor;
-            self.redraw();
+            self.dirty = true;
         }
     }
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
@@ -890,7 +975,7 @@ impl WindowHandler for App {
     /// cần theo `configure.new_size`.
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window, _: WindowConfigure, _: u32) {
         self.configured = true;
-        self.redraw();
+        self.dirty = true;
     }
 }
 
@@ -955,12 +1040,16 @@ impl PointerHandler for App {
                 PointerEventKind::Press { button, .. } if *button == BTN_LEFT => {
                     self.click(event.position.0 as f32, event.position.1 as f32);
                 }
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    self.hover_at(Some((event.position.0 as f32, event.position.1 as f32)));
+                }
+                PointerEventKind::Leave { .. } => self.hover_at(None),
                 // Bánh xe / bàn di chuột: cuộn danh sách (3 dòng một nấc), không dời vệt chọn.
                 PointerEventKind::Axis { vertical, .. } => {
                     let rows = self.wheel.add(vertical.value120, vertical.discrete, vertical.absolute, f64::from(draw::ROW_H));
                     if rows != 0 && self.list.scroll_by(rows, self.rows()) {
                         self.reordered = None;
-                        self.redraw();
+                        self.dirty = true;
                     }
                 }
                 _ => {}

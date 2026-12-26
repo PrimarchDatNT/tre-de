@@ -10,17 +10,15 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use crate::draw::Sort;
-use crate::proc::Proc;
+use crate::proc::{Proc, Row};
 
 /// Một nấc bánh xe chuột cuộn chừng này dòng.
 pub const ROWS_PER_NOTCH: f64 = 3.0;
 
 #[derive(Debug)]
 pub struct List {
-    pub procs: Vec<Proc>,
-    /// %CPU của từng tiến trình, cùng thứ tự `procs`.
-    pub cpu: Vec<f32>,
-    /// Chỉ số của dòng đang chọn trong `procs`. Không có gì được chọn (`sel_key` trống) thì là chỗ
+    pub rows: Vec<Row>,
+    /// Chỉ số của dòng đang chọn trong `rows`. Không có gì được chọn (`sel_key` trống) thì là chỗ
     /// của tiến trình vừa thoát, để phím lên / xuống chọn dòng ngay trên / dưới chỗ đó.
     sel: usize,
     /// Tiến trình đang chọn: (pid, lúc bắt đầu).
@@ -32,59 +30,72 @@ pub struct List {
     pub sort: Sort,
 }
 
-fn key(p: &Proc) -> (i32, u64) {
-    (p.pid, p.start)
+fn key(r: &Row) -> (i32, u64) {
+    (r.proc.pid, r.proc.start)
 }
 
-fn sort_rows(rows: &mut [(Proc, f32)], sort: Sort) {
-    match sort {
-        Sort::Ram => rows.sort_by(|a, b| b.0.rss_kb.cmp(&a.0.rss_kb).then(b.0.pid.cmp(&a.0.pid))),
-        // Nhiều tiến trình cùng 0%: giữa chúng thì cái nào nhiều RAM hơn lên trước.
-        Sort::Cpu => rows.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.rss_kb.cmp(&a.0.rss_kb)).then(b.0.pid.cmp(&a.0.pid))),
-    }
+/// Sắp giảm dần theo cột `sort`. Nhiều tiến trình bằng nhau (cùng 0%, cùng không có swap): giữa chúng
+/// thì cái nào nhiều RAM hơn lên trước, rồi pid lớn hơn (mới hơn).
+fn sort_rows(rows: &mut [Row], sort: Sort) {
+    let gpu = |r: &Row| r.gpu.map_or((-1.0, 0), |g| (g.busy.unwrap_or(0.0), g.mem_kb));
+    rows.sort_by(|a, b| {
+        let first = match sort {
+            Sort::Ram => std::cmp::Ordering::Equal,
+            Sort::Cpu => b.cpu.total_cmp(&a.cpu),
+            Sort::Swap => b.proc.swap_kb.cmp(&a.proc.swap_kb),
+            Sort::Disk => b.disk().total_cmp(&a.disk()),
+            Sort::Gpu => {
+                let (ga, gb) = (gpu(a), gpu(b));
+                gb.0.total_cmp(&ga.0).then(gb.1.cmp(&ga.1))
+            }
+        };
+        first.then(b.proc.rss_kb.cmp(&a.proc.rss_kb)).then(b.proc.pid.cmp(&a.proc.pid))
+    });
 }
 
 impl List {
     pub fn new(sort: Sort) -> Self {
-        Self { procs: Vec::new(), cpu: Vec::new(), sel: 0, sel_key: None, fresh: true, scroll: 0, sort }
+        Self { rows: Vec::new(), sel: 0, sel_key: None, fresh: true, scroll: 0, sort }
     }
 
     /// Tiến trình đang chọn.
     pub fn selected(&self) -> Option<&Proc> {
-        self.sel_key.and_then(|_| self.procs.get(self.sel))
+        self.selected_row().map(|r| &r.proc)
     }
 
-    /// Chỉ số của dòng đang chọn trong `procs` (không có gì được chọn: `None`).
+    pub fn selected_row(&self) -> Option<&Row> {
+        self.sel_key.and_then(|_| self.rows.get(self.sel))
+    }
+
+    /// Chỉ số của dòng đang chọn trong `rows` (không có gì được chọn: `None`).
     pub fn selected_index(&self) -> Option<usize> {
         self.selected().map(|_| self.sel)
     }
 
     /// (pid, lúc bắt đầu) của `visible` dòng đang hiện, từ trên xuống.
     pub fn visible_keys(&self, visible: usize) -> Vec<(i32, u64)> {
-        self.procs.iter().skip(self.scroll).take(visible).map(key).collect()
+        self.rows.iter().skip(self.scroll).take(visible).map(key).collect()
     }
 
-    /// Thay bằng kết quả đọc /proc mới (tiến trình và %CPU của nó). Vệt chọn đi theo tiến trình
+    /// Thay bằng kết quả đọc /proc mới (tiến trình và tốc độ của nó). Vệt chọn đi theo tiến trình
     /// đang chọn; tiến trình đó đã thoát thì bỏ chọn. Đang thấy dòng chọn thì cuộn theo để vẫn
     /// thấy; người dùng đã cuộn bánh xe đi chỗ khác thì giữ nguyên chỗ đang xem. Trả về `true` nếu
     /// tiến trình đang chọn đổi (kể cả thành không chọn gì).
-    pub fn replace(&mut self, mut rows: Vec<(Proc, f32)>, visible: usize) -> bool {
+    pub fn replace(&mut self, mut rows: Vec<Row>, visible: usize) -> bool {
         let follow = self.sel_key.is_some() && self.sel_visible(visible);
         sort_rows(&mut rows, self.sort);
-        (self.procs, self.cpu) = rows.into_iter().unzip();
+        self.rows = rows;
         self.reselect(follow, visible)
     }
 
-    /// Đổi cách sắp xếp, sắp lại danh sách đang có (không đọc lại /proc: %CPU vẫn đi cùng tiến
+    /// Đổi cách sắp xếp, sắp lại danh sách đang có (không đọc lại /proc: số đo vẫn đi cùng tiến
     /// trình của nó), về đầu danh sách. Vệt chọn vẫn ở tiến trình đang chọn.
     pub fn set_sort(&mut self, sort: Sort, visible: usize) {
         if sort == self.sort {
             return;
         }
         self.sort = sort;
-        let mut rows: Vec<(Proc, f32)> = std::mem::take(&mut self.procs).into_iter().zip(std::mem::take(&mut self.cpu)).collect();
-        sort_rows(&mut rows, sort);
-        (self.procs, self.cpu) = rows.into_iter().unzip();
+        sort_rows(&mut self.rows, sort);
         self.reselect(false, visible);
         self.scroll = 0;
     }
@@ -92,12 +103,12 @@ impl List {
     /// Chọn dòng `index` (kẹp vào danh sách) và cuộn để thấy nó. Trả về `true` nếu đổi sang tiến
     /// trình khác.
     pub fn select(&mut self, index: usize, visible: usize) -> bool {
-        if self.procs.is_empty() {
+        if self.rows.is_empty() {
             return false;
         }
         let before = self.sel_key;
-        self.sel = index.min(self.procs.len() - 1);
-        self.sel_key = self.procs.get(self.sel).map(key);
+        self.sel = index.min(self.rows.len() - 1);
+        self.sel_key = self.rows.get(self.sel).map(key);
         self.fresh = false;
         self.follow(visible);
         self.sel_key != before
@@ -105,7 +116,7 @@ impl List {
 
     /// Chọn tiến trình `k` (pid, lúc bắt đầu) nếu nó còn trong danh sách.
     pub fn select_key(&mut self, k: (i32, u64), visible: usize) -> bool {
-        self.procs.iter().position(|p| key(p) == k).is_some_and(|i| self.select(i, visible))
+        self.rows.iter().position(|p| key(p) == k).is_some_and(|i| self.select(i, visible))
     }
 
     /// Dời vệt chọn `delta` dòng (âm: lên trên), dừng ở hai đầu. Không có gì được chọn (tiến
@@ -123,12 +134,12 @@ impl List {
     /// Bấm vào dòng thứ `row` đang hiện. Chỗ trống dưới cuối danh sách thì không chọn gì.
     pub fn select_row(&mut self, row: usize, visible: usize) -> bool {
         let index = self.scroll + row;
-        index < self.procs.len() && self.select(index, visible)
+        index < self.rows.len() && self.select(index, visible)
     }
 
     /// Cuộn `delta` dòng (dương: xuống dưới), không dời vệt chọn. Trả về `true` nếu có cuộn.
     pub fn scroll_by(&mut self, delta: i64, visible: usize) -> bool {
-        let max = self.procs.len().saturating_sub(visible) as i64;
+        let max = self.rows.len().saturating_sub(visible) as i64;
         let next = (self.scroll as i64 + delta).clamp(0, max) as usize;
         let moved = next != self.scroll;
         self.scroll = next;
@@ -143,22 +154,22 @@ impl List {
     /// trong `sel` cho phím lên / xuống).
     fn reselect(&mut self, follow: bool, visible: usize) -> bool {
         let before = self.sel_key;
-        match before.and_then(|k| self.procs.iter().position(|p| key(p) == k)) {
+        match before.and_then(|k| self.rows.iter().position(|p| key(p) == k)) {
             Some(i) => self.sel = i,
-            None if self.fresh && !self.procs.is_empty() => {
+            None if self.fresh && !self.rows.is_empty() => {
                 self.sel = 0;
-                self.sel_key = self.procs.first().map(key);
+                self.sel_key = self.rows.first().map(key);
                 self.fresh = false;
             }
             None => {
-                self.sel = self.sel.min(self.procs.len());
+                self.sel = self.sel.min(self.rows.len());
                 self.sel_key = None;
             }
         }
         if follow {
             self.follow(visible);
         }
-        self.scroll = self.scroll.min(self.procs.len().saturating_sub(visible));
+        self.scroll = self.scroll.min(self.rows.len().saturating_sub(visible));
         self.sel_key != before
     }
 
@@ -203,15 +214,15 @@ mod tests {
     use super::*;
 
     fn p(pid: i32, rss_kb: u64) -> Proc {
-        Proc { pid, comm: format!("p{pid}"), state: 'S', rss_kb, ticks: 0, start: pid as u64 * 10 }
+        Proc { start: pid as u64 * 10, ..Proc::new(pid, &format!("p{pid}"), 'S', rss_kb) }
     }
 
-    fn rows(list: &[(i32, u64, f32)]) -> Vec<(Proc, f32)> {
-        list.iter().map(|&(pid, rss, cpu)| (p(pid, rss), cpu)).collect()
+    fn rows(list: &[(i32, u64, f32)]) -> Vec<Row> {
+        list.iter().map(|&(pid, rss, cpu)| Row::new(p(pid, rss), cpu)).collect()
     }
 
     fn pids(l: &List) -> Vec<i32> {
-        l.procs.iter().map(|p| p.pid).collect()
+        l.rows.iter().map(|r| r.proc.pid).collect()
     }
 
     #[test]
@@ -232,7 +243,7 @@ mod tests {
         l.replace(rows(&[(1, 300, 0.0), (2, 200, 0.0)]), 10);
         l.select(1, 10);
         let mut new = rows(&[(1, 300, 0.0), (2, 200, 0.0)]);
-        new[1].0.start = 999; // pid 2 đã chết, pid được cấp lại cho tiến trình mới
+        new[1].proc.start = 999; // pid 2 đã chết, pid được cấp lại cho tiến trình mới
         assert!(l.replace(new, 10), "không coi là cùng tiến trình");
     }
 
@@ -345,11 +356,31 @@ mod tests {
         l.select(0, 10);
         l.set_sort(Sort::Cpu, 10);
         assert_eq!(pids(&l), [2, 1, 3]);
-        assert_eq!(l.cpu, [50.0, 5.0, 0.0]);
+        assert_eq!(l.rows.iter().map(|r| r.cpu).collect::<Vec<_>>(), [50.0, 5.0, 0.0]);
         assert_eq!((l.sel, l.selected().unwrap().pid, l.scroll), (1, 1, 0));
         l.set_sort(Sort::Ram, 10);
         assert_eq!(pids(&l), [1, 2, 3]);
-        assert_eq!(l.cpu, [5.0, 50.0, 0.0]);
+        assert_eq!(l.rows.iter().map(|r| r.cpu).collect::<Vec<_>>(), [5.0, 50.0, 0.0]);
+    }
+
+    #[test]
+    fn swap_disk_and_gpu_sorts_put_unknowns_last() {
+        use crate::proc::Gpu;
+        let mut r = rows(&[(1, 100, 0.0), (2, 300, 0.0), (3, 200, 0.0), (4, 50, 0.0)]);
+        r[0].proc.swap_kb = 900;
+        r[2].proc.swap_kb = 10;
+        r[0].io = Some((0.0, 0.0));
+        r[2].io = Some((5.0, 1.0));
+        r[3].io = Some((0.0, 1.0));
+        r[0].gpu = Some(Gpu { busy: None, mem_kb: 4000 });
+        r[3].gpu = Some(Gpu { busy: Some(12.0), mem_kb: 10 });
+        let mut l = List::new(Sort::Swap);
+        l.replace(r.clone(), 10);
+        assert_eq!(pids(&l), [1, 3, 2, 4], "không có swap: theo RAM");
+        l.set_sort(Sort::Disk, 10);
+        assert_eq!(pids(&l), [3, 4, 1, 2], "không đọc được (người khác): cuối");
+        l.set_sort(Sort::Gpu, 10);
+        assert_eq!(pids(&l), [4, 1, 2, 3], "có %bận trước, rồi bộ nhớ GPU, không dùng GPU: cuối");
     }
 
     #[test]

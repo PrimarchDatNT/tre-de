@@ -43,7 +43,10 @@ Thêm một phần mới vào bảng:
 Test `parts_draw_inside_their_rect` bắt phần vẽ tràn vùng; `hover_redraw_matches_full_draw` và
 `state_redraw_matches_full_draw` bắt phần đọc thứ không có trong props (thêm ca cho state mới vào test
 sau). Mẫu state của mọi trang nằm ở `panel::sample` (dùng chung cho `--preview-panel` và test). Thanh bar
-(`ui::bar`, mẫu `tests::Sample`) có ba test cùng tên; bảng mức có `update_matches_full_draw`.
+(`ui::bar`, mẫu `tests::Sample`) có ba test cùng tên; bảng mức có `update_matches_full_draw`. tre-taskman
+(0.71.0, `taskman::draw::compose`, mẫu `taskman::demo`) có `parts_draw_inside_their_rect`, `update_matches_full_draw`,
+`hover_redraws_only_what_it_touches`; số phần không được đổi theo dữ liệu (dòng trống vẫn là một phần), không thì mỗi
+giây đọc lại là vẽ cả cửa sổ.
 
 ## Bàn phím trong bảng (0.66.0)
 

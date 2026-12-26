@@ -39,7 +39,7 @@ use super::{Allocator, Exporter, Feedback, Udev, udev_of, upload};
 use crate::domain::pacing::{Rest, steady, until_vblank};
 use crate::domain::stats::Pending;
 use crate::render::cursor::{PointerLook, cursor_elements};
-use crate::render::elements::{CLEAR, OutputElement, Scene};
+use crate::render::elements::{OutputElement, Scene};
 use crate::state::Comp;
 
 /// Một màn hình đang chạy.
@@ -553,7 +553,7 @@ pub(super) fn render_screen(state: &mut Comp, crtc: crtc::Handle) {
     if unchanged {
         shown_locked = locking;
     } else {
-        match screen.drm.render_frame(renderer, &elements, CLEAR, flags) {
+        match screen.drm.render_frame(renderer, &elements, state.clear, flags) {
             Ok(result) if !result.is_empty => {
                 planes = (matches!(result.primary_element, PrimaryPlaneElement::Element(_)), result.cursor_element.is_some());
                 cursor_at = result.cursor_element.map(|e| e.location(scale));

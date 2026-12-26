@@ -46,6 +46,32 @@ Gỡ gói `tre-desktop` khi màn hình đăng nhập TRE đang bật thì gói t
 trước không cần greetd: `tre-greeter --preview dn.png [--state
 idle|typing|checking|finger|empty|wrong|problem|confirm]`, `tre-greeter --list` (người dùng, phiên sẽ hiện).
 
+### Nền và biểu tượng riêng, từ lúc bật máy tới lúc đăng nhập
+
+Mặc định màn hình đăng nhập có nền xám `#1d1d1d` và biểu tượng TRE ba sắc xanh. Đổi cho cả máy bằng file
+`/etc/tre/greeter.conf` (gói không cài file này; ai cũng đọc được, root ghi):
+
+```sh
+background = 080808   # nền, chỉ nhận màu tối vì chữ là chữ sáng
+logo = ffffff         # tô biểu tượng một màu
+```
+
+Có dòng `logo` thì biểu tượng to hơn (96 thay vì 56 px) và cùng khối đăng nhập nằm giữa màn hình; nó đứng ngay
+trên đồng hồ chứ không ở chính giữa, vì chỗ đó là đồng hồ và ô mật khẩu. Compositor cũng đọc file này để tô nền
+trước khi màn hình đăng nhập kịp vẽ. Thiếu file hay dòng nào sai thì mục đó như mặc định, lý do ghi trong
+`greeter.log`. Xem trước: `tre-greeter --preview dn.png --config greeter.conf`.
+
+Màn hình lúc bật máy (Plymouth) có theme cùng kiểu trong `packaging/plymouth/tre`: nền `#080808`, biểu tượng trắng
+đứng yên chính giữa, chỉ hiện chữ khi ổ mã hoá hỏi mật khẩu hay fsck báo. Gói không kèm theme này, cài tay:
+
+```sh
+sudo cp -r packaging/plymouth/tre /usr/share/plymouth/themes/
+sudo plymouth-set-default-theme tre    # ghi Theme=tre vào /etc/plymouth/plymouthd.conf
+sudo mkinitcpio -P                     # Arch; Debian: sudo update-initramfs -u
+```
+
+Ảnh biểu tượng sinh từ `packaging/icons/tre-symbolic.svg` bằng `packaging/plymouth/make-logos.sh`.
+
 ## Khoá màn hình
 
 `Super+L`, nút ổ khoá cạnh đồng hồ, hoặc tự khoá sau 10 phút không dùng (trừ khi app đang hiện xin giữ màn

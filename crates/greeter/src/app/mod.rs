@@ -35,7 +35,7 @@ use smithay_client_toolkit::shm::Shm;
 use smithay_client_toolkit::shm::slot::SlotPool;
 
 use platform::secret::Secret;
-use ui_kit::Region;
+use ui_kit::{GreeterLook, Region};
 use ui_kit::wl::{self, NoEvents, OnScale};
 
 use crate::draw::{self, Fonts, Hit, Power, Status};
@@ -97,6 +97,7 @@ struct Greeter {
     done: Sender<Done>,
 
     fonts: Fonts,
+    look: GreeterLook,
     users: Vec<User>,
     user: usize,
     sessions: Vec<Session>,
@@ -229,6 +230,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         jobs,
         done,
         fonts,
+        look: GreeterLook::load(std::path::Path::new(ui_kit::greeter_look::PATH)),
         users,
         user,
         sessions,
@@ -321,6 +323,7 @@ impl Greeter {
             caps_lock: self.caps_lock,
             hover: self.hover,
             confirm: self.confirm.map(|(p, _)| p),
+            look: self.look,
         };
         let (canvas, regions) = draw::draw(&mut self.fonts, &frame, w, h, scale);
         let (bw, bh) = (canvas.width as i32, canvas.height as i32);

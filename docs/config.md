@@ -22,6 +22,9 @@ accent = 3daee9                # màu nhấn của theme (mã màu, không viế
 desktop-tabs = strip           # kiểu ba tab chọn desktop: classic (mặc định), strip, slices, edge; cũng chọn
                                # được ở trang Accent
 bar = hidden                   # chế độ không thanh bar; shown (mặc định) = có. Super+Shift+F ghi dòng này
+autostart-allow = org.gnome.Evolution-alarm-notify.desktop
+                               # mục tự khởi động TRE bỏ qua mặc định mà vẫn muốn chạy (cách nhau bằng dấu
+                               # cách): lịch nhắc của Evolution, light-locker, xiccd (xem Phiên TRE)
 ```
 
 ## Màu nhấn

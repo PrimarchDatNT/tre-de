@@ -65,7 +65,7 @@ use crate::state::lock::{Lock, LockCommand};
 
 /// Mở các app tự khởi động (`app::session::autostart`): thiết lập chữ của phiên, Xwayland có mở theo
 /// nhu cầu không.
-pub type Autostart = fn(&mut dyn ProcessLauncher, Option<&FontSettings>, bool);
+pub type Autostart = fn(&mut dyn ProcessLauncher, Option<&FontSettings>, bool, &[String]);
 
 /// Một khe kéo được: giữa ô `index` và `index + 1` của nhóm `split`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -384,7 +384,7 @@ impl Comp {
     pub fn run_pending_autostart(&mut self, why: &str) {
         if let Some(autostart) = self.pending_autostart.take() {
             eprintln!("{why} sau {:.1} giây: mở các app tự khởi động.", self.started.elapsed().as_secs_f32());
-            autostart(&mut *self.launcher, self.text_settings.as_ref(), self.xwayland.is_some());
+            autostart(&mut *self.launcher, self.text_settings.as_ref(), self.xwayland.is_some(), &self.config.autostart_allow);
             self.taskman.start(&mut *self.launcher);
         }
     }

@@ -5,6 +5,7 @@
 //! - [`keyfile`]: đọc file kiểu INI của freedesktop (`.desktop`, `kdeglobals`);
 //! - [`desktop_entry`]: luật chung của file `.desktop` (hiện trong desktop nào, mã `%u` trong `Exec`);
 //! - [`distro`]: distro của máy (`/etc/os-release`), để gợi ý lệnh cài gói đúng distro;
+//! - [`host`]: desktop đã cài trên máy (KDE, GNOME, XFCE), để dùng lại đồ của nó;
 //! - [`path`]: tìm chương trình trong `PATH`;
 //! - [`time`]: giờ, tên ngày và tháng (giao diện dùng tiếng Anh);
 //! - [`secret`]: giữ mật khẩu và xoá trắng khi bỏ đi;
@@ -17,6 +18,7 @@
 pub mod app_text;
 pub mod desktop_entry;
 pub mod distro;
+pub mod host;
 pub mod input;
 pub mod keyfile;
 #[cfg(target_os = "linux")]

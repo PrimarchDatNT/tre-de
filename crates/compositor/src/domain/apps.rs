@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use platform::desktop_entry::{ShowRules, strip_field_codes};
 use platform::distro::Family;
+use platform::host::Host;
 use platform::keyfile;
 
 /// Terminal thử theo thứ tự khi người dùng chưa chọn. tre-term là terminal của distro (repo và gói
@@ -17,26 +18,46 @@ use platform::keyfile;
 /// phòng, dùng chung profile, theme, font đã chỉnh trong KDE.
 const TERMINALS: [&str; 7] = ["tre-term", "konsole", "ghostty", "foot", "alacritty", "kitty", "weston-terminal"];
 
-/// Như [`TERMINALS`], cho Debian, Ubuntu: sau tre-term là terminal mặc định của máy
-/// (`x-terminal-emulator`, chọn bằng update-alternatives), rồi terminal của GNOME (GNOME Terminal,
-/// Console), vì máy Debian thường cài GNOME chứ không có KDE; konsole sau đó.
-const DEBIAN_TERMINALS: [&str; 10] =
-    ["tre-term", "x-terminal-emulator", "gnome-terminal", "kgx", "konsole", "ghostty", "foot", "alacritty", "kitty", "weston-terminal"];
-
-/// Terminal thử theo thứ tự khi người dùng chưa chọn, trên họ distro `family`.
-pub fn fallback_terminals(family: Family) -> &'static [&'static str] {
-    match family {
-        Family::Debian => &DEBIAN_TERMINALS,
-        Family::Arch | Family::Other => &TERMINALS,
+/// Terminal của từng desktop có thể cài cạnh TRE (`platform::host`).
+fn host_terminals(host: Host) -> &'static [&'static str] {
+    match host {
+        Host::Kde => &["konsole"],
+        Host::Gnome => &["gnome-terminal", "kgx"],
+        Host::Xfce => &["xfce4-terminal"],
     }
 }
 
+/// Terminal thử theo thứ tự khi người dùng chưa chọn, trên họ distro `family` với các desktop đã cài
+/// `hosts` (theo thứ tự của `platform::host`):
+///
+/// - Arch: [`TERMINALS`], như trước;
+/// - Debian, Ubuntu và distro khác: tre-term, terminal mặc định của máy (`x-terminal-emulator`, chọn
+///   bằng update-alternatives; máy XFCE là xfce4-terminal), terminal của desktop đã cài (dùng lại thứ máy
+///   có, không kéo gói mới), rồi phần còn lại của [`TERMINALS`] và terminal của mọi desktop.
+pub fn fallback_terminals(family: Family, hosts: &[Host]) -> Vec<&'static str> {
+    if family == Family::Arch {
+        return TERMINALS.to_vec();
+    }
+    let mut out = vec!["tre-term", "x-terminal-emulator"];
+    let rest = TERMINALS.iter().copied().skip(1);
+    let all_hosts = Host::ALL.iter().flat_map(|h| host_terminals(*h).iter().copied());
+    for t in hosts.iter().flat_map(|h| host_terminals(*h).iter().copied()).chain(all_hosts).chain(rest) {
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
 /// Tham số chạy một lệnh trong terminal `prog`: `extra` theo kiểu xterm (`-e lệnh tham số…`). GNOME
-/// Terminal và Console nhận `-e` một chuỗi duy nhất (bỏ rồi), nên đổi thành `-- lệnh tham số…`.
+/// Terminal và Console nhận `-e` một chuỗi duy nhất (bỏ rồi), nên đổi thành `-- lệnh tham số…`;
+/// xfce4-terminal cũng hiểu `-e` là một chuỗi, chạy lệnh kèm tham số bằng `-x lệnh tham số…`.
+/// `x-terminal-emulator` của Debian tự đổi `-e` cho terminal nó trỏ tới.
 pub fn exec_args<'a>(prog: &str, extra: &[&'a str]) -> Vec<&'a str> {
     let name = prog.rsplit('/').next().unwrap_or(prog);
     match extra {
         ["-e", rest @ ..] if matches!(name, "gnome-terminal" | "kgx") => std::iter::once("--").chain(rest.iter().copied()).collect(),
+        ["-e", rest @ ..] if name == "xfce4-terminal" => std::iter::once("-x").chain(rest.iter().copied()).collect(),
         _ => extra.to_vec(),
     }
 }
@@ -207,16 +228,23 @@ mod tests {
 
     #[test]
     fn terminal_order_prefers_user_choice_then_kde_default() {
-        let arch = fallback_terminals(Family::Arch);
-        let c = terminal_candidates(Some("kitty"), None, Some("foot"), arch);
+        let arch = fallback_terminals(Family::Arch, &[Host::Gnome]);
+        let c = terminal_candidates(Some("kitty"), None, Some("foot"), &arch);
         assert_eq!(&c[..3], ["kitty", "foot", "tre-term"]);
         assert_eq!(c.iter().filter(|t| *t == "foot").count(), 1, "không trùng");
-        let c = terminal_candidates(None, None, None, arch);
-        assert_eq!(&c[..4], ["tre-term", "konsole", "ghostty", "foot"], "tre-term là terminal chính, konsole dự phòng");
-        assert_eq!(fallback_terminals(Family::Other), arch);
-        let c = terminal_candidates(None, None, None, fallback_terminals(Family::Debian));
-        assert_eq!(&c[..5], ["tre-term", "x-terminal-emulator", "gnome-terminal", "kgx", "konsole"], "Debian: terminal của máy, của GNOME trước konsole");
-        assert_eq!(terminal_candidates(Some("  "), Some("foot"), None, arch)[0], "foot");
+        let c = terminal_candidates(None, None, None, &arch);
+        assert_eq!(&c[..4], ["tre-term", "konsole", "ghostty", "foot"], "Arch: tre-term là terminal chính, konsole dự phòng, máy có gì cũng vậy");
+        assert_eq!(arch, TERMINALS);
+        let gnome = fallback_terminals(Family::Debian, &[Host::Gnome]);
+        assert_eq!(&gnome[..5], ["tre-term", "x-terminal-emulator", "gnome-terminal", "kgx", "konsole"], "Debian GNOME: terminal của máy, của GNOME trước konsole");
+        let xfce = fallback_terminals(Family::Debian, &[Host::Xfce]);
+        assert_eq!(&xfce[..3], ["tre-term", "x-terminal-emulator", "xfce4-terminal"], "Debian XFCE");
+        let both = fallback_terminals(Family::Other, &[Host::Kde, Host::Xfce]);
+        assert_eq!(&both[..4], ["tre-term", "x-terminal-emulator", "konsole", "xfce4-terminal"]);
+        for list in [&gnome, &xfce, &both] {
+            assert_eq!(list.len(), 11, "đủ mọi terminal, không trùng: {list:?}");
+        }
+        assert_eq!(terminal_candidates(Some("  "), Some("foot"), None, &arch)[0], "foot");
         let kde = "[General]\nfixed=Hack\nTerminalApplication=konsole --profile datnt\n[KDE]\nTerminalApplication=sai";
         assert_eq!(kde_terminal(kde).as_deref(), Some("konsole --profile datnt"));
         assert_eq!(kde_terminal("[KDE]\nTerminalApplication=x\n"), None);
@@ -228,6 +256,7 @@ mod tests {
         assert_eq!(exec_args("gnome-terminal", &extra), ["--", "sh", "-c", "htop"]);
         assert_eq!(exec_args("/usr/bin/kgx", &extra), ["--", "sh", "-c", "htop"]);
         assert_eq!(exec_args("x-terminal-emulator", &extra), extra, "wrapper của Debian tự đổi -e");
+        assert_eq!(exec_args("/usr/bin/xfce4-terminal", &extra), ["-x", "sh", "-c", "htop"]);
         assert_eq!(exec_args("konsole", &extra), extra);
         assert!(exec_args("gnome-terminal", &[]).is_empty());
     }

@@ -285,10 +285,11 @@ write_control() {
     # Không phải thư viện liên kết nên dpkg-shlibdeps không thấy: libegl1 (Smithay nạp libEGL lúc chạy),
     # libcap2-bin (setcap trong postinst), init-system-helpers (deb-systemd-helper trong postinst).
     local depends="$shlibs, libegl1, libcap2-bin, init-system-helpers (>= 1.52)"
-    # Gói nhỏ cho phần TRE không tự làm (máy Debian cài GNOME đã có hết, trừ hai gói đầu): thông báo, hộp
-    # hỏi mật khẩu polkit chạy ngoài GNOME Shell, portal GTK, app X11, terminal (máy đã có thì thôi), mở
-    # tệp / thư mục, con trỏ chuột. Không kéo theo Qt / KDE.
-    local recommends="mako-notifier, mate-polkit | lxpolkit, xdg-desktop-portal-gtk, xwayland, foot | x-terminal-emulator, xdg-utils, adwaita-icon-theme"
+    # Gói nhỏ cho phần TRE không tự làm, dùng cái máy đã có trước: thông báo (máy XFCE đã có
+    # xfce4-notifyd, phiên TRE dùng nó; máy GNOME thêm mako), hộp hỏi mật khẩu polkit chạy ngoài GNOME
+    # Shell (máy XFCE đã có mate-polkit), portal GTK, app X11, terminal (máy đã có thì thôi), mở tệp / thư
+    # mục, con trỏ chuột. Không kéo theo Qt / KDE.
+    local recommends="mako-notifier | xfce4-notifyd, mate-polkit | lxpolkit, xdg-desktop-portal-gtk, xwayland, foot | x-terminal-emulator, xdg-utils, adwaita-icon-theme"
     # Như optdepends của PKGBUILD (tên gói Debian), cộng các gói KDE mà gói Arch kéo theo sẵn; curl (ảnh
     # bìa nhạc từ web; kéo theo bash-completion), slurp (Super+Shift+S chọn vùng khi không có Spectacle).
     local suggests="fcitx5, fcitx5-unikey | fcitx5-bamboo, greetd, curl, slurp, network-manager, bluez, wireplumber, brightnessctl, udisks2, x11-xserver-utils, konsole, kde-spectacle, polkit-kde-agent-1, xdg-desktop-portal-kde, breeze-icon-theme | papirus-icon-theme, breeze-cursor-theme"

@@ -48,8 +48,8 @@ fn open_terminal(launcher: &mut dyn ProcessLauncher, configured: Option<&str>, e
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| crate::domain::apps::kde_terminal(&t));
     let env = std::env::var("TERMINAL").ok();
-    let fallbacks = crate::domain::apps::fallback_terminals(platform::distro::family());
-    let candidates = crate::domain::apps::terminal_candidates(configured, env.as_deref(), kde.as_deref(), fallbacks);
+    let fallbacks = crate::domain::apps::fallback_terminals(platform::distro::family(), &platform::host::installed());
+    let candidates = crate::domain::apps::terminal_candidates(configured, env.as_deref(), kde.as_deref(), &fallbacks);
     let opened = spawn_first_terminal(launcher, &candidates, extra, platform::path::program_exists);
     if opened.is_none() {
         eprintln!("Không mở được terminal nào. Đặt `terminal = …` trong cấu hình hoặc cài tre-term/konsole.");

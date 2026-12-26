@@ -3,6 +3,7 @@
 //! và mọi app. App X11 ở `services::xwayland`.
 
 use platform::distro::{Package, install_hint};
+use platform::host::Host;
 
 use crate::domain::font_settings::{self, AppScope, FontSettings, Subpixels};
 use crate::ports::ProcessLauncher;
@@ -16,20 +17,21 @@ pub fn spawn(launcher: &mut dyn ProcessLauncher, cmd: &std::path::Path, args: &[
 /// App tự khởi động khi vào phiên:
 ///
 /// - theo chuẩn freedesktop (`~/.config/autostart`, `/etc/xdg/autostart`), bỏ mục dành riêng cho
-///   desktop khác (`OnlyShowIn=KDE`…), ví dụ khay cập nhật của CachyOS, KDE Connect;
+///   desktop khác (`OnlyShowIn=KDE`…), ví dụ khay cập nhật của CachyOS, KDE Connect, và mục trong
+///   [`SKIPPED_AUTOSTART`] trừ khi người dùng cho chạy (`autostart-allow` trong cấu hình, `allow`);
 /// - bộ gõ fcitx5 (trừ khi người dùng tắt mục tự khởi động của nó): compositor tự mở, và nếu một
 ///   phiên khác của cùng người dùng đang giữ fcitx5 (Plasma ở VT khác) thì bảo bản đó thoát trước.
 ///   Khi Xwayland chỉ mở theo nhu cầu (`x11_on_demand`), fcitx5 mở không kèm `DISPLAY`: thấy `DISPLAY`
 ///   là nó nối ngay vào X (cho XIM) và làm Xwayland mở luôn lúc vào phiên. Xwayland mở thì
 ///   `services::xwayland` bảo nó nối vào sau;
-/// - trình hiện thông báo mako, nếu máy có (xem `start_notifications`);
+/// - trình hiện thông báo: xfce4-notifyd trên máy có XFCE, không thì mako (xem `start_notifications`);
 /// - trình hỏi mật khẩu polkit, nếu máy có và chưa có mục tự khởi động nào mở nó (xem
 ///   `POLKIT_AGENTS`);
 /// - các lệnh trong `~/.config/tre/autostart`, mỗi dòng một lệnh.
 ///
 /// Trước đó, thiết lập chữ của phiên được chép sang gsettings cho app GTK, Chromium, Electron
 /// (`sync_text_settings`). App X11 nhận thiết lập qua Xft khi Xwayland mở (`services::xwayland`).
-pub fn autostart(launcher: &mut dyn ProcessLauncher, text: Option<&FontSettings>, x11_on_demand: bool) {
+pub fn autostart(launcher: &mut dyn ProcessLauncher, text: Option<&FontSettings>, x11_on_demand: bool, allow: &[String]) {
     let sh = std::path::Path::new("sh");
     if let Some(settings) = text {
         sync_text_settings(settings, |cmd| spawn(launcher, sh, &["-c", cmd]));
@@ -38,6 +40,10 @@ pub fn autostart(launcher: &mut dyn ProcessLauncher, text: Option<&FontSettings>
     let mut want_polkit = true;
     for (name, entry) in crate::domain::apps::collect(&crate::domain::apps::autostart_dirs()) {
         let run = entry.should_run(platform::desktop_entry::DESKTOP, platform::path::program_exists);
+        if run && skipped(&name, allow) {
+            eprintln!("Không tự khởi động {name} trong phiên TRE (cho chạy: autostart-allow = {name}).");
+            continue;
+        }
         if entry.program() == "fcitx5" {
             want_fcitx &= run;
         } else if run {
@@ -57,6 +63,21 @@ pub fn autostart(launcher: &mut dyn ProcessLauncher, text: Option<&FontSettings>
     for line in text.iter().flat_map(|t| t.lines()).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         spawn(launcher, sh, &["-c", line]);
     }
+}
+
+/// Mục tự khởi động TRE bỏ qua mặc định (bật lại bằng `autostart-allow = <tên>.desktop` trong
+/// `~/.config/tre/config`):
+///
+/// - lịch nhắc của Evolution: kéo theo evolution-data-server và gnome-online-accounts, ~200 MB RAM cho
+///   một thứ ít người dùng ngoài GNOME;
+/// - light-locker: khoá màn hình X11 của LightDM (máy XFCE). Nó mở Xwayland lúc vào phiên và nghe tín
+///   hiệu Lock của logind như TRE, nên khoá hai lần; TRE đã có tre-lock;
+/// - xiccd: daemon màu cho X11 (máy XFCE), chỉ để mở Xwayland lúc vào phiên.
+pub const SKIPPED_AUTOSTART: [&str; 3] = ["org.gnome.Evolution-alarm-notify.desktop", "light-locker.desktop", "xiccd.desktop"];
+
+/// Mục tự khởi động `name` có bị bỏ qua không (xem [`SKIPPED_AUTOSTART`]).
+fn skipped(name: &str, allow: &[String]) -> bool {
+    SKIPPED_AUTOSTART.contains(&name) && !allow.iter().any(|a| a == name)
 }
 
 /// Lệnh mở fcitx5 (xem `autostart`).
@@ -108,21 +129,63 @@ const MAKO_CONFIG: &str = "/usr/share/tre/mako.conf";
 /// Gói của mako (Debian đặt tên khác).
 const MAKO: Package = Package { arch: "mako", debian: "mako-notifier" };
 
-/// Mở trình hiện thông báo mako (nếu máy có). Thiếu trình hiện thông báo, app hiện thông báo qua
+/// Trình hiện thông báo của phiên.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Notifier {
+    Mako,
+    /// Của XFCE, chạy được trên Wayland (layer-shell): chương trình ở đường dẫn này.
+    XfceNotifyd,
+}
+
+/// Tệp D-Bus của xfce4-notifyd: dòng `Exec=` cho biết chỗ chương trình (thư mục multiarch trên Debian).
+const XFCE_NOTIFYD_SERVICE: &str = "/usr/share/dbus-1/services/org.xfce.xfce4-notifyd.Notifications.service";
+
+/// Chọn trình hiện thông báo: máy có XFCE (`hosts`) và xfce4-notifyd (`notifyd`) thì dùng lại nó (không
+/// cần gói mới), trừ khi người dùng có cấu hình mako riêng (`own_mako`); không thì mako nếu có (`mako`);
+/// không có mako mà có xfce4-notifyd thì nó.
+fn pick_notifier(hosts: &[Host], notifyd: bool, mako: bool, own_mako: bool) -> Option<Notifier> {
+    let xfce_first = hosts.contains(&Host::Xfce) && !own_mako;
+    match (notifyd, mako) {
+        (true, _) if xfce_first => Some(Notifier::XfceNotifyd),
+        (_, true) => Some(Notifier::Mako),
+        (true, false) => Some(Notifier::XfceNotifyd),
+        (false, false) => None,
+    }
+}
+
+/// Chương trình xfce4-notifyd, đọc từ tệp D-Bus của nó.
+fn xfce_notifyd() -> Option<String> {
+    let text = std::fs::read_to_string(XFCE_NOTIFYD_SERVICE).ok()?;
+    let exec = platform::keyfile::entries(&text).find(|e| e.group == "D-BUS Service" && e.key == "Exec")?.value.trim().to_owned();
+    std::path::Path::new(&exec).is_file().then_some(exec)
+}
+
+/// Mở trình hiện thông báo (xem [`pick_notifier`]). Thiếu trình hiện thông báo, app hiện thông báo qua
 /// D-Bus (Slack khi có tin nhắn mới…) phải chờ 25 giây rồi mới bỏ cuộc, vì file dịch vụ của Plasma
 /// chờ plasmashell, mà ngoài Plasma thì không có plasmashell; trong lúc chờ app đứng hình.
 ///
 /// `mako.service` (người dùng bật cho sway, niri; hay D-Bus vừa mở vì có app báo sớm) giữ tên D-Bus
 /// với cấu hình mặc định của mako thì mako của TRE không mở được: tắt nó trước. Người dùng có cấu
 /// hình riêng thì hai bản như nhau, không đụng tới.
+///
+/// Máy có XFCE: xfce4-notifyd chạy thẳng như một chương trình con của phiên (cùng biến môi trường, nên lên
+/// Wayland), giữ tên D-Bus trước khi app nào gọi nên không bao giờ rơi vào mako hay bản X11 của nó.
 fn start_notifications(launcher: &mut dyn ProcessLauncher) {
-    if platform::path::find_in_path("mako").is_none() {
-        eprintln!("Không có mako: app hiện thông báo sẽ bị treo 25 giây mỗi lần (cài: {}).", install_hint(MAKO));
-        return;
-    }
     let own = platform::xdg::config_home().is_some_and(|c| c.join("mako/config").is_file());
-    let tre_config = !own && std::path::Path::new(MAKO_CONFIG).is_file();
-    spawn(launcher, std::path::Path::new("sh"), &["-c", &mako_command(tre_config)]);
+    let notifyd = xfce_notifyd();
+    let mako = platform::path::find_in_path("mako").is_some();
+    match pick_notifier(&platform::host::installed(), notifyd.is_some(), mako, own) {
+        Some(Notifier::XfceNotifyd) => {
+            let program = notifyd.unwrap_or_default();
+            eprintln!("Thông báo: xfce4-notifyd của XFCE ({program}).");
+            spawn(launcher, std::path::Path::new(&program), &[]);
+        }
+        Some(Notifier::Mako) => {
+            let tre_config = !own && std::path::Path::new(MAKO_CONFIG).is_file();
+            spawn(launcher, std::path::Path::new("sh"), &["-c", &mako_command(tre_config)]);
+        }
+        None => eprintln!("Không có mako: app hiện thông báo sẽ bị treo 25 giây mỗi lần (cài: {}).", install_hint(MAKO)),
+    }
 }
 
 /// Lệnh mở mako (xem `start_notifications`).
@@ -250,6 +313,26 @@ mod tests {
     fn fcitx_stays_off_x_until_xwayland_runs() {
         assert_eq!(fcitx_command(false), "fcitx5-remote -e >/dev/null 2>&1; sleep 0.5; exec fcitx5 -d -r");
         assert!(fcitx_command(true).ends_with("exec env -u DISPLAY fcitx5 -d -r"));
+    }
+
+    #[test]
+    fn xfce_machines_reuse_xfce4_notifyd() {
+        let xfce = [Host::Xfce];
+        assert_eq!(pick_notifier(&xfce, true, false, false), Some(Notifier::XfceNotifyd));
+        assert_eq!(pick_notifier(&xfce, true, true, false), Some(Notifier::XfceNotifyd), "máy XFCE có cả mako: vẫn của XFCE");
+        assert_eq!(pick_notifier(&xfce, true, true, true), Some(Notifier::Mako), "có cấu hình mako riêng");
+        assert_eq!(pick_notifier(&[Host::Gnome], true, true, false), Some(Notifier::Mako));
+        assert_eq!(pick_notifier(&[Host::Kde], false, true, false), Some(Notifier::Mako), "Arch / KDE như cũ");
+        assert_eq!(pick_notifier(&[], true, false, false), Some(Notifier::XfceNotifyd), "không có mako");
+        assert_eq!(pick_notifier(&xfce, false, false, false), None);
+    }
+
+    #[test]
+    fn heavy_and_x11_only_autostarts_are_skipped_unless_allowed() {
+        assert!(skipped("org.gnome.Evolution-alarm-notify.desktop", &[]));
+        assert!(skipped("light-locker.desktop", &[]));
+        assert!(!skipped("org.gnome.Evolution-alarm-notify.desktop", &["org.gnome.Evolution-alarm-notify.desktop".into()]));
+        assert!(!skipped("at-spi-dbus-bus.desktop", &[]));
     }
 
     #[test]

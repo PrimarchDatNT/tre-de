@@ -11,10 +11,17 @@ KDE mở app sau khi panel đã lên; session.log ghi thanh bar hiện sau bao n
 - Theo chuẩn freedesktop: các mục trong `~/.config/autostart` và `/etc/xdg/autostart`, như khay cập
   nhật của CachyOS hay KDE Connect. Mục dành riêng cho desktop khác (`OnlyShowIn=KDE`…) thì bỏ qua;
   tắt một mục bằng file cùng tên có `Hidden=true` trong `~/.config/autostart`.
-- Trình hiện thông báo `mako`, nếu máy có: cùng màu với thanh bar (cấu hình kèm theo ở
-  `/usr/share/tre/mako.conf`; có `~/.config/mako/config` thì dùng file đó); `mako.service` đang
-  chạy với cấu hình mặc định thì TRE tắt nó để mở bản của mình. Bấm thông báo để
-  mở đúng chỗ trong app, bấm phải để ẩn.
+- Vài mục TRE bỏ qua mặc định, bật lại bằng `autostart-allow = <tên>.desktop` trong [cấu hình](config.md):
+  - lịch nhắc của Evolution (`org.gnome.Evolution-alarm-notify.desktop`, máy GNOME): kéo theo
+    evolution-data-server và tài khoản online, chừng 200 MB RAM;
+  - `light-locker.desktop` (máy XFCE): khoá màn hình X11 của LightDM, mở Xwayland lúc vào phiên và khoá
+    chồng lên tre-lock khi logind bảo khoá;
+  - `xiccd.desktop` (máy XFCE): daemon màu chỉ cho X11, chỉ để mở Xwayland lúc vào phiên.
+- Trình hiện thông báo: máy có XFCE thì dùng lại `xfce4-notifyd` của nó (chạy trên Wayland bằng
+  layer-shell, không cần cài thêm gói); máy khác dùng `mako`, nếu máy có: cùng màu với thanh bar (cấu
+  hình kèm theo ở `/usr/share/tre/mako.conf`; có `~/.config/mako/config` thì dùng file đó, kể cả trên máy
+  XFCE); `mako.service` đang chạy với cấu hình mặc định thì TRE tắt nó để mở bản của mình. Bấm thông báo
+  để mở đúng chỗ trong app, bấm phải để ẩn.
 - Trình hỏi mật khẩu polkit (bản KDE `polkit-kde-agent` nếu có, không thì bản GNOME, MATE, LXQt), để
   pkexec, Pamac, System Settings hỏi được mật khẩu: mục tự khởi động của nó chỉ dành cho KDE
   (`OnlyShowIn=KDE`), trước 0.43.0 trong TRE không ai mở nên pkexec báo "Error creating textual
@@ -24,12 +31,23 @@ KDE mở app sau khi panel đã lên; session.log ghi thanh bar hiện sau bao n
   fcitx5 thì phiên này lấy lại, để gõ được tiếng Việt.
 - Thêm lệnh riêng: mỗi dòng một lệnh trong `~/.config/tre/autostart`.
 
+Đăng xuất (hay `quit`): compositor tắt `tre-session.target`, rồi dừng mọi tiến trình còn sót trong scope của
+phiên mà nó mở ra (app tự khởi động như at-spi-bus-launcher, app mở từ thanh bar, tiến trình chạy nền mở
+trong terminal của TRE): SIGTERM, sau 2 giây SIGKILL. Như `KillUserProcesses=yes` cho riêng phiên TRE, để
+logind đóng phiên và user manager dừng theo (`app/session_end.rs`). Tiến trình có trước compositor (shell
+TTY khi mở `tre-session` bằng tay) không bị đụng. Muốn một việc sống qua lần đăng xuất: `systemd-run --user`.
+
+`loginctl lock-session` (cả công cụ khoá của GNOME, XFCE, hook trước khi ngủ máy) khoá phiên TRE như
+Super+L (`services/logind.rs`).
+
 ## Terminal
 
 `Super+Enter` mở tre-term, terminal của TRE ở repo riêng [tre-term](https://github.com/PrimarchDatNT/tre-term)
 (gói `tre-term`): lõi alacritty_terminal và bộ giao diện GPUI của Zed, chữ vẽ như terminal trong Zed, font và
 màu lấy từ thiết lập Zed. Phím tắt và cách dựng xem README của repo đó. Không cài tre-term thì `Super+Enter`
-mở konsole; muốn terminal khác: `terminal =` trong [cấu hình](config.md).
+mở konsole (Arch); trên Debian thì terminal mặc định của máy (`x-terminal-emulator`), rồi terminal của
+desktop đã cài (GNOME Terminal, Console, xfce4-terminal, konsole). Muốn terminal khác: `terminal =` trong
+[cấu hình](config.md).
 
 ## Chữ của app
 

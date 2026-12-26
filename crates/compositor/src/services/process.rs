@@ -24,12 +24,14 @@ use crate::ports::ProcessLauncher;
 fn normal_priority(cmd: &mut Command) -> &mut Command {
     use std::os::unix::process::CommandExt;
     // App ghi log thẳng vào session.log, không qua pipe của compositor (platform::logpipe): app ghi
-    // nhiều thì tự nó chờ ổ, không làm đầy pipe mà luồng vẽ cũng ghi vào.
+    // nhiều thì tự nó chờ ổ, không làm đầy pipe mà luồng vẽ cũng ghi vào. logpipe chỉ có trên Linux.
+    #[cfg(target_os = "linux")]
     let log = platform::logpipe::child_stdio();
     // An toàn: setpriority, fstat, dup2 là lời gọi hệ thống, dùng được giữa fork và exec.
     unsafe {
         cmd.pre_exec(move || {
             libc::setpriority(libc::PRIO_PROCESS, 0, 0);
+            #[cfg(target_os = "linux")]
             if let Some(log) = log {
                 log.apply();
             }

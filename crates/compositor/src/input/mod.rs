@@ -167,11 +167,11 @@ impl Comp {
                 }
                 if state == ButtonState::Pressed && !pointer.is_grabbed() && !self.lock.active() && !on_panel {
                     // Bấm vào cửa sổ nào thì chọn cửa sổ đó (đổi ô đang chọn, chuyển bàn phím).
-                    if let Some(id) = self.window_id_under(pointer.current_location()) {
-                        if self.desks.focused() != Some(id) {
-                            self.desks.focus(id);
-                            self.arrange();
-                        }
+                    if let Some(id) = self.window_id_under(pointer.current_location())
+                        && self.desks.focused() != Some(id)
+                    {
+                        self.desks.focus(id);
+                        self.arrange();
                     }
                 }
                 pointer.button(

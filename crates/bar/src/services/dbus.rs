@@ -23,10 +23,10 @@ pub fn listen<M: Send + 'static>(
     let iter = MessageIterator::for_match_rule(rule, conn, Some(256))?;
     std::thread::spawn(move || {
         for msg in iter.flatten() {
-            if let Some(m) = f(&msg) {
-                if tx.send(m).is_err() {
-                    break;
-                }
+            if let Some(m) = f(&msg)
+                && tx.send(m).is_err()
+            {
+                break;
             }
         }
     });

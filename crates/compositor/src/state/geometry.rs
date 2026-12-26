@@ -94,10 +94,10 @@ impl Comp {
     fn screens(&self) -> Vec<(Output, Rectangle32)> {
         let main = self.main_output();
         let mut list: Vec<(Output, Rectangle32)> = Vec::new();
-        if let Some(m) = &main {
-            if let Some(g) = self.space.output_geometry(m) {
-                list.push((m.clone(), g));
-            }
+        if let Some(m) = &main
+            && let Some(g) = self.space.output_geometry(m)
+        {
+            list.push((m.clone(), g));
         }
         if self.mirror && !list.is_empty() {
             return list;

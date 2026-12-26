@@ -16,8 +16,6 @@ use smithay::wayland::input_method::InputMethodKeyboardGrab;
 use crate::state::Comp;
 use crate::state::desks::{Desk, float_area};
 
-/// Một khe kéo được: giữa ô `index` và `index + 1` của nhóm `split`.
-
 /// Bàn phím đang bị giữ bởi thứ khác bộ gõ (menu của app…). Bộ gõ (fcitx5) giữ bàn phím suốt lúc
 /// một ô nhập liệu đang bật, việc đó không được chặn đổi focus hay mở menu.
 pub fn grabbed_except_ime(keyboard: &KeyboardHandle<Comp>) -> bool {
@@ -43,10 +41,10 @@ impl Comp {
             // Cửa sổ bị che (tab khác, desktop khác) không còn là cửa sổ đang chọn: báo cho app. Thiếu
             // bước này thì lúc hiện lại trạng thái "đang chọn" coi như không đổi, không có configure
             // nào; Chromium, Electron đã tự thu nhỏ (nút thu nhỏ) sẽ đứng hình mãi.
-            if w.set_activated(false) {
-                if let Some(tl) = w.toplevel().filter(|t| t.is_initial_configure_sent()) {
-                    tl.send_pending_configure();
-                }
+            if w.set_activated(false)
+                && let Some(tl) = w.toplevel().filter(|t| t.is_initial_configure_sent())
+            {
+                tl.send_pending_configure();
             }
         }
 

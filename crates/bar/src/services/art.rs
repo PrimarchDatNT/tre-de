@@ -49,12 +49,12 @@ pub fn decode(bytes: &[u8]) -> Option<Icon> {
         let info = d.info()?;
         let (w, h) = (info.width as u32, info.height as u32);
         let rgba: Vec<u8> = match info.pixel_format {
-            jpeg_decoder::PixelFormat::RGB24 => pixels.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+            jpeg_decoder::PixelFormat::RGB24 => pixels.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
             jpeg_decoder::PixelFormat::L8 => pixels.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-            jpeg_decoder::PixelFormat::L16 => pixels.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], 255]).collect(),
+            jpeg_decoder::PixelFormat::L16 => pixels.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], 255]).collect(),
             // CMYK (ảnh cho in ấn, hiếm): đổi gần đúng sang RGB.
             jpeg_decoder::PixelFormat::CMYK32 => pixels
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .flat_map(|p| {
                     let k = 255 - p[3] as u32;
                     let ch = |c: u8| ((255 - c as u32) * k / 255) as u8;

@@ -678,10 +678,10 @@ impl Bar {
     }
 
     pub(super) fn close_osd(&mut self) {
-        if let Some(view) = self.osd.take() {
-            if let Some(vp) = view.viewport {
-                vp.destroy();
-            }
+        if let Some(view) = self.osd.take()
+            && let Some(vp) = view.viewport
+        {
+            vp.destroy();
         }
     }
 

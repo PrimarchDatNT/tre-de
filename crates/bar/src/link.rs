@@ -42,11 +42,11 @@ pub struct IpcLink {
 
 impl CompositorLink for IpcLink {
     fn send(&mut self, cmd: ipc::Command) {
-        if let Some(stream) = &mut self.stream {
-            if stream.write_all(ipc::encode(&cmd).as_bytes()).is_err() {
-                eprintln!("Mất kết nối với compositor.");
-                self.stream = None;
-            }
+        if let Some(stream) = &mut self.stream
+            && stream.write_all(ipc::encode(&cmd).as_bytes()).is_err()
+        {
+            eprintln!("Mất kết nối với compositor.");
+            self.stream = None;
         }
     }
 

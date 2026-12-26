@@ -4,7 +4,7 @@ use textrender::Canvas;
 
 /// Chép ảnh vào bộ đệm Xrgb8888 / Argb8888 đục (little-endian: B, G, R, 0xff).
 pub fn write_bgrx(canvas: &Canvas, dst: &mut [u8]) {
-    for (dst, src) in dst.chunks_exact_mut(4).zip(canvas.pixels.chunks_exact(3)) {
+    for (dst, src) in dst.as_chunks_mut::<4>().0.iter_mut().zip(canvas.pixels.as_chunks::<3>().0) {
         dst.copy_from_slice(&[src[2], src[1], src[0], 0xff]);
     }
 }

@@ -490,12 +490,12 @@ impl TileTree {
 
     /// Chia đều riêng hai ô hai bên một khe.
     pub fn equalize_pair(&mut self, split: NodeId, index: usize) {
-        if let Some(s) = self.find_split_mut(split) {
-            if index + 1 < s.children.len() {
-                let mid = (s.children[index].weight() + s.children[index + 1].weight()) / 2.0;
-                s.children[index].set_weight(mid);
-                s.children[index + 1].set_weight(mid);
-            }
+        if let Some(s) = self.find_split_mut(split)
+            && index + 1 < s.children.len()
+        {
+            let mid = (s.children[index].weight() + s.children[index + 1].weight()) / 2.0;
+            s.children[index].set_weight(mid);
+            s.children[index + 1].set_weight(mid);
         }
     }
 

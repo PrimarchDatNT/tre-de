@@ -8,6 +8,11 @@ toàn bộ desktop: compositor Wayland, thanh bar, màn khoá, màn hình đăng
 
 ![Desktop 2: ba cửa sổ tự chia ô](docs/images/desktop-2.png)
 
+![tre-taskman lúc ổ đĩa nghẽn (dữ liệu mẫu)](docs/images/taskman.png)
+
+`Ctrl+Shift+Esc` mở tre-taskman: nói thẳng máy đang chậm vì ổ đĩa, bộ nhớ, swap hay CPU
+([Máy đang chậm vì đâu](#máy-đang-chậm-vì-đâu)).
+
 ## Ba desktop
 
 - **Desktop 1**: mọi cửa sổ toàn màn hình, chuyển qua lại bằng tab trên thanh bar.
@@ -68,9 +73,7 @@ Disk, GPU, mỗi thẻ một biểu đồ 60 giây, và ba ô áp lực (PSI) c�
 thêm cột Swap, Read, Write, GPU, và ghi tiến trình nằm trong Waydroid, Flatpak, Docker, Podman, LXC hay chạy
 bằng tài khoản khác. Chọn một tiến trình của Waydroid thì có nút Stop Waydroid (dừng cả Waydroid); tiến
 trình của người khác thì có câu nói rõ vì sao không dừng được từ đây (chỉ quản trị viên, hay nằm trong
-container nào). Cửa sổ đóng thì không tốn CPU.
-
-![tre-taskman lúc ổ đĩa nghẽn (dữ liệu mẫu)](docs/images/taskman.png)
+container nào). Cửa sổ đóng thì không tốn CPU. Ảnh ở đầu trang.
 
 Chi tiết: [Hiệu năng](docs/performance.md#trình-quản-lý-tiến-trình-mở-được-cả-khi-hết-ram).
 

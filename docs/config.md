@@ -8,7 +8,7 @@ Không bắt buộc. File `~/.config/tre/config`, đọc lúc vào phiên:
 scale = 1.5              # tỉ lệ cho mọi màn hình; "auto" (mặc định) = tự đoán theo cỡ màn hình
 scale.HDMI-A-1 = 1       # riêng một màn hình (tên màn hình có trong session.log)
 lock-after = 10          # khoá sau chừng này phút không dùng; 0 = không tự khoá
-lock-command = swaylock  # dùng chương trình khoá khác thay cho tre-lock
+lock-command = swaylock  # dùng chương trình khoá khác thay cho tre-lock (không chạy chờ sẵn)
 terminal = foot          # terminal mở bằng Super+Enter / Ctrl+Alt+T (mặc định tre-term, rồi konsole), kèm tham số được
 gaps = 4                 # khe giữa các ô ở Desktop 2 (px); mặc định 0 (các ô sát nhau)
 mode = auto              # chế độ màn hình; "auto" (mặc định) = độ phân giải màn hình đề nghị, tần số

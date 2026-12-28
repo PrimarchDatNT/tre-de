@@ -65,11 +65,14 @@ pub fn run() -> Result<(), Error> {
     let (mut data, ipc_path) = new_comp(&mut event_loop, mod_key, config, lock_command, normal)?;
     start_backend(&mut event_loop, &mut data, hardware, normal)?;
     let session_lock = if hardware && normal { session_target::SessionLock::take() } else { None };
+    if hardware && normal {
+        crate::services::swapless::enable();
+    }
     if normal {
         start_session(&mut data.state, hardware);
     }
     // Thanh bar sập thì tự mở lại; chương trình con nào thoát thì dọn (xem services/process.rs).
-    let bar = bar.map(crate::services::process::Bar::start);
+    let bar = bar.map(|path| crate::services::process::Bar::start(path, &mut *data.state.launcher));
     let has_bar = bar.is_some();
     if !has_bar && normal {
         eprintln!("Không mở thanh bar (không tìm thấy tre-bar, hoặc có --no-bar).");
@@ -90,14 +93,14 @@ pub fn run() -> Result<(), Error> {
         }
     }
     if let Some(cmd) = command {
-        session::spawn(&mut *data.state.launcher, Path::new("sh"), &["-c", &cmd]);
+        crate::ports::run_one(&mut *data.state.launcher, crate::ports::shell(&cmd), "Không chạy được lệnh -c");
     }
     let greeter_exit = greeter.as_deref().map(|path| watch_greeter(&event_loop.handle(), path)).transpose()?;
     // Driver đồ hoạ đã nạp, biến môi trường đã đặt xong: nạp sẵn cả binary và thư viện nhỏ vào RAM
     // trên luồng nền, để code chạy lần đầu (lệnh IPC, bảng mở lần đầu) không chờ ổ đang nghẽn.
     platform::memlock::preload("compositor");
 
-    event_loop.run(None, &mut data, |data| {
+    let ran = event_loop.run(None, &mut data, |data| {
         data.state.space.refresh();
         data.state.popups.cleanup();
         data.state.sync_pointer();
@@ -105,7 +108,12 @@ pub fn run() -> Result<(), Error> {
             data.state.refresh_selection();
         }
         let _ = data.display_handle.flush_clients();
-    })?;
+    });
+    // Thiết lập vừa đổi còn đang chờ ghi: chờ nốt, tối đa 2 giây.
+    if !crate::services::disk::flush(std::time::Duration::from_secs(2)) {
+        eprintln!("Ổ đĩa chưa ghi xong thiết lập sau 2 giây: thoát luôn.");
+    }
+    ran?;
     if let Some(path) = &ipc_path {
         let _ = std::fs::remove_file(path);
     }
@@ -285,6 +293,8 @@ fn start_backend(event_loop: &mut EventLoop<'static, LoopData>, data: &mut LoopD
 fn start_session(state: &mut Comp, hardware: bool) {
     state.night_start();
     crate::services::xwayland::start(state);
+    // Sau `xwayland::start` (nó đặt DISPLAY): luồng nạp font đọc biến môi trường.
+    state.deco_cache.preload_fonts();
     if hardware {
         update_activation_environment(state);
     }
@@ -297,27 +307,32 @@ fn start_session(state: &mut Comp, hardware: bool) {
 /// (`session_target`).
 #[cfg(target_os = "linux")]
 fn update_activation_environment(state: &mut Comp) {
-    let Some(bin) = platform::path::find_in_path("dbus-update-activation-environment") else { return };
-    let Some(bin) = bin.to_str().map(str::to_owned) else { return };
-    // XDG_CONFIG_DIRS (có ~/.config/kdedefaults) và QT_QPA_PLATFORMTHEME: cổng KDE và app mở qua
-    // D-Bus thấy đúng giao diện KDE đang chọn (bộ màu tối, biểu tượng). FREETYPE_PROPERTIES,
-    // FONTCONFIG_FILE (máy không phải Arch): chữ của app mở qua D-Bus cũng theo thiết lập của TRE.
-    // Biến chưa đặt thì bỏ qua. Phiên kết thúc thì bỏ lại (`session_end`).
-    let vars = [
-        "WAYLAND_DISPLAY",
-        "DISPLAY",
-        "XDG_CURRENT_DESKTOP",
-        "XDG_SESSION_TYPE",
-        "XDG_SESSION_DESKTOP",
-        "XDG_CONFIG_DIRS",
-        "QT_QPA_PLATFORMTHEME",
-        crate::domain::font_settings::FREETYPE_ENV,
-        crate::domain::font_settings::FONTCONFIG_ENV,
-        ipc::ENV,
-    ];
-    let script = session_target::start_script();
-    let args: Vec<&str> = ["-c", script.as_str(), bin.as_str()].into_iter().chain(vars).collect();
-    session::spawn(&mut *state.launcher, Path::new("sh"), &args);
+    state.launcher.run(Box::new(|spawner| {
+        let Some(bin) = platform::path::find_in_path("dbus-update-activation-environment") else { return };
+        let Some(bin) = bin.to_str().map(str::to_owned) else { return };
+        // XDG_CONFIG_DIRS (có ~/.config/kdedefaults) và QT_QPA_PLATFORMTHEME: cổng KDE và app mở qua
+        // D-Bus thấy đúng giao diện KDE đang chọn (bộ màu tối, biểu tượng). FREETYPE_PROPERTIES,
+        // FONTCONFIG_FILE (máy không phải Arch): chữ của app mở qua D-Bus cũng theo thiết lập của TRE.
+        // Biến chưa đặt thì bỏ qua. Phiên kết thúc thì bỏ lại (`session_end`).
+        let vars = [
+            "WAYLAND_DISPLAY",
+            "DISPLAY",
+            "XDG_CURRENT_DESKTOP",
+            "XDG_SESSION_TYPE",
+            "XDG_SESSION_DESKTOP",
+            "XDG_CONFIG_DIRS",
+            "QT_QPA_PLATFORMTHEME",
+            crate::domain::font_settings::FREETYPE_ENV,
+            crate::domain::font_settings::FONTCONFIG_ENV,
+            ipc::ENV,
+        ];
+        let script = session_target::start_script();
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", script.as_str(), bin.as_str()]).args(vars);
+        if let Err(e) = spawner.spawn(&mut cmd) {
+            eprintln!("Không bật được target của phiên: {e}");
+        }
+    }));
 }
 
 /// Mỗi giây: xem thanh bar (sập thì mở lại), Xwayland, dọn chương trình con đã thoát, báo vẽ cho cửa
@@ -327,8 +342,9 @@ fn every_second(handle: &LoopHandle<'static, LoopData>, mut bar: Option<crate::s
     let every = std::time::Duration::from_secs(1);
     let timer = handle.insert_source(Timer::from_duration(every), move |_, _, data| {
         if let Some(bar) = &mut bar {
-            bar.tick(std::time::Instant::now());
+            bar.tick(std::time::Instant::now(), &mut *data.state.launcher);
         }
+        data.state.lock_tick();
         data.state.xwayland_check();
         data.state.launcher.reap();
         data.state.send_idle_frames();

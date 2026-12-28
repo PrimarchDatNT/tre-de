@@ -29,9 +29,21 @@ impl Default for Secret {
     }
 }
 
+/// Chỗ cho một mật khẩu, khoá trong RAM để không bao giờ ra swap. Khoá không được (RLIMIT_MEMLOCK đã đầy)
+/// thì thôi. Không mở khoá lại: khoá tính theo trang, mở trang này là mở cả mật khẩu khác nằm cùng trang.
+fn locked_buffer() -> String {
+    let buffer = String::with_capacity(SECRET_CAPACITY);
+    #[cfg(target_os = "linux")]
+    // An toàn: mlock chỉ đổi cách kernel giữ các trang của vùng vừa cấp.
+    unsafe {
+        libc::mlock(buffer.as_ptr().cast(), buffer.capacity());
+    }
+    buffer
+}
+
 impl Secret {
     pub fn new() -> Self {
-        Self(String::with_capacity(SECRET_CAPACITY))
+        Self(locked_buffer())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -70,7 +82,7 @@ impl Secret {
 
     /// Lấy mật khẩu ra (để kiểm tra), để lại một chuỗi rỗng.
     pub fn take(&mut self) -> String {
-        std::mem::replace(&mut self.0, String::with_capacity(SECRET_CAPACITY))
+        std::mem::replace(&mut self.0, locked_buffer())
     }
 }
 
@@ -96,6 +108,33 @@ mod tests {
         let mut t = String::from("abc");
         wipe_string(&mut t);
         assert!(t.is_empty());
+    }
+
+    /// Vùng nhớ chứa `at` có được khoá trong RAM không (cờ `lo` của /proc/self/smaps).
+    #[cfg(target_os = "linux")]
+    fn is_locked(at: usize) -> bool {
+        let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+        let mut inside = false;
+        for line in smaps.lines() {
+            if let Some((from, to)) = line.split(' ').next().and_then(|r| r.split_once('-')) {
+                let hex = |s| usize::from_str_radix(s, 16);
+                inside = matches!((hex(from), hex(to)), (Ok(from), Ok(to)) if (from..to).contains(&at));
+            } else if inside && let Some(flags) = line.strip_prefix("VmFlags:") {
+                return flags.split_whitespace().any(|f| f == "lo");
+            }
+        }
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn password_buffers_are_locked_in_ram() {
+        let mut s = Secret::new();
+        assert!(is_locked(s.0.as_ptr() as usize));
+        s.push_str("abc");
+        let taken = s.take();
+        assert!(is_locked(taken.as_ptr() as usize));
+        assert!(is_locked(s.0.as_ptr() as usize), "chỗ thay vào sau khi lấy ra");
     }
 
     #[test]

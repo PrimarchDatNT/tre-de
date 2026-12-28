@@ -1,5 +1,5 @@
 //! Giữ bộ nhớ của một chương trình luôn trong RAM (`mlockall`): compositor và thanh bar
-//! ([`lock_memory`]), trình quản lý tiến trình (tự khoá, xem `taskman::app`).
+//! ([`lock_memory`]), trình quản lý tiến trình và màn khoá chạy chờ ([`lock_all`]).
 //!
 //! Compositor vẽ mọi thứ trên một luồng: trang nào của nó bị kernel đẩy khỏi RAM thì lần dựng cảnh
 //! sau phải chờ đọc lại, cả màn hình đứng theo. Stress test trên lapHP (15-12-2026: hai bản build và
@@ -152,6 +152,117 @@ fn lower_priority() {
     }
 }
 
+/// Khoá cả bộ nhớ của một chương trình chạy chờ (`tre-taskman`, `tre-lock --standby`), kể cả code chưa chạy
+/// tới: không dùng MCL_ONFAULT, khác [`lock_memory`], và không đụng tới cờ dump. MCL_FUTURE (khoá cả bộ nhớ
+/// cấp sau này) chỉ khi được phép ([`can_lock_all`]): không thì lần cấp thêm vượt RLIMIT_MEMLOCK sẽ thất bại.
+pub fn lock_all(who: &str) {
+    let flags = if can_lock_all() { libc::MCL_CURRENT | libc::MCL_FUTURE } else { libc::MCL_CURRENT };
+    // SAFETY: mlockall chỉ đổi cách kernel giữ trang của tiến trình này.
+    if unsafe { libc::mlockall(flags) } != 0 {
+        eprintln!("{who}: mlockall không chạy được (thiếu capability), vẫn tiếp tục");
+    }
+}
+
+/// Bộ nhớ đã xin thì giữ luôn, không trả kernel: mỗi khung hình dùng một ảnh vài MB, trả rồi xin lại
+/// thì lúc máy hết RAM lần vẽ nào cũng phải chờ.
+pub fn keep_heap() {
+    // SAFETY: mallopt chỉ đổi cách glibc giữ bộ nhớ của tiến trình này.
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_MAX, 0);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, -1);
+    }
+}
+
+/// Đọc stdin của một chương trình chạy chờ: `Some(true)` là được gọi (mỗi byte là một lần gọi), `Some(false)`
+/// là người gọi (compositor) đã thoát.
+pub fn read_wake(mut stdin: impl std::io::Read) -> Option<bool> {
+    match stdin.read(&mut [0u8; 64]) {
+        Ok(n) => Some(n > 0),
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => None,
+        Err(_) => Some(false),
+    }
+}
+
+/// Một đoạn của file cần giữ trong RAM ([`hold`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FileSpan {
+    pub path: String,
+    pub offset: u64,
+    pub len: usize,
+}
+
+/// Cả file `path`; không có file hay file rỗng thì `None`.
+pub fn whole_file(path: &str) -> Option<FileSpan> {
+    let len = std::fs::metadata(path).ok().filter(|m| m.is_file())?.len() as usize;
+    (len > 0).then(|| FileSpan { path: path.to_string(), offset: 0, len })
+}
+
+/// Phần code (vùng `r-x`) của chương trình `pid` và các thư viện nhỏ ([`SMALL_LIB_MAX`]) nó đang dùng.
+/// Không đọc được /proc/PID/maps (tiến trình đã thoát, của người khác) thì rỗng.
+pub fn code_of(pid: u32) -> Vec<FileSpan> {
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap_or_default();
+    std::fs::read_to_string(format!("/proc/{pid}/maps")).map(|maps| code_spans(&maps, &exe.to_string_lossy())).unwrap_or_default()
+}
+
+fn code_spans(maps: &str, exe: &str) -> Vec<FileSpan> {
+    let mut spans = Vec::new();
+    for line in maps.lines() {
+        let mut head = line.split_ascii_whitespace();
+        let (Some(range), Some(perms), Some(offset)) = (head.next(), head.next(), head.next()) else { continue };
+        let Some(map) = parse_map_line(line) else { continue };
+        let len = map.end.saturating_sub(map.start);
+        let wanted = map.path == exe || (is_library(map.path) && len <= SMALL_LIB_MAX);
+        // File đã bị thay (gói vừa nâng cấp): đường dẫn có đuôi " (deleted)", mở ra là file khác.
+        if !range.is_empty() && perms.as_bytes().get(2) == Some(&b'x') && wanted && !map.path.ends_with(" (deleted)")
+            && let Ok(offset) = u64::from_str_radix(offset, 16)
+        {
+            spans.push(FileSpan { path: map.path.to_string(), offset, len });
+        }
+    }
+    spans
+}
+
+/// Giữ các đoạn file `spans` trong RAM tới khi tiến trình này thoát: trang của một file là chung cho mọi
+/// tiến trình, nên khoá ở đây là chương trình khác chạy file đó cũng không phải chờ đọc lại từ ổ. Đoạn đã
+/// giữ thì thôi. Trả về số byte vừa giữ thêm. Chờ tới khi đọc xong: gọi trên luồng nền. Không khoá được cả
+/// bộ nhớ ([`can_lock_all`]) thì không làm gì.
+pub fn hold(spans: impl IntoIterator<Item = FileSpan>) -> usize {
+    static HELD: std::sync::Mutex<Option<std::collections::HashSet<FileSpan>>> = std::sync::Mutex::new(None);
+    if !can_lock_all() {
+        return 0;
+    }
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let held = held.get_or_insert_default();
+    let mut bytes = 0;
+    for span in spans {
+        if !held.contains(&span) && map_locked(&span).is_ok() {
+            bytes += span.len;
+            held.insert(span);
+        }
+    }
+    bytes
+}
+
+fn map_locked(span: &FileSpan) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::open(&span.path)?;
+    // SAFETY: vùng map mới, chỉ đọc, không ai cầm con trỏ tới nó; cố ý không gỡ (giữ tới lúc thoát), trừ
+    // khi không khoá được.
+    unsafe {
+        let at = libc::mmap(std::ptr::null_mut(), span.len, libc::PROT_READ, libc::MAP_SHARED, file.as_raw_fd(), span.offset as libc::off_t);
+        if at == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::mlock(at, span.len) != 0 {
+            let err = std::io::Error::last_os_error();
+            libc::munmap(at, span.len);
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
 /// Một vùng nhớ cần nạp sẵn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Span {
@@ -234,6 +345,33 @@ fn memlock_unlimited() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_code_of_the_program_and_small_libraries_is_held() {
+        let maps = "\
+555500000000-555500001000 r--p 00000000 00:1f 10 /usr/bin/fcitx5
+555500001000-555500009000 r-xp 00001000 00:1f 10 /usr/bin/fcitx5
+7f0000000000-7f0000100000 r-xp 00020000 00:1f 11 /usr/lib/libime.so.1
+7f0001000000-7f0009000000 r-xp 00000000 00:1f 12 /usr/lib/libLLVM.so.23.1
+7f0010000000-7f0010001000 r-xp 00000000 00:1f 13 /usr/lib/libold.so.1 (deleted)
+7f0011000000-7f0011001000 r-xp 00000000 00:00 0 [vdso]
+7f0012000000-7f0012001000 rw-p 00003000 00:1f 11 /usr/lib/libime.so.1
+";
+        let span = |path: &str, offset, len| FileSpan { path: path.into(), offset, len };
+        assert_eq!(code_spans(maps, "/usr/bin/fcitx5"), [
+            span("/usr/bin/fcitx5", 0x1000, 0x8000),
+            span("/usr/lib/libime.so.1", 0x20000, 0x100000),
+        ]);
+    }
+
+    #[test]
+    fn the_running_program_is_found_and_a_missing_file_is_not() {
+        assert!(!code_of(std::process::id()).is_empty());
+        assert_eq!(code_of(u32::MAX), []);
+        assert_eq!(whole_file("/khong/co"), None);
+        assert_eq!(whole_file("/proc/self/exe").map(|s| s.offset), Some(0));
+        assert!(map_locked(&FileSpan { path: "/khong/co".into(), offset: 0, len: 4096 }).is_err());
+    }
 
     #[test]
     fn reads_effective_capabilities() {

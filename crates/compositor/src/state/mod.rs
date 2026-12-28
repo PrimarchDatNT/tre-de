@@ -18,7 +18,7 @@ pub mod surface;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 
 use layout::{Dir, NodeId, WinId};
@@ -52,7 +52,7 @@ use smithay::wayland::shm::ShmState;
 use smithay::wayland::socket::ListeningSocketSource;
 
 use crate::domain::input::{CursorShape, Mod};
-use crate::ports::ProcessLauncher;
+use crate::ports::{ProcessLauncher, Spawner};
 use crate::render::backend::{Backend, NoBackend};
 use crate::render::cursor::DndIcon;
 use crate::domain::config::Config;
@@ -65,7 +65,7 @@ use crate::state::lock::{Lock, LockCommand};
 
 /// Mở các app tự khởi động (`app::session::autostart`): thiết lập chữ của phiên, Xwayland có mở theo
 /// nhu cầu không.
-pub type Autostart = fn(&mut dyn ProcessLauncher, Option<&FontSettings>, bool, &[String]);
+pub type Autostart = fn(&mut dyn Spawner, Option<&FontSettings>, bool, &[String]);
 
 /// Một khe kéo được: giữa ô `index` và `index + 1` của nhóm `split`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +184,8 @@ pub struct Comp {
     pub decor: DecorUi,
     /// Ảnh thanh tiêu đề và viền đã vẽ (giữ giữa các khung hình).
     pub deco_cache: DecoCache,
+    /// `outputs.json` trong RAM.
+    pub saved_outputs: crate::services::disk::SavedOutputs,
 
     /// Hình con trỏ app đang yêu cầu (backend phần cứng tự vẽ con trỏ theo đây).
     pub cursor_status: CursorImageStatus,
@@ -221,7 +223,9 @@ pub struct Comp {
     /// Có app vừa ngắt kết nối (đặt ở `ClientState::disconnected`, xử lý cuối mỗi vòng sự kiện).
     pub clients_gone: Arc<AtomicBool>,
     /// Tiến trình xwayland-satellite đang chạy (cửa sổ của app X11 tới qua kết nối của nó).
-    pub xwayland_pid: Option<u32>,
+    pub xwayland_pid: Arc<AtomicU32>,
+    /// Việc đã mở xwayland-satellite.
+    pub xwayland_job: Option<crate::ports::JobId>,
     /// Socket X11 chờ app X11 đầu tiên rồi mới mở xwayland-satellite (`services::xwayland`).
     pub xwayland: Option<crate::services::xwayland::Xwayland>,
     /// Màn hình đang tắt (`state::screen_power`): không vẽ gì, thao tác bất kỳ thì bật lại.
@@ -353,6 +357,7 @@ impl Comp {
             arrange_queued: false,
             decor: DecorUi::default(),
             deco_cache: DecoCache::default(),
+            saved_outputs: crate::services::disk::SavedOutputs::load(),
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             backend: Box::new(NoBackend),
@@ -368,7 +373,8 @@ impl Comp {
             night,
             output_change: None,
             clients_gone: Arc::new(AtomicBool::new(false)),
-            xwayland_pid: None,
+            xwayland_pid: Default::default(),
+            xwayland_job: None,
             xwayland: None,
             screens_off: false,
             screens_off_at: std::time::Instant::now(),
@@ -387,8 +393,10 @@ impl Comp {
     pub fn run_pending_autostart(&mut self, why: &str) {
         if let Some(autostart) = self.pending_autostart.take() {
             eprintln!("{why} sau {:.1} giây: mở các app tự khởi động.", self.started.elapsed().as_secs_f32());
-            autostart(&mut *self.launcher, self.text_settings.as_ref(), self.xwayland.is_some(), &self.config.autostart_allow);
+            let (text, x11, allow) = (self.text_settings.clone(), self.xwayland.is_some(), self.config.autostart_allow.clone());
+            self.launcher.run(Box::new(move |spawner| autostart(spawner, text.as_ref(), x11, &allow)));
             self.taskman.start(&mut *self.launcher);
+            self.lock.start_standby(&mut *self.launcher);
         }
     }
 

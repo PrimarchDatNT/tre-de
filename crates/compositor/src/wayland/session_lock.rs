@@ -6,7 +6,7 @@ use smithay::delegate_idle_inhibit;
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::{
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
-    ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
+    ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
@@ -64,6 +64,22 @@ impl SessionLockHandler for Comp {
     }
 }
 
+/// Bề mặt khoá của chương trình không giữ khoá: không bao giờ hiện, không nhận gì.
+struct IgnoredLockSurface;
+
+impl Dispatch<ExtSessionLockSurfaceV1, IgnoredLockSurface> for Comp {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ExtSessionLockSurfaceV1,
+        _: ext_session_lock_surface_v1::Request,
+        _: &IgnoredLockSurface,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
 // Như `delegate_session_lock!` của Smithay, nhưng tự xử lý ext_session_lock_v1 để chặn chương
 // trình không giữ khoá: Smithay 0.7 vẫn gọi `unlock()` cả khi yêu cầu mở khoá đến từ một đối
 // tượng khoá đã bị từ chối, và vẫn nhận bề mặt khoá từ nó (có thể dựng màn khoá giả để lừa mật khẩu).
@@ -93,9 +109,12 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for Comp {
                 eprintln!("Một chương trình không giữ khoá xin mở khoá màn hình: ngắt kết nối nó.");
                 resource.post_error(ext_session_lock_v1::Error::InvalidUnlock, "this lock does not hold the session lock");
             }
+            // Đối tượng mới phải được khởi tạo, không thì wayland-backend panic và cả phiên chết (`post_error`
+            // lên đối tượng chưa khởi tạo cũng vậy). Không ngắt kết nối: chương trình bị từ chối khoá (tre-lock
+            // chạy chờ) xin bề mặt ngay, chưa kịp đọc `finished`.
             ext_session_lock_v1::Request::GetLockSurface { id, .. } if !is_owner => {
-                eprintln!("Một chương trình không giữ khoá xin hiện bề mặt khoá: ngắt kết nối nó.");
-                data_init.post_error(id, ext_session_lock_v1::Error::InvalidUnlock, "this lock does not hold the session lock");
+                eprintln!("Một chương trình không giữ khoá xin hiện bề mặt khoá: bỏ qua.");
+                data_init.init(id, IgnoredLockSurface);
             }
             request => {
                 <SessionLockManagerState as Dispatch<ExtSessionLockV1, SessionLockState, Self>>::request(

@@ -21,9 +21,7 @@ impl Comp {
             palette::set_accent(rgb);
             self.config.accent = Some(rgb);
             // Không có dấu #: trong file cấu hình, # mở đầu ghi chú.
-            if let Err(e) = crate::domain::config::save_value("accent", &palette::hex(rgb)[1..]) {
-                eprintln!("Không ghi được màu nhấn vào cấu hình: {e}");
-            }
+            crate::services::disk::save_setting("màu nhấn", "accent", palette::hex(rgb)[1..].to_owned());
             self.queue_redraw();
         }
         // Báo cả khi không đổi: bar vừa chọn đã tự đổi, các bar khác (và chính nó) khớp lại.
@@ -34,9 +32,7 @@ impl Comp {
     pub fn set_desktop_tabs(&mut self, style: ipc::DesktopTabs) {
         if style != self.config.desktop_tabs {
             self.config.desktop_tabs = style;
-            if let Err(e) = crate::domain::config::save_value("desktop-tabs", style.name()) {
-                eprintln!("Không ghi được kiểu tab desktop vào cấu hình: {e}");
-            }
+            crate::services::disk::save_setting("kiểu tab desktop", "desktop-tabs", style.name().to_owned());
         }
         self.broadcast();
     }

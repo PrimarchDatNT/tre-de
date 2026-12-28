@@ -764,12 +764,20 @@ impl Canvas {
 
     /// Như [`Canvas::draw_text`] nhưng dùng một `Renderer` có sẵn (giữ bộ nhớ đệm giữa các lần vẽ).
     pub fn draw_text_with(&mut self, r: &mut Renderer, text: &str, size: f32, x: f32, baseline: f32, color: Rgb) -> f32 {
+        self.draw_text_shifted(r, text, size, x, baseline, (0, 0), color)
+    }
+
+    /// Như [`Canvas::draw_text_with`] cho ảnh chỉ là một mảnh của hình lớn hơn, góc trên trái ở pixel `origin`
+    /// của hình đó: chữ được đặt theo (x, baseline) của hình lớn rồi mới dời, nên ra đúng từng pixel của mảnh.
+    /// Dời toạ độ trước khi đặt thì phần lẻ của bút cộng dồn khác đi, có glyph lệch 1/4 pixel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_shifted(&mut self, r: &mut Renderer, text: &str, size: f32, x: f32, baseline: f32, origin: (i32, i32), color: Rgb) -> f32 {
         let mut placed = Vec::new();
         let width = r.place_line(text, size, x, baseline, &mut placed);
         let s = r.settings;
         for p in placed {
             if let Some(mask) = r.glyphs.get(&p.key).and_then(|g| g.mask.as_ref()) {
-                self.composite(p.x + mask.left, p.y + mask.top, mask, color, &s);
+                self.composite(p.x - origin.0 + mask.left, p.y - origin.1 + mask.top, mask, color, &s);
             }
         }
         width

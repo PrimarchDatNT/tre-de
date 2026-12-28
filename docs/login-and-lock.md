@@ -90,6 +90,13 @@ hình, như trình xem video). Gõ mật khẩu đăng nhập rồi Enter; `Esc`
 khẩu qua PAM (`/etc/pam.d/tre-lock`, giống swaylock). Lúc khoá, compositor không vẽ gì của app và không gửi
 phím chuột cho app; chương trình khoá có chết thì màn hình vẫn che, bấm một phím bất kỳ để mở lại nó.
 
+`tre-lock` chạy chờ sẵn từ lúc vào phiên (`tre-lock --standby`, mỗi byte ở stdin là một lần khoá; `--now`: khoá
+luôn rồi ở lại chờ; stdin đóng thì thoát): font, tên người dùng, PAM đã nạp và khoá trong RAM, nên máy hết RAM
+và swap vẫn khoá và mở khoá được. Compositor che màn hình ngay khi bảo khoá, không chờ màn khoá vẽ xong; bản
+chờ không trả lời sau 5 giây (bản vừa mở: 20 giây) thì bấm một phím để mở bản mới. Đặt `lock-command` trong cấu hình thì chạy đúng lệnh đó mỗi lần khoá, không
+có bản chờ. Chạy `tre-lock` không tham số: khoá, mở khoá xong thì thoát. File `~/.XCompose` riêng có thể không
+có tác dụng ở màn khoá (chương trình có file capability thì libxkbcommon bỏ qua `HOME`).
+
 ## Tắt màn hình
 
 Nút màn hình gạch chéo trong hàng nút nguồn (bảng điều khiển), `Super+Shift+L`, hoặc lệnh IPC

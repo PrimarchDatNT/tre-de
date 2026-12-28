@@ -5,11 +5,18 @@
 use smithay::desktop::PopupKind;
 use smithay::desktop::PopupManager;
 use smithay::utils::{Logical, Rectangle};
-use smithay::wayland::input_method::{InputMethodHandler, PopupSurface as ImePopupSurface};
-use smithay::{
-    delegate_input_method_manager, delegate_text_input_manager,
-    delegate_virtual_keyboard_manager,
+use smithay::wayland::input_method::{
+    InputMethodHandler, InputMethodKeyboardUserData, InputMethodManagerGlobalData, InputMethodManagerState,
+    InputMethodPopupSurfaceUserData, InputMethodUserData, PopupSurface as ImePopupSurface,
 };
+use smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::{
+    zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
+    zwp_input_method_manager_v2::{self, ZwpInputMethodManagerV2},
+    zwp_input_method_v2::ZwpInputMethodV2,
+    zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2,
+};
+use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle};
+use smithay::{delegate_text_input_manager, delegate_virtual_keyboard_manager};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::state::Comp;
@@ -40,6 +47,41 @@ impl InputMethodHandler for Comp {
     }
 }
 
-delegate_input_method_manager!(Comp);
+// Như `delegate_input_method_manager!` của Smithay, nhưng tự nhận ext_input_method_manager để biết tiến
+// trình của bộ gõ (`services::swapless`).
+smithay::reexports::wayland_server::delegate_global_dispatch!(Comp: [
+    ZwpInputMethodManagerV2: InputMethodManagerGlobalData
+] => InputMethodManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(Comp: [
+    ZwpInputMethodV2: InputMethodUserData<Comp>
+] => InputMethodManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(Comp: [
+    ZwpInputMethodKeyboardGrabV2: InputMethodKeyboardUserData<Comp>
+] => InputMethodManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(Comp: [
+    ZwpInputPopupSurfaceV2: InputMethodPopupSurfaceUserData
+] => InputMethodManagerState);
+
+impl Dispatch<ZwpInputMethodManagerV2, ()> for Comp {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        resource: &ZwpInputMethodManagerV2,
+        request: zwp_input_method_manager_v2::Request,
+        data: &(),
+        dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if matches!(request, zwp_input_method_manager_v2::Request::GetInputMethod { .. })
+            && let Ok(credentials) = client.get_credentials(dh)
+        {
+            crate::services::swapless::hold_later(credentials.pid as u32);
+        }
+        <InputMethodManagerState as Dispatch<ZwpInputMethodManagerV2, (), Self>>::request(
+            state, client, resource, request, data, dh, data_init,
+        );
+    }
+}
+
 delegate_text_input_manager!(Comp);
 delegate_virtual_keyboard_manager!(Comp);

@@ -5,7 +5,9 @@
 //! từng màn hình.
 //!
 //! ```sh
-//! lock                     # khoá ngay (compositor tự gọi khi bấm Super+L hoặc hết giờ chờ)
+//! lock                     # khoá ngay, mở khoá xong thì thoát
+//! lock --standby [--now]   # chạy chờ trong RAM, mỗi byte ở stdin là một lần khoá (compositor TRE mở kiểu
+//!                          # này lúc vào phiên); --now: khoá luôn. stdin đóng thì thoát
 //! lock --check             # thử mật khẩu trong terminal, không khoá gì (chỉ trên Linux)
 //! lock --preview khoa.png [--width 1440] [--height 900] [--scale 2] [--state idle|typing|checking|wrong]
 //! ```
@@ -51,6 +53,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut preview_path = None;
     let mut check = false;
+    let (mut standby, mut now) = (false, false);
     let (mut width, mut height, mut scale) = (1440u32, 900u32, 1.0f32);
     let mut state = String::from("typing");
     let number = |v: Option<String>, name: &str| -> f32 {
@@ -67,6 +70,8 @@ fn main() {
             "--scale" => scale = number(args.next(), "--scale"),
             "--state" => state = args.next().unwrap_or_default(),
             "--check" => check = true,
+            "--standby" => standby = true,
+            "--now" => now = true,
             other => {
                 eprintln!("Không hiểu tham số: {other}");
                 std::process::exit(2);
@@ -81,19 +86,19 @@ fn main() {
         check::check_password();
         return;
     }
-    run();
+    run(standby, now);
 }
 
 #[cfg(target_os = "linux")]
-fn run() {
-    if let Err(e) = app::run() {
+fn run(standby: bool, now: bool) {
+    if let Err(e) = app::run(standby, now) {
         eprintln!("Màn khoá dừng vì lỗi: {e}");
         std::process::exit(1);
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn run() {
+fn run(_standby: bool, _now: bool) {
     eprintln!("Màn khoá chỉ chạy thật trên Linux (Wayland). Trên máy này dùng: lock --preview khoa.png");
     std::process::exit(1);
 }

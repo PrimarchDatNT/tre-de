@@ -29,10 +29,13 @@ use std::os::unix::net::{SocketAddr, UnixListener};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering;
 
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, Mode as LoopMode, PostAction, RegistrationToken};
 
+use crate::ports::{JobState, Spawner};
+use crate::services::swapless;
 use crate::state::Comp;
 
 /// Số DISPLAY được thử, từ :1 (:0 thường là của X server thật).
@@ -120,15 +123,27 @@ fn start_now(state: &mut Comp, bin: &Path) {
         !Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() && !Path::new(&format!("/tmp/.X{n}-lock")).exists()
     };
     let display = format!(":{}", DISPLAYS.clone().find(free).unwrap_or(DISPLAYS.start));
-    match state.launcher.spawn(Command::new(bin).arg(&display)) {
-        Ok(pid) => {
-            // An toàn: chương trình vẫn chỉ có một luồng.
-            unsafe { std::env::set_var("DISPLAY", &display) };
-            state.xwayland_pid = Some(pid);
-            state.x11_started(false);
+    // Đặt trước khi có việc đầu tiên (luồng mở chương trình chưa chạy); chính satellite thì không thấy.
+    // Mở không được thì DISPLAY vẫn còn: app X11 báo không nối được.
+    // An toàn: chương trình vẫn chỉ có một luồng.
+    unsafe { std::env::set_var("DISPLAY", &display) };
+    launch_satellite(state, bin.to_path_buf(), display, Vec::new());
+    state.x11_started(false);
+}
+
+/// Mở xwayland-satellite (trong scope không swap, `services::swapless`). `fds`: socket đã mở; rỗng thì nó
+/// tự mở.
+fn launch_satellite(state: &mut Comp, bin: PathBuf, display: String, fds: Vec<RawFd>) {
+    let pid = state.xwayland_pid.clone();
+    state.xwayland_job = Some(state.launcher.run(Box::new(move |spawner| {
+        match open_satellite(spawner, &swapless::prefix("xwayland"), &bin, &display, fds) {
+            Ok(spawned) => {
+                pid.store(spawned, Ordering::Relaxed);
+                swapless::hold_later(spawned);
+            }
+            Err(e) => eprintln!("Không chạy được xwayland-satellite: {e}"),
         }
-        Err(e) => eprintln!("Không chạy được xwayland-satellite: {e}"),
-    }
+    })));
 }
 
 impl Comp {
@@ -137,21 +152,10 @@ impl Comp {
     /// chờ mãi.
     fn x11_client_waiting(&mut self, fired: usize) -> PostAction {
         let Some(x) = &self.xwayland else { return PostAction::Remove };
-        if self.xwayland_pid.is_none() {
+        if self.xwayland_job.is_none() {
             eprintln!("App X11 kết nối tới {}: mở xwayland-satellite.", x.socket.display());
-            match self.launcher.spawn(&mut satellite_command(&x.bin, &x.socket.display(), x.socket.fds())) {
-                Ok(pid) => self.xwayland_pid = Some(pid),
-                Err(e) => {
-                    eprintln!("Không chạy được xwayland-satellite ({e}): app X11 sẽ không chạy được.");
-                    for (i, token) in x.watches.iter().enumerate() {
-                        if i != fired {
-                            self.loop_handle.remove(*token);
-                        }
-                    }
-                    self.xwayland = None;
-                    return PostAction::Remove;
-                }
-            }
+            let (bin, display, fds) = (x.bin.clone(), x.socket.display(), x.socket.fds());
+            launch_satellite(self, bin, display, fds);
             self.x11_started(true);
         }
         let Some(x) = &self.xwayland else { return PostAction::Remove };
@@ -163,13 +167,25 @@ impl Comp {
         PostAction::Disable
     }
 
-    /// Đồng hồ mỗi giây gọi: xwayland-satellite đã thoát thì chờ app X11 kế tiếp.
+    /// Đồng hồ mỗi giây gọi: xwayland-satellite đã thoát thì chờ app X11 kế tiếp. Mở không được thì đóng
+    /// socket: app X11 đang chờ báo lỗi ngay thay vì chờ mãi.
     pub fn xwayland_check(&mut self) {
-        let Some(pid) = self.xwayland_pid else { return };
-        if !self.launcher.has_exited(pid) {
+        let Some(job) = self.xwayland_job else { return };
+        let ended = self.launcher.state(job);
+        if ended == JobState::Running {
             return;
         }
-        self.xwayland_pid = None;
+        self.xwayland_job = None;
+        self.xwayland_pid.store(0, Ordering::Relaxed);
+        if ended == JobState::Failed {
+            if let Some(x) = self.xwayland.take() {
+                eprintln!("App X11 sẽ không chạy được.");
+                for token in x.watches {
+                    self.loop_handle.remove(token);
+                }
+            }
+            return;
+        }
         // Mở theo cách cũ (không có socket chờ) thì không mở lại, như trước.
         let Some(x) = &self.xwayland else { return };
         eprintln!("xwayland-satellite đã thoát: mở lại khi có app X11 kết nối.");
@@ -184,13 +200,16 @@ impl Comp {
     /// nó được mở không kèm `DISPLAY` (`tell_fcitx`). Chạy sau `xrdb`, lệnh chờ tới khi X nhận kết
     /// nối: fcitx5 nối vào X là chờ X trả lời, trong lúc đó không gõ được.
     fn x11_started(&mut self, tell_fcitx: bool) {
-        let xrdb = self.text_settings.as_ref().filter(|_| platform::path::program_exists("xrdb")).map(|s| s.xrdb_command());
-        let busctl = tell_fcitx && platform::path::program_exists("busctl");
+        let xrdb = self.text_settings.as_ref().map(|s| s.xrdb_command());
         let display = std::env::var("DISPLAY").unwrap_or_default();
-        let Some(script) = x11_started_script(xrdb, busctl, &display) else { return };
-        if let Err(e) = self.launcher.spawn(&mut crate::ports::shell(&script)) {
-            eprintln!("Không chép được thiết lập sang X server: {e}");
-        }
+        self.launcher.run(Box::new(move |spawner| {
+            let xrdb = xrdb.filter(|_| platform::path::program_exists("xrdb"));
+            let busctl = tell_fcitx && platform::path::program_exists("busctl");
+            let Some(script) = x11_started_script(xrdb, busctl, &display) else { return };
+            if let Err(e) = spawner.spawn(&mut crate::ports::shell(&script)) {
+                eprintln!("Không chép được thiết lập sang X server: {e}");
+            }
+        }));
     }
 }
 
@@ -204,13 +223,36 @@ fn x11_started_script(xrdb: Option<String>, busctl: bool, display: &str) -> Opti
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
+/// Không có file `bin` thì báo lỗi ở đây: sau `scope`, `exec` hỏng là systemd-run thoát chứ không phải mở không
+/// được, socket X11 còn mở nên cứ mỗi giây lại mở lại.
+fn open_satellite(spawner: &mut dyn Spawner, scope: &[String], bin: &Path, display: &str, fds: Vec<RawFd>) -> io::Result<u32> {
+    std::fs::metadata(bin)?;
+    let on_demand = !fds.is_empty();
+    let mut cmd = satellite_command(scope, bin, display, fds);
+    if !on_demand {
+        cmd.env_remove("DISPLAY");
+    }
+    spawner.spawn(&mut cmd)
+}
+
 /// Lệnh mở xwayland-satellite trên các socket đã mở: `-listenfd` cho từng socket, và trong tiến trình
-/// con bỏ cờ đóng-khi-exec của chúng để nó nhận được.
-fn satellite_command(bin: &Path, display: &str, fds: Vec<RawFd>) -> Command {
-    let mut cmd = Command::new(bin);
+/// con bỏ cờ đóng-khi-exec của chúng để nó nhận được. `scope` đứng trước (`services::swapless`; systemd-run
+/// giữ fd và exec tại chỗ, cùng PID). Không có socket thì không cần `pre_exec`.
+fn satellite_command(scope: &[String], bin: &Path, display: &str, fds: Vec<RawFd>) -> Command {
+    let mut cmd = match scope.split_first() {
+        Some((program, args)) => {
+            let mut cmd = Command::new(program);
+            cmd.args(args).arg(bin);
+            cmd
+        }
+        None => Command::new(bin),
+    };
     cmd.arg(display);
     for fd in &fds {
         cmd.arg("-listenfd").arg(fd.to_string());
+    }
+    if fds.is_empty() {
+        return cmd;
     }
     // An toàn: fcntl là lời gọi hệ thống, dùng được giữa fork và exec; vòng lặp không cấp phát.
     unsafe {
@@ -326,6 +368,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_missing_satellite_is_an_error_even_behind_a_scope() {
+        let mut fake = crate::ports::fake::FakeLauncher::default();
+        let scope = ["systemd-run".to_string(), "--".to_string()];
+        assert!(open_satellite(&mut fake, &scope, Path::new("/khong/co/satellite"), ":3", vec![7]).is_err());
+        assert!(fake.spawned.is_empty());
+        assert!(open_satellite(&mut fake, &scope, Path::new("/"), ":3", vec![7]).is_ok());
+    }
+
+    #[test]
     fn lock_file_like_x() {
         assert_eq!(lock_content(1234), "      1234\n");
         assert!(lock_is_stale("      1234\n", |_| false));
@@ -337,9 +388,13 @@ mod tests {
 
     #[test]
     fn satellite_gets_every_socket() {
-        let cmd = satellite_command(Path::new("/usr/bin/xwayland-satellite"), ":3", vec![7, 8]);
-        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert_eq!(args, [":3", "-listenfd", "7", "-listenfd", "8"]);
+        let bin = Path::new("/usr/bin/xwayland-satellite");
+        let args = |cmd: &Command| cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(args(&satellite_command(&[], bin, ":3", vec![7, 8])), [":3", "-listenfd", "7", "-listenfd", "8"]);
+        let scope = ["systemd-run".to_string(), "--scope".to_string(), "--".to_string()];
+        let cmd = satellite_command(&scope, bin, ":3", vec![7]);
+        assert_eq!(cmd.get_program(), "systemd-run");
+        assert_eq!(args(&cmd), ["--scope", "--", "/usr/bin/xwayland-satellite", ":3", "-listenfd", "7"]);
     }
 
     #[test]

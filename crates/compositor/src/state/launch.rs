@@ -24,6 +24,7 @@ use smithay::wayland::xdg_activation::XdgActivationTokenData;
 
 use crate::domain::activation::{self, Allow};
 use crate::domain::apps::app_matches;
+use crate::ports::{JobId, JobState};
 use crate::state::Comp;
 use crate::state::surface::{client_pid, toplevel_app_id};
 
@@ -91,24 +92,25 @@ impl Comp {
     pub fn launch_app(&mut self, command: &str, app_ids: Vec<String>) {
         let token = self.xdg_activation_state.create_external_token(None).0.as_str().to_string();
         let mut cmd = crate::domain::apps::launch_process(command, &token, std::env::var_os("HOME"));
-        let pid = match self.launcher.spawn(&mut cmd) {
-            Ok(pid) => pid,
-            Err(e) => {
-                eprintln!("Không chạy được {command}: {e}");
-                return;
+        let command = command.to_owned();
+        // Tên file .desktop là tên đầu tiên.
+        let pack = app_ids.first().cloned().unwrap_or_default();
+        let job = self.launcher.run(Box::new(move |spawner| match spawner.spawn(&mut cmd) {
+            Ok(pid) => {
+                // Đọc trước file của app (máy dùng ổ cứng quay).
+                crate::services::prefetch::notify(pid, &pack);
+                // Trình duyệt, app Electron hỏi kho khoá lúc khởi động: giữ nó sẵn sàng trả lời.
+                crate::services::secret_warm::kick();
             }
-        };
-        // Đọc trước file của app (máy dùng ổ cứng quay): tên file .desktop là tên đầu tiên.
-        crate::services::prefetch::notify(pid, app_ids.first().map_or("", String::as_str));
-        // Trình duyệt, app Electron hỏi kho khoá lúc khởi động: giữ nó sẵn sàng trả lời.
-        crate::services::secret_warm::kick();
+            Err(e) => eprintln!("Không chạy được {command}: {e}"),
+        }));
         let before: HashSet<WinId> = self.desks.windows().map(|(id, _)| *id).collect();
         if !before.iter().any(|&id| app_matches(&self.window_app_id(id), &app_ids)) {
             return; // app chưa có cửa sổ nào: cứ để nó mở như thường
         }
         let started = Instant::now();
         let watch = self.loop_handle.insert_source(Timer::from_duration(LAUNCH_CHECK_EVERY), move |_, _, data| {
-            if data.state.launch_settled(pid, &app_ids, &before, started) {
+            if data.state.launch_settled(job, &app_ids, &before, started) {
                 TimeoutAction::Drop
             } else {
                 TimeoutAction::ToDuration(LAUNCH_CHECK_EVERY)
@@ -119,15 +121,19 @@ impl Comp {
         }
     }
 
-    /// Xem app vừa mở (tiến trình `pid`) đã mở cửa sổ mới chưa. Chưa mà tiến trình đã thoát (app
+    /// Xem app vừa mở (việc `job`) đã mở cửa sổ mới chưa. Chưa mà tiến trình đã thoát (app
     /// chỉ chạy một bản đã giao việc cho bản đang chạy) thì đưa cửa sổ đang có ra trước. Trả về
     /// `true` khi xong việc theo dõi.
-    fn launch_settled(&mut self, pid: u32, ids: &[String], before: &HashSet<WinId>, started: Instant) -> bool {
+    fn launch_settled(&mut self, job: JobId, ids: &[String], before: &HashSet<WinId>, started: Instant) -> bool {
         let opened_new = self.desks.windows().any(|(id, _)| !before.contains(id) && app_matches(&self.window_app_id(*id), ids));
         if opened_new {
             return true;
         }
-        if self.launcher.has_exited(pid) {
+        let state = self.launcher.state(job);
+        if state == JobState::Failed {
+            return true;
+        }
+        if state == JobState::Exited {
             // Cửa sổ mở sớm nhất của app (thường là cửa sổ chính).
             let target = before
                 .iter()

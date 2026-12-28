@@ -9,7 +9,7 @@
 //!
 //! [`detach`] đổi stderr (và stdout, nếu cùng file) thành một pipe 1 MB; một luồng riêng chép pipe
 //! vào file. Luồng gọi `eprintln!` chỉ chờ khi pipe đầy (1 MB log chưa kịp ghi). Chương trình con vẫn
-//! ghi thẳng vào file ([`child_stdio`], gọi trong `pre_exec`): app ghi nhiều log thì tự nó chờ, không
+//! ghi thẳng vào file ([`log_to_file`], hay [`child_stdio`] trong `pre_exec`): app ghi nhiều log thì tự nó chờ, không
 //! làm đầy pipe của TRE. Lúc thoát (`exit`, panic) [`flush`] chờ pipe ghi hết, tối đa [`FLUSH_WAIT`].
 
 use std::os::fd::RawFd;
@@ -177,6 +177,26 @@ pub fn child_stdio() -> Option<ChildStdio> {
     PIPE.get().map(|p| p.child)
 }
 
+/// Đặt stdout, stderr của `cmd` thẳng vào file log, ở fd nào của tiến trình này đang là pipe log. Khác
+/// [`ChildStdio::apply`]: không cần `pre_exec`, nên std mở chương trình được bằng `posix_spawn`. Ghi đè
+/// `Stdio` đã đặt cho hai fd đó.
+pub fn log_to_file(cmd: &mut std::process::Command) {
+    let Some(log) = child_stdio() else { return };
+    for fd in [1, 2] {
+        if !stat_of(fd).is_some_and(|st| (st.st_dev, st.st_ino) == log.pipe) {
+            continue;
+        }
+        // SAFETY: `file` mở trong `detach`, không bao giờ đóng.
+        let file = unsafe { std::os::fd::BorrowedFd::borrow_raw(log.file) };
+        let Ok(file) = file.try_clone_to_owned() else { continue };
+        if fd == 1 {
+            cmd.stdout(file);
+        } else {
+            cmd.stderr(file);
+        }
+    }
+}
+
 /// Chờ luồng ghi chép hết những gì đã ghi vào stderr (tối đa [`FLUSH_WAIT`]). Gọi trước khi thoát;
 /// `exit` và panic tự gọi.
 pub fn flush() {
@@ -236,6 +256,10 @@ mod tests {
                 });
             }
             assert!(cmd.status().unwrap().success());
+            let mut cmd = std::process::Command::new("sh");
+            cmd.args(["-c", "echo 'dòng của con không pre_exec' >&2; echo \"stdout $(readlink /proc/$$/fd/1)\" >&2"]);
+            log_to_file(&mut cmd);
+            assert!(cmd.status().unwrap().success());
             let _ = path;
             // Luồng ghi đang chậm (như lúc chờ ổ): bắt nó ngủ 300 ms trong một signal handler, rồi ghi
             // và thoát ngay. `exit` phải chờ nó chép hết (atexit), không thì mất đuôi log.
@@ -271,6 +295,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert!(text.contains("dòng của tiến trình cha"), "{text}");
         assert!(text.contains("dòng của tiến trình con"), "{text}");
+        assert!(text.contains("dòng của con không pre_exec"), "{text}");
+        assert!(text.contains(&format!("stdout {}", path.display())), "{text}");
         assert!(text.contains("dòng 1999 trước khi thoát"), "đuôi log bị mất khi thoát");
         // Tiến trình con thấy fd 2 là chính file log, không phải pipe.
         assert!(text.contains(&path.display().to_string()), "{text}");

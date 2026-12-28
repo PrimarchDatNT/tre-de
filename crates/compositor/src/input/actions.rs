@@ -4,7 +4,7 @@
 use layout::Policy;
 
 use crate::input::keys::Action;
-use crate::ports::ProcessLauncher;
+use crate::ports::{ProcessLauncher, Spawner};
 use crate::state::Comp;
 use crate::state::desks::Desk;
 
@@ -12,14 +12,14 @@ use crate::state::desks::Desk;
 /// màn hình, `-a` cửa sổ đang chọn); Spectacle chụp qua dịch vụ D-Bus của compositor
 /// (`services::screenshot`). Máy không có Spectacle (Debian cài GNOME) thì TRE tự chụp và lưu PNG
 /// (`services::screenshot::save`).
-fn screenshot(launcher: &mut dyn ProcessLauncher, args: &[&str]) {
-    if !platform::path::program_exists("spectacle") {
-        crate::services::screenshot::save(args);
-        return;
-    }
-    if let Err(e) = launcher.spawn(std::process::Command::new("spectacle").args(args)) {
-        eprintln!("Không mở được spectacle: {e}");
-    }
+fn screenshot(launcher: &mut dyn ProcessLauncher, args: &'static [&'static str]) {
+    launcher.run(Box::new(move |spawner| {
+        if !platform::path::program_exists("spectacle") {
+            crate::services::screenshot::save(args);
+        } else if let Err(e) = spawner.spawn(std::process::Command::new("spectacle").args(args)) {
+            eprintln!("Không mở được spectacle: {e}");
+        }
+    }));
 }
 
 /// Mở terminal: `terminal =` trong cấu hình (`configured`), biến `TERMINAL`, terminal mặc định của
@@ -31,26 +31,35 @@ fn screenshot(launcher: &mut dyn ProcessLauncher, args: &[&str]) {
 /// (manjaro-zsh-config, zoxide, fzf) mất 0,7–1,0 giây khi file còn nguội, 0,1 giây khi đã trong RAM;
 /// trước 0.44.0 terminal mở bằng phím tắt không bao giờ có gói.
 pub fn spawn_terminal(launcher: &mut dyn ProcessLauncher, configured: Option<&str>) {
-    let Some((_pid, _program)) = open_terminal(launcher, configured, &[]) else { return };
-    #[cfg(target_os = "linux")]
-    crate::services::prefetch::notify(_pid, terminal_app_id(&_program));
+    let configured = configured.map(str::to_owned);
+    launcher.run(Box::new(move |spawner| {
+        let Some((_pid, _program)) = open_terminal(spawner, configured.as_deref(), &[]) else { return };
+        #[cfg(target_os = "linux")]
+        crate::services::prefetch::notify(_pid, terminal_app_id(&_program));
+    }));
 }
 
 /// Mở terminal (như `spawn_terminal`) với thêm tham số `extra`, ví dụ `-e sh -c lệnh` để chạy một
-/// app dòng lệnh. Trả về `false` nếu không mở được terminal nào.
-pub fn spawn_terminal_with(launcher: &mut dyn ProcessLauncher, configured: Option<&str>, extra: &[&str]) -> bool {
-    open_terminal(launcher, configured, extra).is_some()
+/// app dòng lệnh.
+pub fn spawn_terminal_with(launcher: &mut dyn ProcessLauncher, configured: Option<&str>, extra: &[&str]) {
+    let configured = configured.map(str::to_owned);
+    let extra: Vec<String> = extra.iter().map(|a| a.to_string()).collect();
+    launcher.run(Box::new(move |spawner| {
+        let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+        open_terminal(spawner, configured.as_deref(), &extra);
+    }));
 }
 
-/// Mở terminal; trả về mã tiến trình và chương trình đã mở.
-fn open_terminal(launcher: &mut dyn ProcessLauncher, configured: Option<&str>, extra: &[&str]) -> Option<(u32, String)> {
+/// Mở terminal; trả về mã tiến trình và chương trình đã mở. Đọc kdeglobals, tìm trong PATH: chỉ gọi
+/// trong một việc của [`ProcessLauncher`].
+fn open_terminal(spawner: &mut dyn Spawner, configured: Option<&str>, extra: &[&str]) -> Option<(u32, String)> {
     let kde = platform::xdg::kdeglobals()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| crate::domain::apps::kde_terminal(&t));
     let env = std::env::var("TERMINAL").ok();
     let fallbacks = crate::domain::apps::fallback_terminals(platform::distro::family(), &platform::host::installed());
     let candidates = crate::domain::apps::terminal_candidates(configured, env.as_deref(), kde.as_deref(), &fallbacks);
-    let opened = spawn_first_terminal(launcher, &candidates, extra, platform::path::program_exists);
+    let opened = spawn_first_terminal(spawner, &candidates, extra, platform::path::program_exists);
     if opened.is_none() {
         eprintln!("Không mở được terminal nào. Đặt `terminal = …` trong cấu hình hoặc cài tre-term/konsole.");
     }
@@ -60,7 +69,7 @@ fn open_terminal(launcher: &mut dyn ProcessLauncher, configured: Option<&str>, e
 /// Mở terminal đầu tiên trong `candidates` có trên máy (`exists`) và mở được: mã tiến trình và
 /// chương trình.
 fn spawn_first_terminal(
-    launcher: &mut dyn ProcessLauncher,
+    spawner: &mut dyn Spawner,
     candidates: &[String],
     extra: &[&str],
     exists: impl Fn(&str) -> bool,
@@ -71,7 +80,7 @@ fn spawn_first_terminal(
             continue;
         }
         let extra = crate::domain::apps::exec_args(&prog, extra);
-        if let Ok(pid) = launcher.spawn(std::process::Command::new(&prog).args(&args).args(&extra)) {
+        if let Ok(pid) = spawner.spawn(std::process::Command::new(&prog).args(&args).args(&extra)) {
             return Some((pid, prog));
         }
     }
@@ -248,6 +257,16 @@ mod tests {
         let gnome: Vec<String> = vec!["gnome-terminal".into()];
         spawn_first_terminal(&mut fake, &gnome, &["-e", "htop"], |_| true).unwrap();
         assert_eq!(fake.spawned[0].args, ["--", "htop"]);
+    }
+
+    #[test]
+    fn terminal_is_looked_up_and_opened_inside_the_job() {
+        // Luồng chính chỉ xếp việc: việc chưa chạy thì chưa đọc gì, chưa mở gì.
+        let mut fake = FakeLauncher { hold: true, ..Default::default() };
+        spawn_terminal(&mut fake, Some("sh"));
+        assert!(fake.spawned.is_empty());
+        fake.run_held();
+        assert_eq!(fake.spawned[0].program, "sh");
     }
 
     #[test]

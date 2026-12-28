@@ -109,7 +109,7 @@ phiên GNOME khi còn cài.
   `/usr/lib/systemd/user/mako.service.d/tre-desktop.conf` để nó không chạy trong phiên GNOME, Plasma, XFCE (đã
   có trình hiện thông báo riêng); phiên TRE tự mở mako, hay xfce4-notifyd trên máy có XFCE.
 - **Capability:** dpkg không giữ capability của file, nên `postinst` chạy `setcap` cho `tre`, `tre-bar`,
-  `tre-taskman` (như PKGBUILD).
+  `tre-lock`, `tre-taskman` (như PKGBUILD).
 - **Máy XFCE:**
   - màn hình đăng nhập LightDM liệt kê phiên TRE (`/usr/share/wayland-sessions/tre.desktop`), mở nó trên một VT
     riêng (`XDG_SESSION_TYPE=wayland`). Debian chạy mọi phiên qua `/etc/X11/Xsession`, nên phiên TRE mở từ

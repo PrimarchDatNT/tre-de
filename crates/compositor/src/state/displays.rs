@@ -64,7 +64,7 @@ impl Comp {
 
     /// Danh sách màn hình cho `tre --output` và trang Display của thanh bar.
     pub fn outputs_info(&self) -> Vec<OutputInfo> {
-        let saved = displays::load_saved();
+        let saved = self.saved_outputs.get().to_vec();
         let primary = self.primary.clone();
         self.space
             .outputs()
@@ -443,7 +443,7 @@ impl Comp {
     /// Nhớ màn hình chính vừa chọn (theo EDID, `outputs.json`): lần sau cắm màn hình đó vào thì nó
     /// làm màn hình chính. Chọn màn hình laptop thì quên màn hình ngoài đã nhớ (laptop vốn là màn hình
     /// chính, `displays::pick_primary`).
-    fn remember_primary(&self, output: &Output) {
+    fn remember_primary(&mut self, output: &Output) {
         let internal = displays::is_internal(&output.name());
         let chosen = identity(output).identifier;
         if chosen.is_none() && !internal {
@@ -459,11 +459,9 @@ impl Comp {
             })
             .collect();
         let connected: Vec<(&str, &str)> = ids.iter().map(|(i, l)| (i.as_str(), l.as_str())).collect();
-        let mut saved = displays::load_saved();
+        let mut saved = self.saved_outputs.get().to_vec();
         displays::remember_primary(&mut saved, &connected, chosen.as_deref(), internal);
-        if let Err(e) = displays::store_saved(&saved) {
-            eprintln!("Không ghi được màn hình chính vào {}: {e}", displays::saved_path().map_or_else(String::new, |p| p.display().to_string()));
-        }
+        self.saved_outputs.set(saved);
     }
 
     /// Màn hình laptop đang tắt vì nắp gập (`apply_lid`): Super+P, ngôi sao không bật nó lên.
@@ -526,15 +524,17 @@ impl Comp {
     fn remember_output(&mut self, output: &Output, update: Update) -> String {
         let id = identity(output);
         let Some(identifier) = id.identifier else { return " (màn hình không báo EDID: không nhớ được cho lần sau)".into() };
-        let mut saved = displays::load_saved();
+        let mut saved = self.saved_outputs.get().to_vec();
         let old = saved.iter().find(|s| s.identifier == identifier).cloned();
         let mode = update.mode.unwrap_or_else(|| old.as_ref().and_then(|s| s.mode));
         let scale = update.scale.unwrap_or_else(|| old.as_ref().and_then(|s| s.scale));
         displays::remember(&mut saved, &identifier, &id.label, mode, scale);
-        match displays::store_saved(&saved) {
-            Ok(()) if mode.is_none() && scale.is_none() => ", đã bỏ thiết lập riêng (lần sau tự chọn)".into(),
-            Ok(()) => format!(", đã nhớ cho màn hình {}", if id.label.is_empty() { &identifier } else { &id.label }),
-            Err(e) => format!(" (không ghi được {}: {e})", displays::saved_path().map_or_else(String::new, |p| p.display().to_string())),
+        // Ghi trên luồng `disk`: ghi lỗi thì vào log, không báo được ở đây.
+        self.saved_outputs.set(saved);
+        if mode.is_none() && scale.is_none() {
+            ", đã bỏ thiết lập riêng (lần sau tự chọn)".into()
+        } else {
+            format!(", đã nhớ cho màn hình {}", if id.label.is_empty() { &identifier } else { &id.label })
         }
     }
 }

@@ -72,7 +72,7 @@ impl Comp {
     /// là màn hình chính (`outputs.json`, theo EDID), không thì màn hình laptop, không thì màn hình
     /// chính hiện tại (còn cắm), không thì màn hình cắm trước nhất.
     fn refresh_primary(&mut self) {
-        use crate::domain::displays::{Identity, load_saved, pick_primary};
+        use crate::domain::displays::{Identity, pick_primary};
         let connected: Vec<(String, Option<String>)> = self
             .space
             .outputs()
@@ -81,7 +81,7 @@ impl Comp {
         if self.primary_choice.as_ref().is_some_and(|c| !connected.iter().any(|(n, _)| n == c)) {
             self.primary_choice = None;
         }
-        let primary = self.primary_choice.clone().or_else(|| pick_primary(&connected, &load_saved(), self.primary.as_deref()));
+        let primary = self.primary_choice.clone().or_else(|| pick_primary(&connected, self.saved_outputs.get(), self.primary.as_deref()));
         if primary != self.primary {
             eprintln!("Màn hình chính: {}.", primary.as_deref().unwrap_or("màn hình đầu tiên"));
             self.primary = primary;

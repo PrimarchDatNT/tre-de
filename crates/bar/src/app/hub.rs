@@ -124,7 +124,7 @@ impl Bar {
             head,
             apps: &self.apps,
             menu: &self.menu,
-            icons: &self.app_icons,
+            icons: &self.menu_icons.icons,
             apps_active: self.zone == Zone::Apps,
             windows: &windows,
             list: &self.win_list,

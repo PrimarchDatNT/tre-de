@@ -3,7 +3,7 @@
 # Sau khi cài: đăng xuất, chọn phiên "TRE" ở màn hình đăng nhập.
 
 pkgname=tre-desktop
-pkgver=0.71.6
+pkgver=0.72.0
 pkgrel=1
 pkgdesc="TRE: desktop viết bằng Rust, compositor Wayland tự viết, ba desktop, thanh bar, màn khoá, màn hình đăng nhập"
 arch=('x86_64' 'aarch64')
@@ -118,6 +118,8 @@ package() {
   setcap cap_ipc_lock,cap_sys_nice+ep "$pkgdir/usr/bin/tre"
   # Thanh bar cũng khoá bộ nhớ: máy hết RAM thì bấm Super vẫn hiện được bảng.
   setcap cap_ipc_lock+ep "$pkgdir/usr/bin/tre-bar"
+  # Màn khoá chạy chờ trong RAM: máy hết RAM thì vẫn khoá và mở khoá được.
+  setcap cap_ipc_lock+ep "$pkgdir/usr/bin/tre-lock"
   # Trình quản lý tiến trình: ba capability để nó tự nâng ưu tiên (nice -10), khoá bộ nhớ trong RAM
   # (mlock, không bị swap) và miễn nhiễm OOM killer (oom_score_adj -1000): cửa sổ này phải mở được
   # và chạy được cả khi máy đang quá tải.

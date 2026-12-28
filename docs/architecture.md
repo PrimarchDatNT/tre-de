@@ -49,7 +49,8 @@ crates/
     link.rs      nói chuyện với compositor (trait `CompositorLink`, bản thật qua socket IPC)
     app/         `Bar`: nối tất cả trên Wayland; xử lý bấm, phím; `wayland.rs` là phần sctk
   lock/        Màn hình khoá (`tre-lock`): client ext-session-lock, kiểm tra mật khẩu qua PAM,
-               tự vẽ bằng ui-kit. Không dùng `ipc`: chạy được trên mọi compositor có ext-session-lock.
+               tự vẽ bằng ui-kit, chạy chờ trong RAM (`--standby`). Không dùng `ipc`: chạy được trên mọi
+               compositor có ext-session-lock.
   greeter/     Màn hình đăng nhập (`tre-greeter`) cho greetd: client layer-shell trong `tre --greeter`,
                đăng nhập qua giao thức IPC của greetd, tự vẽ bằng ui-kit giống màn khoá.
   perf/        Theo dõi hiệu năng (`tre-perf`): cửa sổ xdg-shell nổi tự vẽ bằng ui-kit, hỏi

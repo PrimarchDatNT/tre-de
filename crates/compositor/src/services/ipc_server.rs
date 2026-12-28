@@ -2,6 +2,7 @@
 //! Máy chủ IPC cho thanh bar (giao thức trong crate `ipc`): gửi trạng thái mỗi khi có thay đổi,
 //! nhận lệnh khi người dùng bấm trên bar.
 
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -21,10 +22,72 @@ use crate::state::surface::{client_pid, toplevel_app_id};
 #[derive(Default)]
 pub struct Ipc {
     pub path: Option<PathBuf>,
-    clients: Vec<(u64, UnixStream)>,
+    clients: Vec<Client>,
     next_client: u64,
     /// Tin trạng thái gửi gần nhất, để khỏi gửi lại khi không có gì đổi.
     last: String,
+}
+
+/// Phần chưa gửi được cho một client tối đa chừng này byte; hơn thì ngắt nó (nó không đọc nữa).
+const PENDING_MAX: usize = 4 << 20;
+
+struct Client {
+    id: u64,
+    stream: UnixStream,
+    out: Outbox,
+    /// Đang chờ socket ghi được (đã đăng ký vào vòng lặp sự kiện).
+    armed: bool,
+    /// Client đã đóng đầu gửi của nó: chỉ còn gửi nốt phần đang chờ rồi bỏ.
+    closed: bool,
+}
+
+/// Phần chưa gửi được, giữ đúng thứ tự: socket không chặn, luồng chính không bao giờ chờ client.
+#[derive(Default)]
+struct Outbox(VecDeque<u8>);
+
+impl Outbox {
+    fn send(&mut self, to: &mut impl Write, data: &[u8]) -> std::io::Result<()> {
+        self.0.extend(data);
+        self.flush(to)?;
+        if self.0.len() > PENDING_MAX {
+            return Err(std::io::Error::other("client không đọc"));
+        }
+        Ok(())
+    }
+
+    /// Ghi tới khi hết hoặc socket đầy.
+    fn flush(&mut self, to: &mut impl Write) -> std::io::Result<()> {
+        while !self.0.is_empty() {
+            match to.write(self.0.as_slices().0) {
+                Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                Ok(n) => drop(self.0.drain(..n)),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if self.0.is_empty() {
+            self.0 = VecDeque::new(); // trả lại bộ nhớ của một lần trả lời lớn
+        }
+        Ok(())
+    }
+}
+
+impl Client {
+    /// Gửi (hoặc xếp hàng) `line`; `false`: bỏ client. Quá [`PENDING_MAX`] thì đóng hẳn kết nối, để nó biết
+    /// mà nối lại; lỗi khác thì đầu đọc tự thấy.
+    fn send(&mut self, line: &[u8]) -> bool {
+        match self.out.send(&mut &self.stream, line) {
+            Ok(()) => true,
+            Err(e) => {
+                if e.kind() == ErrorKind::Other {
+                    eprintln!("IPC: ngắt một client không đọc (hơn {} MB đang chờ).", PENDING_MAX >> 20);
+                    let _ = self.stream.shutdown(std::net::Shutdown::Both);
+                }
+                false
+            }
+        }
+    }
 }
 
 /// Mở socket IPC cho phiên Wayland `socket_name` và đăng ký vào vòng lặp sự kiện.
@@ -53,6 +116,37 @@ pub fn init(event_loop: &mut EventLoop<'static, LoopData>, state: &mut Comp) -> 
     Ok(path)
 }
 
+impl Ipc {
+    fn send(&mut self, to: Option<u64>, line: &[u8]) {
+        self.clients.retain_mut(|c| match to {
+            Some(id) if c.id != id => true,
+            None if c.closed => true,
+            _ => c.send(line),
+        });
+    }
+
+    /// Client `id` đã đóng đầu gửi. Script làm vậy rồi chờ đọc câu trả lời (socat): còn phần chưa gửi
+    /// thì gửi nốt rồi mới bỏ.
+    fn hang_up(&mut self, id: u64) {
+        self.clients.retain_mut(|c| {
+            c.closed |= c.id == id;
+            c.id != id || !c.out.0.is_empty()
+        });
+    }
+
+    /// Socket của client `id` ghi được: gửi tiếp.
+    fn writable(&mut self, id: u64) -> PostAction {
+        let Some(i) = self.clients.iter().position(|c| c.id == id) else { return PostAction::Remove };
+        let c = &mut self.clients[i];
+        match c.out.flush(&mut &c.stream) {
+            Ok(()) if !c.out.0.is_empty() => return PostAction::Continue,
+            Ok(()) if !c.closed => c.armed = false,
+            _ => drop(self.clients.remove(i)),
+        }
+        PostAction::Remove
+    }
+}
+
 impl Comp {
     fn add_ipc_client(&mut self, stream: UnixStream) {
         if stream.set_nonblocking(true).is_err() {
@@ -67,11 +161,14 @@ impl Comp {
         // bỏ luôn kết nối: lệnh mất mà không báo gì, trông y như lúc màn hình đang khoá.
         // Lỗi khác (đầy bộ đệm…) thì bỏ kết nối như cũ: bar thấy mất kết nối sẽ nối lại, thay vì
         // còn nối mà không bao giờ nhận trạng thái.
-        match writer.write_all(ipc::encode(&self.ipc_state()).as_bytes()) {
-            Ok(()) => self.ipc.clients.push((id, writer)),
+        let greeting = ipc::encode(&self.ipc_state());
+        let mut out = Outbox::default();
+        match out.send(&mut writer, greeting.as_bytes()) {
+            Ok(()) => self.ipc.clients.push(Client { id, stream: writer, out, armed: false, closed: false }),
             Err(e) if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => {}
             Err(_) => return,
         }
+        self.ipc_arm();
 
         let mut lines = ipc::LineBuffer::default();
         let source = Generic::new(stream, Interest::READ, LoopMode::Level);
@@ -81,7 +178,7 @@ impl Comp {
                 let mut reader: &UnixStream = stream.as_ref();
                 match reader.read(&mut buf) {
                     Ok(0) => {
-                        data.state.ipc.clients.retain(|(c, _)| *c != id);
+                        data.state.ipc.hang_up(id);
                         return Ok(PostAction::Remove);
                     }
                     Ok(n) => {
@@ -141,15 +238,37 @@ impl Comp {
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(PostAction::Continue),
                     Err(_) => {
-                        data.state.ipc.clients.retain(|(c, _)| *c != id);
+                        data.state.ipc.clients.retain(|c| c.id != id);
                         return Ok(PostAction::Remove);
                     }
                 }
             }
         });
         if inserted.is_err() {
-            self.ipc.clients.retain(|(c, _)| *c != id);
+            self.ipc.clients.retain(|c| c.id != id);
         }
+    }
+
+    /// Gửi một dòng cho client `to`, hay mọi client (`None`).
+    fn ipc_send(&mut self, to: Option<u64>, line: &str) {
+        self.ipc.send(to, line.as_bytes());
+        self.ipc_arm();
+    }
+
+    /// Client còn phần chưa gửi: chờ socket của nó ghi được rồi gửi tiếp.
+    fn ipc_arm(&mut self) {
+        let handle = self.loop_handle.clone();
+        self.ipc.clients.retain_mut(|c| {
+            if c.armed || c.out.0.is_empty() {
+                return true;
+            }
+            let id = c.id;
+            c.armed = c.stream.try_clone().is_ok_and(|fd| {
+                let source = Generic::new(fd, Interest::WRITE, LoopMode::Level);
+                handle.insert_source(source, move |_, _, data| Ok(data.state.ipc.writable(id))).is_ok()
+            });
+            c.armed
+        });
     }
 
     /// Trả số liệu hiệu năng cho client `id` (lệnh `stats`, xem `domain::stats`).
@@ -174,14 +293,9 @@ impl Comp {
         self.reply(id, ipc::encode(&ipc::TraceReply { trace }));
     }
 
-    /// Gửi tin trả lời (một dòng đã mã hoá) cho riêng client `id`. Socket đang ở chế độ không chặn: đổi sang chặn (tối đa
-    /// 1 giây) để ghi trọn tin, rồi đổi lại.
+    /// Gửi tin trả lời (một dòng đã mã hoá) cho riêng client `id`.
     fn reply(&mut self, id: u64, line: String) {
-        let Some((_, stream)) = self.ipc.clients.iter_mut().find(|(c, _)| *c == id) else { return };
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(1)));
-        let _ = stream.write_all(line.as_bytes());
-        let _ = stream.set_nonblocking(true);
+        self.ipc_send(Some(id), &line);
     }
 
     /// Trạng thái gửi cho thanh bar.
@@ -231,14 +345,12 @@ impl Comp {
 
     /// Báo mọi bar: mở/đóng một phần giao diện (menu ứng dụng).
     pub fn send_toggle(&mut self, surface: ipc::BarSurface) {
-        let line = ipc::encode(&ipc::Toggle { toggle: surface });
-        self.ipc.clients.retain_mut(|(_, s)| s.write_all(line.as_bytes()).is_ok());
+        self.ipc_send(None, &ipc::encode(&ipc::Toggle { toggle: surface }));
     }
 
     /// Báo mọi bar: vừa bấm (hoặc đang giữ) một phím âm lượng / độ sáng.
     pub fn send_key(&mut self, press: ipc::KeyPress) {
-        let line = ipc::encode(&press);
-        self.ipc.clients.retain_mut(|(_, s)| s.write_all(line.as_bytes()).is_ok());
+        self.ipc_send(None, &ipc::encode(&press));
     }
 
     /// Gửi trạng thái cho mọi bar đang kết nối, nếu có thay đổi. Bar nào không nhận được thì bỏ.
@@ -247,9 +359,8 @@ impl Comp {
         if line == self.ipc.last {
             return;
         }
+        self.ipc_send(None, &line);
         self.ipc.last = line;
-        let Ipc { clients, last, .. } = &mut self.ipc;
-        clients.retain_mut(|(_, s)| s.write_all(last.as_bytes()).is_ok());
     }
 
     fn run_command(&mut self, cmd: Command) {
@@ -353,6 +464,67 @@ mod tests {
     use std::io::{ErrorKind, Read, Write};
     use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
+
+    use smithay::reexports::calloop::PostAction;
+
+    use super::{Client, Ipc, Outbox, PENDING_MAX};
+
+    fn client(id: u64) -> (Client, UnixStream) {
+        let (server, peer) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        peer.set_nonblocking(true).unwrap();
+        (Client { id, stream: server, out: Outbox::default(), armed: false, closed: false }, peer)
+    }
+
+    fn drain(peer: &mut UnixStream, into: &mut Vec<u8>) {
+        let mut buf = [0; 64 * 1024];
+        while let Ok(n @ 1..) = peer.read(&mut buf) {
+            into.extend_from_slice(&buf[..n]);
+        }
+    }
+
+    /// Trả lời lớn hơn bộ đệm socket: luồng chính không chờ, phần còn lại gửi sau, tin sau xếp sau, kể cả
+    /// khi client đã đóng đầu gửi của nó.
+    #[test]
+    fn a_slow_reader_gets_everything_later_and_in_order() {
+        let (slow, mut peer) = client(1);
+        let mut ipc = Ipc { clients: vec![slow], ..Default::default() };
+        let big: Vec<u8> = (0..2 << 20).map(|i| (i % 251) as u8).collect();
+        let started = std::time::Instant::now();
+        ipc.send(Some(1), &big);
+        ipc.send(None, b"sau\n");
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "không chờ client");
+        assert!(!ipc.clients[0].out.0.is_empty());
+        ipc.hang_up(1);
+        assert_eq!(ipc.clients.len(), 1, "còn phần chưa gửi: chưa bỏ");
+        ipc.send(None, b"tin trang thai\n"); // đã đóng đầu gửi: không nhận tin mới
+        let mut got = Vec::new();
+        while ipc.writable(1) == PostAction::Continue {
+            drain(&mut peer, &mut got);
+        }
+        drain(&mut peer, &mut got);
+        assert_eq!(got.len(), big.len() + 4);
+        assert!(got.starts_with(&big) && got.ends_with(b"sau\n"));
+        assert!(ipc.clients.is_empty(), "gửi hết thì bỏ");
+    }
+
+    #[test]
+    fn a_client_that_never_reads_is_cut_off() {
+        let (stuck, mut peer) = client(1);
+        let mut ipc = Ipc { clients: vec![stuck], ..Default::default() };
+        let chunk = vec![b'a'; 1 << 20];
+        for _ in 0..(PENDING_MAX >> 20) {
+            ipc.send(None, &chunk);
+            assert_eq!(ipc.clients.len(), 1, "chưa quá 4 MB");
+        }
+        ipc.send(None, &chunk);
+        ipc.send(None, &chunk);
+        assert!(ipc.clients.is_empty());
+        // Kết nối đóng hẳn: đọc hết phần đã gửi thì gặp hết dữ liệu.
+        peer.set_nonblocking(false).unwrap();
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        assert!(peer.read_to_end(&mut Vec::new()).is_ok());
+    }
 
     /// Điều `add_ipc_client` dựa vào: client gửi một lệnh rồi đóng ngay thì compositor ghi trạng thái
     /// cho nó bị lỗi, nhưng lệnh nó đã gửi vẫn đọc được, rồi mới tới hết dữ liệu.

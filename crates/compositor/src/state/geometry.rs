@@ -242,11 +242,10 @@ impl Comp {
     /// Bật / tắt chế độ không thanh bar (Super+Shift+F), nhớ vào cấu hình. Thanh bar vẫn chạy: nó lo menu,
     /// bảng gộp, bảng mức; compositor chỉ thôi vẽ nó và cho cửa sổ dùng chỗ của nó.
     pub fn toggle_bar(&mut self) {
-        use crate::domain::config::{BAR_HIDDEN, BAR_SHOWN, save_value};
+        use crate::domain::config::{BAR_HIDDEN, BAR_SHOWN};
         self.config.bar_hidden = !self.config.bar_hidden;
-        if let Err(e) = save_value("bar", if self.config.bar_hidden { BAR_HIDDEN } else { BAR_SHOWN }) {
-            eprintln!("Không ghi được chế độ thanh bar vào cấu hình: {e}");
-        }
+        let mode = if self.config.bar_hidden { BAR_HIDDEN } else { BAR_SHOWN };
+        crate::services::disk::save_setting("chế độ thanh bar", "bar", mode.to_owned());
         self.arrange();
     }
 

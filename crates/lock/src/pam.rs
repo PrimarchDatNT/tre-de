@@ -130,49 +130,145 @@ unsafe fn free_replies(replies: *mut PamResponse, n: usize) {
     unsafe { libc::free(replies as *mut c_void) };
 }
 
-/// Kiểm tra mật khẩu của `user`. Sai thì trả về lý do để hiện lên màn khoá.
-pub fn authenticate(user: &str, password: &str) -> Result<(), String> {
-    let service = if Path::new("/etc/pam.d/tre-lock").exists() { "tre-lock" } else { "login" };
-    let service = CString::new(service).expect("tên dịch vụ không có byte 0");
-    let user = CString::new(user).map_err(|_| "Invalid user name".to_string())?;
-    let password = CString::new(password).map_err(|_| "The password contains invalid characters".to_string())?;
-    let mut conv_data = Conversation { password, messages: Vec::new() };
-    let conv = PamConv { conv: converse, appdata_ptr: &mut conv_data as *mut Conversation as *mut c_void };
-
-    let mut handle: *mut PamHandle = ptr::null_mut();
-    // An toàn: các chuỗi và conv còn sống tới khi pam_end chạy xong.
-    let rc = unsafe { pam_start(service.as_ptr(), user.as_ptr(), &conv, &mut handle) };
-    if rc != PAM_SUCCESS || handle.is_null() {
-        wipe_conversation(conv_data);
-        return Err(format!("Could not start PAM (code {rc})"));
-    }
-    let rc = unsafe { pam_authenticate(handle, 0) };
-    let result = if rc == PAM_SUCCESS {
-        // Làm mới chứng chỉ (Kerberos…), như swaylock; lỗi ở bước này không ngăn mở khoá.
-        unsafe { pam_setcred(handle, PAM_REFRESH_CRED) };
-        Ok(())
-    } else {
-        let fallback = match rc {
-            PAM_AUTH_ERR => "Wrong password".to_string(),
-            PAM_MAXTRIES => "Too many attempts, wait a moment and try again".to_string(),
-            PAM_USER_UNKNOWN => "Unknown user".to_string(),
-            PAM_PERM_DENIED => "Not allowed to unlock".to_string(),
-            PAM_ACCT_EXPIRED => "Account expired".to_string(),
-            PAM_AUTHINFO_UNAVAIL => "Could not read password information".to_string(),
-            _ => {
-                let s = unsafe { pam_strerror(handle, rc) };
-                if s.is_null() { format!("PAM error {rc}") } else { unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned() }
-            }
-        };
-        // Lời nhắn của PAM (nếu có, ví dụ tài khoản đang bị tạm khoá) rõ hơn mã lỗi chung chung.
-        Err(conv_data.messages.first().cloned().unwrap_or(fallback))
-    };
-    unsafe { pam_end(handle, rc) };
-    wipe_conversation(conv_data);
-    result
+/// Một phiên PAM giữ sẵn (như swaylock): `pam_start` nạp cấu hình và module một lần, các lần kiểm sau
+/// không phải đọc lại từ ổ đĩa.
+pub struct Session {
+    handle: *mut PamHandle,
+    /// Của `Box`, sống tới sau `pam_end`: PAM giữ con trỏ tới nó.
+    conv: *mut Conversation,
+    /// Kết quả `pam_authenticate` gần nhất (`None`: chưa kiểm lần nào).
+    last: Option<c_int>,
 }
 
-fn wipe_conversation(conv: Conversation) {
-    let mut bytes = conv.password.into_bytes();
+impl Session {
+    pub fn start(user: &str) -> Result<Self, String> {
+        let service = if Path::new("/etc/pam.d/tre-lock").exists() { "tre-lock" } else { "login" };
+        let service = CString::new(service).expect("tên dịch vụ không có byte 0");
+        let user = CString::new(user).map_err(|_| "Invalid user name".to_string())?;
+        let conv = Box::into_raw(Box::new(Conversation { password: CString::default(), messages: Vec::new() }));
+        let pam_conv = PamConv { conv: converse, appdata_ptr: conv.cast() };
+        let mut session = Self { handle: ptr::null_mut(), conv, last: None };
+        // An toàn: các chuỗi còn sống suốt lời gọi (PAM chép lại), `conv` sống tới khi `session` bị bỏ.
+        let rc = unsafe { pam_start(service.as_ptr(), user.as_ptr(), &pam_conv, &mut session.handle) };
+        if rc != PAM_SUCCESS || session.handle.is_null() {
+            session.handle = ptr::null_mut();
+            return Err(format!("Could not start PAM (code {rc})"));
+        }
+        Ok(session)
+    }
+
+    /// Kiểm tra mật khẩu. Sai thì trả về lý do để hiện lên màn khoá. Sau lần đúng, hay lỗi khác "sai mật
+    /// khẩu" ([`Session::reusable`]), phải bỏ phiên này.
+    pub fn check(&mut self, password: &str) -> Result<(), String> {
+        let password = CString::new(password).map_err(|_| "The password contains invalid characters".to_string())?;
+        // An toàn: PAM chỉ đọc `conv` trong lúc pam_authenticate chạy, ngoài lúc đó mình là người dùng duy nhất.
+        let conv = unsafe { &mut *self.conv };
+        conv.password = password;
+        conv.messages.clear();
+        let rc = unsafe { pam_authenticate(self.handle, 0) };
+        self.last = Some(rc);
+        let result = if rc == PAM_SUCCESS {
+            // Làm mới chứng chỉ (Kerberos…), như swaylock; lỗi ở bước này không ngăn mở khoá.
+            unsafe { pam_setcred(self.handle, PAM_REFRESH_CRED) };
+            Ok(())
+        } else {
+            let fallback = match rc {
+                // pam_unix trả MAXTRIES ở lần sai thứ ba trên cùng một phiên: gõ lại được ngay, phiên thì mở mới.
+                PAM_AUTH_ERR | PAM_MAXTRIES => "Wrong password".to_string(),
+                PAM_USER_UNKNOWN => "Unknown user".to_string(),
+                PAM_PERM_DENIED => "Not allowed to unlock".to_string(),
+                PAM_ACCT_EXPIRED => "Account expired".to_string(),
+                PAM_AUTHINFO_UNAVAIL => "Could not read password information".to_string(),
+                _ => {
+                    let s = unsafe { pam_strerror(self.handle, rc) };
+                    if s.is_null() { format!("PAM error {rc}") } else { unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned() }
+                }
+            };
+            // Lời nhắn của PAM (nếu có, ví dụ tài khoản đang bị tạm khoá) rõ hơn mã lỗi chung chung.
+            Err(unsafe { &*self.conv }.messages.first().cloned().unwrap_or(fallback))
+        };
+        wipe_password(unsafe { &mut *self.conv });
+        result
+    }
+
+    /// Dùng tiếp được cho lần gõ sau: mới mở, hay lần trước chỉ sai mật khẩu.
+    pub fn reusable(&self) -> bool {
+        matches!(self.last, None | Some(PAM_AUTH_ERR))
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe { pam_end(self.handle, self.last.unwrap_or(PAM_SUCCESS)) };
+        }
+        // An toàn: từ `Box::into_raw` trong `start`, PAM đã kết thúc.
+        let mut conv = unsafe { Box::from_raw(self.conv) };
+        wipe_password(&mut conv);
+    }
+}
+
+fn wipe_password(conv: &mut Conversation) {
+    let mut bytes = std::mem::take(&mut conv.password).into_bytes();
     platform::secret::wipe(&mut bytes);
+}
+
+/// Kiểm tra mật khẩu của `user` một lần (`--check`).
+pub fn authenticate(user: &str, password: &str) -> Result<(), String> {
+    Session::start(user)?.check(password)
+}
+
+/// pam_unix không tự đọc được /etc/shadow: mỗi lần kiểm nó chạy chương trình này.
+const HELPERS: [&str; 3] = ["/usr/bin/unix_chkpwd", "/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd"];
+
+/// Đường dẫn các thư viện trong những dòng `ld.so --list` in ra.
+fn listed_libraries(output: &str) -> impl Iterator<Item = &str> {
+    output.lines().filter_map(|line| {
+        let line = line.trim();
+        let path = line.split_once("=> ").map_or(line, |(_, path)| path);
+        path.split(" (").next().filter(|p| p.starts_with('/'))
+    })
+}
+
+/// File cần giữ trong RAM để chạy được unix_chkpwd lúc máy thiếu RAM: chính nó và các thư viện nó cần mà
+/// tiến trình này chưa nạp (cái đã nạp thì `mlockall` giữ rồi). Hỏi trình nạp (`ld.so --list` chỉ liệt kê,
+/// không chạy chương trình).
+pub fn helper_files() -> Vec<platform::memlock::FileSpan> {
+    use platform::memlock::whole_file;
+    let Some(helper) = HELPERS.into_iter().find(|p| Path::new(p).is_file()) else { return Vec::new() };
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    let mapped: std::collections::HashSet<&str> = maps.lines().filter_map(|l| l.find('/').map(|at| &l[at..])).collect();
+    let loader = mapped.iter().find(|p| p.rsplit('/').next().is_some_and(|name| name.starts_with("ld-")));
+    let listed = loader.and_then(|loader| std::process::Command::new(loader).args(["--list", helper]).output().ok());
+    let listed = listed.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let libraries = listed_libraries(&listed)
+        .filter_map(|p| std::fs::canonicalize(p).ok()?.into_os_string().into_string().ok())
+        .filter(|p| !mapped.contains(p.as_str()));
+    std::iter::once(helper.to_string()).chain(libraries).filter_map(|p| whole_file(&p)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_loader_listing() {
+        let out = "\tlinux-vdso.so.1 (0x00007f59e7648000)\n\tlibcrypt.so.2 => /usr/lib/libcrypt.so.2 (0x00007f59e75d3000)\n\t/lib64/ld-linux-x86-64.so.2 (0x00007f59e764a000)\n\tlibmissing.so.1 => not found\n";
+        assert_eq!(listed_libraries(out).collect::<Vec<_>>(), ["/usr/lib/libcrypt.so.2", "/lib64/ld-linux-x86-64.so.2"]);
+    }
+
+    /// Không chạm tới PAM: chỉ liệt kê file (`ld.so --list` không chạy unix_chkpwd).
+    #[test]
+    fn helper_and_the_libraries_not_yet_loaded() {
+        if !HELPERS.into_iter().any(|p| Path::new(p).is_file()) {
+            return;
+        }
+        // Như `tre-lock` (không dump được): vẫn đọc được /proc/self/maps của mình.
+        // An toàn: prctl chỉ đổi cờ dump của tiến trình test.
+        unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0 as libc::c_ulong) };
+        let files = helper_files();
+        unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1 as libc::c_ulong) };
+        assert!(files[0].path.ends_with("unix_chkpwd"), "{files:?}");
+        assert!(files.iter().all(|f| f.len > 0 && !f.path.contains("/libc.so")), "libc đã nạp sẵn: {files:?}");
+    }
 }

@@ -9,5 +9,5 @@ license.workspace = true
 chrono.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Khoá bộ nhớ trong RAM (mlockall).
+# Khoá bộ nhớ trong RAM (mlockall, mlock mật khẩu).
 libc.workspace = true

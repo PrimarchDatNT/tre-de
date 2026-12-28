@@ -9,11 +9,29 @@ use crate::text;
 pub struct Painter<'a> {
     pub canvas: &'a mut Canvas,
     pub scale: f32,
+    /// Góc trên trái của `canvas` trong toạ độ đang vẽ, tính bằng pixel thật ([`Painter::part`]).
+    origin: (f32, f32),
 }
 
 impl<'a> Painter<'a> {
     pub fn new(canvas: &'a mut Canvas, scale: f32) -> Self {
-        Self { canvas, scale }
+        Self { canvas, scale, origin: (0.0, 0.0) }
+    }
+
+    /// Vẽ vào `canvas` chỉ chứa một mảnh của hình, góc trên trái của nó ở pixel thật `origin` (số nguyên) của
+    /// hình đầy đủ: toạ độ truyền vào vẫn là của hình đầy đủ, ảnh ra đúng từng pixel của mảnh đó.
+    pub fn part(canvas: &'a mut Canvas, scale: f32, origin: (f32, f32)) -> Self {
+        Self { canvas, scale, origin }
+    }
+
+    fn text_origin(&self) -> (i32, i32) {
+        (self.origin.0 as i32, self.origin.1 as i32)
+    }
+
+    /// (x, y) logic ra pixel thật trong `canvas`, làm tròn tới pixel thật của hình đầy đủ.
+    fn snap(&self, x: f32, y: f32) -> (f32, f32) {
+        let k = self.scale;
+        ((x * k).round() - self.origin.0, (y * k).round() - self.origin.1)
     }
 
     /// Bề rộng chữ (pixel logic).
@@ -24,7 +42,7 @@ impl<'a> Painter<'a> {
     /// Chữ có đường chân chữ tại `baseline`; trả về bề rộng.
     pub fn text(&mut self, r: &mut Renderer, s: &str, size: f32, x: f32, baseline: f32, color: Rgb) -> f32 {
         let k = self.scale;
-        self.canvas.draw_text_with(r, s, size * k, (x * k).round(), (baseline * k).round(), color) / k
+        self.canvas.draw_text_shifted(r, s, size * k, (x * k).round(), (baseline * k).round(), self.text_origin(), color) / k
     }
 
     /// Đường chân chữ để chữ nằm giữa theo chiều dọc quanh `cy`.
@@ -43,7 +61,8 @@ impl<'a> Painter<'a> {
     pub fn text_in_row(&mut self, r: &mut Renderer, s: &str, size: f32, x: f32, center_px: f32, color: Rgb) -> f32 {
         let px = size * self.scale;
         let baseline = text::baseline_px(r, px, center_px);
-        self.canvas.draw_text_with(r, s, px, (x * self.scale).round(), baseline, color) / self.scale
+        let origin = self.text_origin();
+        self.canvas.draw_text_shifted(r, s, px, (x * self.scale).round(), baseline, origin, color) / self.scale
     }
 
     /// Chữ căn giữa theo cả hai chiều quanh (cx, cy).
@@ -85,28 +104,30 @@ impl<'a> Painter<'a> {
 
     /// Hình chữ nhật bo góc `radius` (bán kính 0: góc vuông).
     pub fn round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Rgb) {
-        let k = self.scale;
-        self.canvas.fill_round_rect(x * k, y * k, w * k, h * k, radius * k, color);
+        let (k, (ox, oy)) = (self.scale, self.origin);
+        self.canvas.fill_round_rect(x * k - ox, y * k - oy, w * k, h * k, radius * k, color);
     }
 
     /// Viền dày `t` nằm trong mép của hình chữ nhật bo góc `radius`.
     #[allow(clippy::too_many_arguments)]
     pub fn round_stroke(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, t: f32, color: Rgb) {
-        let k = self.scale;
-        self.canvas.stroke_round_rect(x * k, y * k, w * k, h * k, radius * k, t * k, color);
+        let (k, (ox, oy)) = (self.scale, self.origin);
+        self.canvas.stroke_round_rect(x * k - ox, y * k - oy, w * k, h * k, radius * k, t * k, color);
     }
 
     /// Đa giác, mỗi đỉnh `(x, y, bo góc)` (xem [`textrender::Canvas::fill_polygon`]).
     pub fn polygon(&mut self, corners: &[(f32, f32, f32)], color: Rgb) {
         let k = self.scale;
-        let px: Vec<_> = corners.iter().map(|&(x, y, bo)| (x * k, y * k, bo * k)).collect();
+        let (ox, oy) = self.origin;
+        let px: Vec<_> = corners.iter().map(|&(x, y, bo)| (x * k - ox, y * k - oy, bo * k)).collect();
         self.canvas.fill_polygon(&px, color);
     }
 
     /// Viền dày `t` nằm trong mép của [`Painter::polygon`].
     pub fn polygon_stroke(&mut self, corners: &[(f32, f32, f32)], t: f32, color: Rgb) {
         let k = self.scale;
-        let px: Vec<_> = corners.iter().map(|&(x, y, bo)| (x * k, y * k, bo * k)).collect();
+        let (ox, oy) = self.origin;
+        let px: Vec<_> = corners.iter().map(|&(x, y, bo)| (x * k - ox, y * k - oy, bo * k)).collect();
         self.canvas.stroke_polygon(&px, t * k, color);
     }
 
@@ -128,13 +149,15 @@ impl<'a> Painter<'a> {
     /// Như [`Painter::icon`], với độ đậm `opacity` (0 tới 1).
     pub fn icon_faded(&mut self, icon: &Icon, x: f32, y: f32, size: f32, opacity: f32) {
         let k = self.scale;
-        icon::draw_icon_faded(self.canvas, icon, (x * k).round() as i32, (y * k).round() as i32, (size * k).round() as u32, opacity);
+        let (x, y) = self.snap(x, y);
+        icon::draw_icon_faded(self.canvas, icon, x as i32, y as i32, (size * k).round() as u32, opacity);
     }
 
     /// Ảnh vuông cỡ `size` tại (x, y), bo góc `radius`; góc bo hoà vào màu nền `bg`.
     pub fn image(&mut self, icon: &Icon, x: f32, y: f32, size: f32, radius: f32, bg: Rgb) {
         let k = self.scale;
-        let (px, py, ps) = ((x * k).round() as i32, (y * k).round() as i32, (size * k).round() as u32);
+        let ((px, py), ps) = (self.snap(x, y), (size * k).round() as u32);
+        let (px, py) = (px as i32, py as i32);
         icon::draw_icon(self.canvas, icon, px, py, ps);
         let (half, rr) = (ps as f32 / 2.0, radius * k);
         let c = &mut *self.canvas;

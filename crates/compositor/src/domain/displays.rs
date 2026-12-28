@@ -146,15 +146,14 @@ pub fn load_saved() -> Vec<Saved> {
     saved_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse(&t)).unwrap_or_default()
 }
 
-/// Ghi lại các thiết lập: ghi ra file tạm rồi đổi tên, để file không bao giờ dở dang.
-pub fn store_saved(saved: &[Saved]) -> std::io::Result<()> {
-    let path = saved_path().ok_or_else(|| std::io::Error::other("không biết thư mục cấu hình (thiếu HOME)"))?;
+/// Ghi lại các thiết lập vào `path`: ghi ra file tạm rồi đổi tên, để file không bao giờ dở dang.
+pub fn store_saved(path: &std::path::Path, saved: &[Saved]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, to_json(saved))?;
-    std::fs::rename(&tmp, &path)
+    std::fs::rename(&tmp, path)
 }
 
 /// Màn hình là ai, đọc từ EDID lúc cắm vào (gắn vào `Output`).

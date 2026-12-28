@@ -22,7 +22,7 @@
 //! Sau đó chương trình không mở tiến trình con nào nữa.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::fd::AsFd;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -52,7 +52,7 @@ use smithay_client_toolkit::shm::slot::{Buffer, SlotPool};
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 
 use platform::input::BTN_LEFT;
-use platform::memlock::CAP_IPC_LOCK;
+use platform::memlock::{CAP_IPC_LOCK, keep_heap, read_wake};
 use textrender::Canvas;
 use ui_kit::retained::{Damage, PixelRect};
 use ui_kit::wl;
@@ -152,29 +152,6 @@ fn set_oom_score_adj() -> std::io::Result<()> {
     result
 }
 
-/// Bộ nhớ đã xin thì giữ luôn, không trả kernel: mỗi khung hình dùng một ảnh vài MB, trả rồi xin lại
-/// thì lúc máy hết RAM lần vẽ nào cũng phải chờ.
-fn keep_heap() {
-    // An toàn: mallopt chỉ đổi cách glibc giữ bộ nhớ của tiến trình này.
-    #[cfg(target_env = "gnu")]
-    unsafe {
-        libc::mallopt(libc::M_MMAP_MAX, 0);
-        libc::mallopt(libc::M_TRIM_THRESHOLD, -1);
-    }
-}
-
-/// Khoá bộ nhớ của mình trong RAM. MCL_FUTURE (khoá cả bộ nhớ cấp sau này) chỉ khi có
-/// CAP_IPC_LOCK: không có thì lần cấp thêm vượt RLIMIT_MEMLOCK sẽ thất bại (chương trình dừng).
-/// Không dùng MCL_ONFAULT: nạp sẵn cả phần code chưa chạy tới (đường kết thúc tiến trình).
-fn lock_memory() {
-    let full = platform::memlock::can_lock_all();
-    let flags = if full { libc::MCL_CURRENT | libc::MCL_FUTURE } else { libc::MCL_CURRENT };
-    // An toàn: mlockall chỉ đổi cách kernel giữ trang của tiến trình này.
-    if unsafe { libc::mlockall(flags) } != 0 {
-        eprintln!("tre-taskman: mlockall không chạy được (thiếu capability), vẫn tiếp tục");
-    }
-}
-
 /// Tỉ lệ của khung đầu, khi chưa biết cửa sổ hiện ở màn hình nào: mọi màn hình cùng tỉ lệ thì là nó (khỏi vẽ khung
 /// sai cỡ rồi xin thêm bộ đệm), không thì 1. Bề mặt mới được coi là ở tỉ lệ 1, `scale_factor_changed` chỉ báo khi
 /// khác: đoán lớn hơn 1 mà sai thì ở màn hình tỉ lệ 1 không có ai sửa lại.
@@ -183,13 +160,10 @@ fn first_scale(mut outputs: impl Iterator<Item = i32>) -> f32 {
     if outputs.all(|s| s == first) { first as f32 } else { 1.0 }
 }
 
-/// Đọc stdin của bản chạy chờ: `Some(true)` là hiện cửa sổ, `Some(false)` là compositor đã thoát.
-fn read_wake(mut stdin: impl Read) -> Option<bool> {
-    match stdin.read(&mut [0u8; 64]) {
-        Ok(n) => Some(n > 0),
-        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => None,
-        Err(_) => Some(false),
-    }
+/// Bản chạy chờ đã vẽ thử ở tỉ lệ `warmed` (0: không chạy chờ): giờ có màn hình tỉ lệ `largest` thì phải vẽ thử
+/// lại không, để lần hiện cửa sổ khỏi xin thêm bộ nhớ. Đang mở cửa sổ thì thôi, đóng rồi mới làm.
+fn needs_warm_up(warmed: f32, largest: i32, open: bool) -> bool {
+    warmed > 0.0 && !open && largest as f32 > warmed
 }
 
 /// Bản khác đang chạy: nhờ compositor hiện cửa sổ của nó. Ngoài TRE thì không có ai để nhờ.
@@ -304,6 +278,8 @@ struct App {
     orphan: bool,
     /// Đã khoá bộ nhớ (sau khung hình đầu).
     locked: bool,
+    /// Tỉ lệ lớn nhất đã vẽ thử ([`App::warm_up`]); 0: chưa vẽ thử.
+    warmed: f32,
 
     fonts: draw::Fonts,
     /// Ảnh đang hiện và các phần trên nó (giữ qua các lần đóng / mở: mở lại chỉ vẽ phần khác).
@@ -405,6 +381,7 @@ pub fn run(standby: bool, show: bool) -> Result<(), Box<dyn std::error::Error>> 
         exit: false,
         orphan: false,
         locked: false,
+        warmed: 0.0,
         fonts,
         frame: None,
         bgrx: Vec::new(),
@@ -504,6 +481,7 @@ impl App {
         self.configured = false;
         self.exit = false;
         self.forget();
+        self.warm_up_if_bigger();
     }
 
     /// Bỏ những gì chỉ có nghĩa trong một lần mở cửa sổ.
@@ -529,11 +507,20 @@ impl App {
     /// hết trong RAM. Hai bộ đệm cùng lúc: khung thứ hai tới khi compositor còn giữ bộ đệm của khung đầu.
     fn warm_up(&mut self) {
         self.scale = self.output_scales().max().unwrap_or(1).max(1) as f32;
+        self.warmed = self.scale;
         self.rescan();
         drop((self.render(true), self.render(true)));
         self.forget();
         self.locked = true;
-        lock_memory();
+        platform::memlock::lock_all("tre-taskman");
+    }
+
+    /// Vẽ thử lại nếu từ lần trước có màn hình tỉ lệ lớn hơn.
+    fn warm_up_if_bigger(&mut self) {
+        let largest = self.output_scales().max().unwrap_or(1);
+        if needs_warm_up(self.warmed, largest, self.window.is_some()) {
+            self.warm_up();
+        }
     }
 
     fn rows(&self) -> usize {
@@ -895,7 +882,7 @@ impl App {
             // Khung hình đầu đã gửi: kết nối Wayland, bộ đệm SHM, font đều đã có, khoá hết.
             if !self.locked {
                 self.locked = true;
-                lock_memory();
+                platform::memlock::lock_all("tre-taskman");
             }
         }
     }
@@ -919,8 +906,12 @@ impl OutputHandler for App {
     fn output_state(&mut self) -> &mut OutputState {
         &mut self.output_state
     }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.warm_up_if_bigger();
+    }
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.warm_up_if_bigger();
+    }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
@@ -1051,6 +1042,14 @@ mod tests {
         assert_eq!(first_scale([2, 1].into_iter()), 1.0);
         assert_eq!(first_scale([1, 2].into_iter()), 1.0);
         assert_eq!(first_scale([].into_iter()), 1.0);
+    }
+
+    #[test]
+    fn a_bigger_scale_is_warmed_up_again_while_hidden() {
+        assert!(needs_warm_up(1.0, 2, false), "cắm màn hình 2× lúc đang chờ");
+        assert!(!needs_warm_up(2.0, 2, false) && !needs_warm_up(2.0, 1, false), "đã đủ lớn");
+        assert!(!needs_warm_up(1.0, 2, true), "đang mở: đợi đóng cửa sổ");
+        assert!(!needs_warm_up(0.0, 2, false), "không chạy chờ, hay chưa vẽ thử lần đầu");
     }
 
     #[test]

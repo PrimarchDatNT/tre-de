@@ -30,6 +30,9 @@ pub fn finish(last: bool) {
     if last {
         clear_activation_env();
     }
+    // fcitx5, xwayland-satellite nằm ở scope riêng (`services::swapless`), ngoài scope của phiên.
+    #[cfg(target_os = "linux")]
+    run("systemctl", &["--user", "stop", "--no-block", &crate::services::swapless::units_of_this_session()]);
     stop_leftovers();
 }
 

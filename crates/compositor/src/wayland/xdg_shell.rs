@@ -358,7 +358,7 @@ impl Comp {
     /// có viền (xem [`keeps_initial_fullscreen`]). Chỉ xét trước configure đầu tiên.
     fn screen_sized_x11_window(&self, toplevel: &ToplevelSurface) -> bool {
         let pid = crate::state::surface::client_pid(toplevel.wl_surface(), &self.display_handle);
-        let from_x11 = pid.is_some() && pid == self.xwayland_pid;
+        let from_x11 = pid.is_some_and(|p| p == self.xwayland_pid.load(std::sync::atomic::Ordering::Relaxed));
         !keeps_initial_fullscreen(from_x11, super::decoration::wants_server_frame(toplevel))
     }
 

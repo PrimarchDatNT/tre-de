@@ -17,7 +17,7 @@ tre --output --mode auto --scale auto                # về tự chọn, bỏ th
 
 Đổi chế độ thì bấm Keep (trên trang Display) hay Enter (trong terminal) trong 15 giây để giữ (`--yes`: giữ
 luôn); không bấm thì màn hình tự quay lại chế độ cũ, phòng khi TV báo "no signal". Giữ rồi thì TRE nhớ cho
-**màn hình đó** (theo EDID, ở `~/.config/tre/outputs.json`), không theo cổng: TV 4K và màn 2K cắm cùng cổng
+**màn hình đó** (theo EDID, ở `~/.config/tre/outputs.json`; ghi không được thì báo trong session.log), không theo cổng: TV 4K và màn 2K cắm cùng cổng
 HDMI vẫn giữ chế độ, tỉ lệ riêng. Chỉ đổi tỉ lệ thì nhớ luôn. Lúc cắm màn hình vào, chế độ lấy theo thứ tự:
 `mode` trong file cấu hình, TRE đã nhớ, KDE đã lưu, chế độ để TV không cắt mép, tự chọn; tỉ lệ cũng vậy (trừ
 TV).

@@ -7,6 +7,10 @@
 //! - Chương trình khoá tự kiểm tra mật khẩu rồi xin mở khoá. Chỉ đúng chương trình đang giữ khoá
 //!   mới mở được; chương trình khác xin hộ thì bị ngắt kết nối.
 //! - Chương trình khoá chết giữa chừng thì màn hình vẫn bị che; bấm một phím bất kỳ để mở lại nó.
+//! - tre-lock chạy chờ sẵn từ lúc vào phiên (`tre-lock --standby`), khoá chỉ là gửi một byte: lúc hết RAM
+//!   mở một chương trình có khi không bao giờ xong. Bảo khoá là che ngay (`Phase::Waiting`), chưa cần nó
+//!   trả lời. Lúc đó chưa "đã khoá" nên nó chết hay không mở được (thử lại một lần) thì bỏ khoá, không ai
+//!   kẹt sau màn trống. Đã khoá thì không bao giờ tự mở.
 //! - Không đụng chuột/bàn phím trong `lock-after` phút (cấu hình) thì tự khoá, trừ khi một cửa sổ
 //!   đang hiện xin giữ màn hình (idle-inhibit, ví dụ trình phát video đang chạy).
 
@@ -22,8 +26,16 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{IsAlive, Logical, Point, SERIAL_COUNTER};
 use smithay::wayland::session_lock::{LockSurface, SessionLocker};
 
+use crate::ports::{ProcessLauncher, run_one};
+use crate::services::standby::Standby;
 use crate::state::Comp;
 use crate::state::surface::root_surface;
+
+/// Bản chạy chờ đã được gọi quá chừng này mà chưa khoá, người dùng bấm phím: bỏ nó, mở bản mới.
+const WAKE_PATIENCE: Duration = Duration::from_secs(5);
+/// Như trên, cho bản vừa mở: nó còn phải đọc chương trình, font từ ổ đang nghẽn. Ngắn quá thì mỗi phím bấm lại
+/// bỏ một bản sắp xong.
+const OPEN_PATIENCE: Duration = Duration::from_secs(20);
 
 /// Chương trình khoá màn hình.
 pub enum LockCommand {
@@ -37,6 +49,8 @@ pub enum LockCommand {
 enum Phase {
     #[default]
     Unlocked,
+    /// Đã bảo tre-lock khoá, chờ nó xin khoá: che app như đã khoá. `retried`: đã mở lại một lần.
+    Waiting { retried: bool },
     /// Đã nhận yêu cầu khoá, đang chờ mọi màn hình hiện một khung hình che kín.
     Locking(SessionLocker),
     Locked,
@@ -66,6 +80,10 @@ pub struct Lock {
     /// Bề mặt đang xin giữ màn hình (idle-inhibit).
     inhibitors: Vec<WlSurface>,
     command: Option<LockCommand>,
+    /// tre-lock chạy chờ (chỉ với [`LockCommand::Program`]).
+    standby: Standby,
+    /// Đã gọi tre-lock mà chưa thấy nó xin khoá: từ lúc này, phím bấm mở bản mới thay nó.
+    replace_after: Option<Instant>,
 }
 
 impl Lock {
@@ -79,6 +97,8 @@ impl Lock {
             last_activity: Instant::now(),
             inhibitors: Vec::new(),
             command,
+            standby: Standby::default(),
+            replace_after: None,
         }
     }
 
@@ -108,6 +128,15 @@ impl Lock {
     /// Chương trình khoá xin khoá (`confirmation`); `outputs`: các màn hình phải che kín trước khi báo
     /// "đã khoá".
     pub fn request(&mut self, confirmation: SessionLocker, outputs: impl Iterator<Item = Output>) -> LockRequest {
+        if !self.owner_alive() {
+            self.replace_after = None;
+        }
+        if matches!(self.phase, Phase::Waiting { .. }) {
+            self.owner = Some(confirmation.ext_session_lock().clone());
+            self.phase = Phase::Locking(confirmation);
+            self.unconfirmed = outputs.collect();
+            return LockRequest::Started;
+        }
         if self.active() {
             if self.owner_alive() {
                 return LockRequest::Refused; // bỏ `confirmation` = báo "finished" cho chương trình vừa xin
@@ -132,6 +161,7 @@ impl Lock {
     pub fn unlocked(&mut self) {
         self.phase = Phase::Unlocked;
         self.owner = None;
+        self.replace_after = None;
         self.surfaces.clear();
         self.unconfirmed.clear();
         self.last_activity = Instant::now();
@@ -160,16 +190,105 @@ impl Lock {
     /// Lệnh mở chương trình khoá lúc `now`. `None` nếu vừa mở trong 2 giây qua (bấm phím khoá liên
     /// tục), hoặc không có chương trình khoá nào.
     pub fn locker_command(&mut self, now: Instant) -> Option<Command> {
-        if self.last_spawn.is_some_and(|t| now.duration_since(t) < Duration::from_secs(2)) {
+        if !self.may_spawn(now) {
             return None;
         }
-        self.last_spawn = Some(now);
         match &self.command {
             Some(LockCommand::Shell(cmd)) => Some(crate::ports::shell(cmd)),
             Some(LockCommand::Program(path)) => Some(Command::new(path)),
             None => {
                 eprintln!("Không tìm thấy tre-lock (hoặc lock-command trong cấu hình): không khoá được.");
                 None
+            }
+        }
+    }
+
+    fn may_spawn(&mut self, now: Instant) -> bool {
+        if self.last_spawn.is_some_and(|t| now.duration_since(t) < Duration::from_secs(2)) {
+            return false;
+        }
+        self.last_spawn = Some(now);
+        true
+    }
+
+    fn program(&self) -> Option<PathBuf> {
+        match &self.command {
+            Some(LockCommand::Program(path)) => Some(path.clone()),
+            _ => None,
+        }
+    }
+
+    /// Mở một tre-lock mới: `--now` là khoá luôn rồi ở lại chờ.
+    fn open_standby(&mut self, launcher: &mut dyn ProcessLauncher, path: PathBuf, now: bool) {
+        let mut cmd = Command::new(path);
+        cmd.arg("--standby");
+        if now {
+            cmd.arg("--now");
+        }
+        self.standby.open(launcher, cmd, "Không mở được chương trình khoá màn hình");
+    }
+
+    /// Mở tre-lock chạy chờ lúc vào phiên (chưa khoá). `lock-command` của người dùng thì không.
+    pub fn start_standby(&mut self, launcher: &mut dyn ProcessLauncher) {
+        if let Some(path) = self.program()
+            && !self.standby.started()
+        {
+            self.open_standby(launcher, path, false);
+        }
+    }
+
+    /// Gọi chương trình khoá (phím tắt, hết giờ chờ, logind, phím bấm sau khi nó chết). `true`: vừa che màn
+    /// hình để chờ nó (`Waiting`), người gọi lấy bàn phím chuột khỏi app.
+    pub fn call(&mut self, launcher: &mut dyn ProcessLauncher, now: Instant) -> bool {
+        if self.active() && self.owner_alive() {
+            return false;
+        }
+        let Some(path) = self.program() else {
+            if let Some(cmd) = self.locker_command(now) {
+                run_one(launcher, cmd, "Không mở được chương trình khoá màn hình");
+            }
+            return false;
+        };
+        let starting = matches!(self.phase, Phase::Unlocked);
+        if starting {
+            self.phase = Phase::Waiting { retried: false };
+        }
+        // Màn khoá còn đó mà chương trình giữ nó đã chết cũng đi đường này.
+        let replace_after = self.replace_after;
+        match replace_after {
+            Some(at) if now < at && !self.standby.exited(launcher) => {}
+            None if self.standby.wake(launcher) => self.replace_after = Some(now + WAKE_PATIENCE),
+            // tre-lock hỏng, thoát ngay khi mở: đừng mở lại ở mỗi phím bấm.
+            _ if !starting && !self.may_spawn(now) => {}
+            overdue => {
+                if overdue.is_some() {
+                    eprintln!("tre-lock được gọi mà chưa khoá: mở bản mới.");
+                }
+                self.open_standby(launcher, path, true);
+                self.replace_after = Some(now + OPEN_PATIENCE);
+            }
+        }
+        starting
+    }
+
+    /// Đang chờ tre-lock mà nó đã thoát hay mở không được: thử lại một lần, vẫn hỏng thì bỏ khoá (`true`).
+    pub fn check_waiting(&mut self, launcher: &mut dyn ProcessLauncher, now: Instant) -> bool {
+        let Phase::Waiting { retried, .. } = self.phase else { return false };
+        if !self.standby.exited(launcher) {
+            return false;
+        }
+        match self.program() {
+            Some(path) if !retried => {
+                eprintln!("tre-lock đã thoát mà chưa khoá: mở lại.");
+                self.phase = Phase::Waiting { retried: true };
+                self.open_standby(launcher, path, true);
+                self.replace_after = Some(now + OPEN_PATIENCE);
+                false
+            }
+            _ => {
+                eprintln!("tre-lock không khoá được màn hình: bỏ khoá.");
+                self.unlocked();
+                true
             }
         }
     }
@@ -183,12 +302,18 @@ impl Lock {
 impl Comp {
     /// Mở chương trình khoá màn hình (phím tắt, nút trên thanh bar, hết thời gian chờ).
     pub fn spawn_locker(&mut self) {
-        if self.lock.active() && self.lock.owner_alive() {
-            return;
+        if self.lock.call(&mut *self.launcher, Instant::now()) {
+            eprintln!("Che màn hình, chờ tre-lock xin khoá…");
+            self.enter_lock();
         }
-        let Some(mut cmd) = self.lock.locker_command(Instant::now()) else { return };
-        if let Err(e) = self.launcher.spawn(&mut cmd) {
-            eprintln!("Không mở được chương trình khoá màn hình: {e}");
+    }
+
+    /// Mỗi giây: đang chờ tre-lock thì xem nó còn chạy không.
+    pub fn lock_tick(&mut self) {
+        if self.lock.check_waiting(&mut *self.launcher, Instant::now()) {
+            self.arrange();
+            self.refresh_pointer_focus();
+            self.queue_redraw();
         }
     }
 
@@ -300,7 +425,141 @@ impl Comp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::fake::Spawned;
+    use crate::ports::fake::{FakeLauncher, Spawned};
+
+    fn program() -> Lock {
+        Lock::new(Some(LockCommand::Program("/usr/bin/tre-lock".into())))
+    }
+
+    fn args(fake: &FakeLauncher) -> Vec<Vec<String>> {
+        fake.spawned.iter().map(|s| s.args.clone()).collect()
+    }
+
+    const S: fn(u64) -> Duration = Duration::from_secs;
+
+    #[test]
+    fn a_waiting_locker_is_woken_and_the_screen_is_covered_at_once() {
+        let mut fake = FakeLauncher { keep: true, ..Default::default() };
+        let mut lock = program();
+        lock.start_standby(&mut fake);
+        lock.start_standby(&mut fake);
+        assert_eq!(args(&fake), [["--standby"]]);
+        assert!(!lock.active());
+        assert!(lock.call(&mut fake, Instant::now()), "che ngay, chưa cần tre-lock trả lời");
+        assert!(lock.active() && !lock.locked());
+        assert_eq!(fake.spawned.len(), 1, "chỉ gửi một byte");
+        assert!(!lock.call(&mut fake, Instant::now()), "đang chờ: không làm lại");
+        assert!(!lock.check_waiting(&mut fake, Instant::now()) && lock.active(), "còn chạy thì cứ chờ");
+    }
+
+    #[test]
+    fn without_a_live_standby_one_is_started_that_locks_at_once() {
+        let mut fake = FakeLauncher::default();
+        let mut lock = program();
+        assert!(lock.call(&mut fake, Instant::now()));
+        assert_eq!(args(&fake), [["--standby", "--now"]]);
+    }
+
+    #[test]
+    fn a_stuck_program_start_does_not_delay_the_locker() {
+        let mut fake = FakeLauncher { hold: true, ..Default::default() };
+        let mut lock = program();
+        assert!(lock.call(&mut fake, Instant::now()));
+        assert_eq!(args(&fake), [["--standby", "--now"]]);
+    }
+
+    #[test]
+    fn a_locker_that_exits_while_waiting_is_retried_once_then_the_screen_is_given_back() {
+        let mut fake = FakeLauncher::default();
+        let mut lock = program();
+        lock.call(&mut fake, Instant::now());
+        fake.exited.insert(1001);
+        assert!(!lock.check_waiting(&mut fake, Instant::now()));
+        assert!(lock.active(), "thử lại, chưa bỏ");
+        assert_eq!(fake.spawned.len(), 2);
+        assert_eq!(fake.spawned[1].args, ["--standby", "--now"]);
+        fake.exited.insert(1002);
+        assert!(lock.check_waiting(&mut fake, Instant::now()), "vẫn hỏng: bỏ khoá");
+        assert!(!lock.active());
+        assert_eq!(fake.spawned.len(), 2);
+    }
+
+    #[test]
+    fn a_locker_that_cannot_be_started_does_not_leave_a_blank_screen() {
+        let mut fake = FakeLauncher::default();
+        fake.missing.insert("/usr/bin/tre-lock".into());
+        let mut lock = program();
+        assert!(lock.call(&mut fake, Instant::now()));
+        assert!(!lock.check_waiting(&mut fake, Instant::now()));
+        assert!(lock.check_waiting(&mut fake, Instant::now()));
+        assert!(!lock.active());
+    }
+
+    #[test]
+    fn a_key_replaces_a_locker_that_does_not_answer() {
+        // Đang chờ khoá, hay đã khoá mà chương trình giữ khoá đã chết: bản chạy chờ treo thì cũng không kẹt.
+        for locked in [false, true] {
+            let mut fake = FakeLauncher { keep: true, ..Default::default() };
+            let mut lock = program();
+            lock.start_standby(&mut fake);
+            if locked {
+                lock.phase = Phase::Locked;
+            }
+            let t0 = Instant::now();
+            assert_eq!(lock.call(&mut fake, t0), !locked);
+            lock.call(&mut fake, t0 + S(4));
+            assert_eq!(fake.spawned.len(), 1, "chưa quá 5 giây");
+            lock.call(&mut fake, t0 + S(5));
+            assert_eq!(fake.spawned.len(), 2, "bỏ bản treo, mở bản mới");
+            lock.call(&mut fake, t0 + S(24));
+            assert_eq!(fake.spawned.len(), 2, "bản vừa mở được chờ 20 giây");
+            lock.call(&mut fake, t0 + S(25));
+            assert_eq!(fake.spawned.len(), 3);
+            assert_eq!(lock.locked(), locked);
+        }
+    }
+
+    #[test]
+    fn a_locked_screen_is_never_given_back() {
+        let mut fake = FakeLauncher::default();
+        fake.missing.insert("/usr/bin/tre-lock".into());
+        let mut lock = program();
+        lock.phase = Phase::Locked; // chương trình giữ khoá đã chết
+        let t0 = Instant::now();
+        for i in 0..5 {
+            assert!(!lock.call(&mut fake, t0 + S(10 * i)));
+            assert!(!lock.check_waiting(&mut fake, t0 + S(10 * i)));
+            assert!(lock.locked());
+        }
+    }
+
+    #[test]
+    fn a_dead_owner_is_replaced_without_a_spawn_on_every_key() {
+        let mut fake = FakeLauncher::default();
+        let mut lock = program();
+        lock.phase = Phase::Locked;
+        let t0 = Instant::now();
+        lock.call(&mut fake, t0);
+        lock.call(&mut fake, t0 + Duration::from_millis(500));
+        assert_eq!(args(&fake), [["--standby", "--now"]]);
+        // Bản mở ra cũng thoát ngay.
+        fake.exited.insert(1001);
+        lock.call(&mut fake, t0 + Duration::from_millis(900));
+        assert_eq!(fake.spawned.len(), 1);
+        lock.call(&mut fake, t0 + S(3));
+        assert_eq!(fake.spawned.len(), 2, "vẫn thử lại, cách nhau ít nhất 2 giây");
+    }
+
+    #[test]
+    fn a_lock_command_of_the_user_behaves_as_before() {
+        let mut fake = FakeLauncher::default();
+        let mut lock = Lock::new(Some(LockCommand::Shell("swaylock -f".into())));
+        lock.start_standby(&mut fake);
+        assert!(fake.spawned.is_empty());
+        assert!(!lock.call(&mut fake, Instant::now()), "không che trước khi nó xin khoá");
+        assert!(!lock.active());
+        assert_eq!(args(&fake), [["-c", "swaylock -f"]]);
+    }
 
     #[test]
     fn locker_is_not_started_twice_in_a_row() {

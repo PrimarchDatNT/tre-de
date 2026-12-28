@@ -176,6 +176,8 @@ pub struct DividerLine {
 pub struct DecoCache {
     /// Nạp font lần đầu cần vẽ; `Some(None)` là đã thử mà không có font.
     fonts: Option<Option<Fonts>>,
+    /// Font đang nạp ở luồng nền ([`Self::preload_fonts`]).
+    loading: Option<std::thread::JoinHandle<Option<Fonts>>>,
     frames: HashMap<WinId, DecoFrame>,
     pub preview: SnapPreview,
     /// Chỗ thả khi kéo một ô ở Desktop 2 sang chỗ khác.
@@ -185,6 +187,18 @@ pub struct DecoCache {
 }
 
 impl DecoCache {
+    /// Nạp font thanh tiêu đề ở luồng nền (đọc file font, hỏi fc-match): lần vẽ đầu không phải chờ ổ.
+    pub fn preload_fonts(&mut self) {
+        self.preload_with(Fonts::load);
+    }
+
+    fn preload_with(&mut self, load: impl FnOnce() -> Option<Fonts> + Send + 'static) {
+        match std::thread::Builder::new().name("deco-fonts".into()).spawn(load) {
+            Ok(thread) => self.loading = Some(thread),
+            Err(e) => eprintln!("Không nạp sẵn được font thanh tiêu đề: {e}"),
+        }
+    }
+
     /// Thanh tiêu đề của cửa sổ `window`, nếu có.
     pub fn frame_for(&self, window: &Window) -> Option<&DecoFrame> {
         self.frames.values().find(|f| &f.window == window)
@@ -241,7 +255,7 @@ impl DecoCache {
     pub fn update(&mut self, wanted: Vec<DecoSpec>, preview: Option<Rectangle32>, scale: f64) {
         self.preview.set(preview);
 
-        let DecoCache { fonts, frames, .. } = self;
+        let DecoCache { fonts, frames, loading, .. } = self;
         frames.retain(|id, _| wanted.iter().any(|(w, ..)| w == id));
         for (id, window, frame, spec) in wanted {
             let focused = spec.focused;
@@ -251,7 +265,7 @@ impl DecoCache {
             entry.maximized = spec.maximized;
             let key = (spec, scale.to_bits());
             if entry.spec.as_ref() != Some(&key) {
-                let fonts = fonts.get_or_insert_with(Fonts::load).as_mut();
+                let fonts = loaded(fonts, loading);
                 let canvas = titlebar::draw(fonts, &key.0, scale as f32);
                 let argb = ui_kit::pixels::to_bgrx(&canvas);
                 let size = (canvas.width as i32, canvas.height as i32);
@@ -269,9 +283,29 @@ impl DecoCache {
     }
 }
 
+/// Font đã nạp: chờ nốt luồng nạp sẵn nếu chưa xong, không nạp sẵn thì nạp ngay ở đây.
+fn loaded<'a>(fonts: &'a mut Option<Option<Fonts>>, loading: &mut Option<std::thread::JoinHandle<Option<Fonts>>>) -> Option<&'a mut Fonts> {
+    fonts.get_or_insert_with(|| loading.take().map_or_else(Fonts::load, |t| t.join().ok().flatten())).as_mut()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_title_bar_waits_for_the_preloaded_fonts() {
+        let mut cache = DecoCache::default();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        cache.preload_with(move || {
+            let _ = gate.recv_timeout(std::time::Duration::from_secs(10));
+            None // khác với nạp tại chỗ: máy có font thì `Fonts::load` ra `Some`
+        });
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "nạp ở luồng nền");
+        release.send(()).unwrap();
+        assert!(loaded(&mut cache.fonts, &mut cache.loading).is_none());
+        assert!(matches!(cache.fonts, Some(None)) && cache.loading.is_none(), "lấy kết quả của luồng nạp sẵn");
+    }
 
     #[test]
     fn hairline_thinner_than_a_pixel_is_one_faint_pixel() {

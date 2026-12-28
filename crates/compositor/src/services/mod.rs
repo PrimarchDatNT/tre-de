@@ -4,6 +4,11 @@
 
 pub mod prefetch;
 pub mod process;
+pub mod disk;
+#[cfg(target_os = "linux")]
+pub mod standby;
+#[cfg(target_os = "linux")]
+pub mod swapless;
 #[cfg(target_os = "linux")]
 pub mod ipc_server;
 #[cfg(target_os = "linux")]

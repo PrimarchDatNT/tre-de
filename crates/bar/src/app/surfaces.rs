@@ -23,7 +23,7 @@ use ui_kit::wl::{self, NoEvents};
 use crate::model::apps;
 use crate::services::apps as app_files;
 use crate::ui::bar::{self as bar_ui, Frame, HEIGHT};
-use crate::services::icons::{self, IconFinder};
+use crate::services::icons::IconFinder;
 use crate::ui::osd::{self, Osd};
 use ui_kit::retained::Damage;
 use crate::ui::picker;
@@ -449,13 +449,11 @@ impl Bar {
         self.prepare_hub();
     }
 
-    /// Tìm trước biểu tượng menu của mọi app ở luồng nền, theo thứ tự menu hiện lúc mở, và đọc luôn
-    /// file ảnh vào bộ nhớ đệm của hệ thống: lần bấm Super đầu tiên sau khi vào phiên không phải duyệt
-    /// theme biểu tượng trên đĩa còn nguội (vài giây trên ổ cứng quay). Kết quả gửi về từng đợt, trang
-    /// đầu của menu trước. Luồng này chỉ đọc đĩa khi đĩa rảnh, không làm chậm app người dùng đang mở;
-    /// menu mở lúc nó chưa xong thì được đọc như thường (`open_launcher`). Ảnh chỉ được vẽ khi dòng đó
-    /// hiện trên menu.
-    fn warm_menu_icons(&self, all: &[App]) {
+    /// Đọc trước biểu tượng menu của mọi app ở luồng nền, theo thứ tự menu hiện lúc mở: lần bấm Super đầu
+    /// tiên sau khi vào phiên không phải duyệt theme biểu tượng trên đĩa còn nguội (vài giây trên ổ cứng
+    /// quay). Ảnh gửi về từng đợt, trang đầu của menu trước. Luồng này chỉ đọc đĩa khi đĩa rảnh, không làm
+    /// chậm app người dùng đang mở; dòng menu hiện lúc nó chưa tới được luồng đĩa đọc (`load_menu_icons`).
+    fn warm_menu_icons(&mut self, all: &[App]) {
         let mut seen = HashSet::new();
         let names: Vec<String> = apps::search(all, "", &self.app_counts)
             .into_iter()
@@ -463,6 +461,7 @@ impl Bar {
             .filter(|n| !n.is_empty() && seen.insert(n.clone()))
             .collect();
         let want = (launcher::ICON * ui_kit::scale::buffer_scale(self.scale, self.viewport.is_some())).round() as u32;
+        self.menu_icons.set_px(want);
         let (tx, tid) = (self.loaded_tx.clone(), self.menu_icons_tid.clone());
         std::thread::spawn(move || {
             // An toàn: gettid chỉ trả về mã của luồng này.
@@ -471,27 +470,15 @@ impl Bar {
             let mut finder = IconFinder::for_menu();
             let mut found = Vec::new();
             for (n, name) in names.into_iter().enumerate() {
-                let path = finder.find(&name, None, want);
-                if let Some(path) = &path {
-                    let _ = std::fs::read(path);
-                }
-                found.push((name, path));
+                let icon = finder.load(&name, None, want).map(|i| Arc::new(i.shrink_to(want)));
+                found.push((name, icon));
                 if n + 1 == launcher::ROWS || found.len() == 32 {
-                    let _ = tx.send(Loaded::MenuIcons(std::mem::take(&mut found), None));
+                    let _ = tx.send(Loaded::MenuWarm(want, std::mem::take(&mut found), false));
                 }
             }
             tid.store(0, Ordering::Relaxed);
-            let _ = tx.send(Loaded::MenuIcons(found, Some(finder)));
+            let _ = tx.send(Loaded::MenuWarm(want, found, true));
         });
-    }
-
-    /// Một đợt biểu tượng menu luồng nền tìm ra (đợt cuối kèm bộ tìm).
-    pub(super) fn menu_icons_found(&mut self, found: Vec<(String, Option<PathBuf>)>, finder: Option<IconFinder>) {
-        self.menu_icon_paths.extend(found);
-        if finder.is_some() {
-            self.icon_finder = finder;
-            self.startup_done(Part::AppIcons);
-        }
     }
 
     /// Mở menu ứng dụng ngay với danh sách app đã có, đóng trung tâm điều khiển. Danh sách được đọc
@@ -558,27 +545,15 @@ impl Bar {
         }
     }
 
-    /// Đọc biểu tượng của các dòng app đang thấy, nhớ lại theo tên. File ảnh do luồng nền tìm trước (đã nằm
-    /// trong bộ nhớ đệm); tên nó chưa tìm tới thì tạm vẽ chữ cái đầu, không duyệt theme trên luồng này (menu
-    /// đứng hình vài giây khi đĩa còn nguội), nó tìm ra thì lần dựng sau có hình. App có sau lần tìm đó thì
-    /// dùng bộ tìm nó gửi về lúc xong (đã nhớ thư mục các theme).
+    /// Nhờ luồng đĩa đọc biểu tượng của các dòng app đang thấy mà chưa có ở cỡ này. Không đọc file ở đây:
+    /// máy thiếu RAM hay ổ đang nghẽn thì luồng chính đứng theo. Dòng chưa có ảnh vẽ chữ cái đầu, ảnh về
+    /// thì dòng đó được vẽ lại.
     pub(super) fn load_menu_icons(&mut self, scale: f32) {
-        let want = (launcher::ICON * scale).round() as u32;
-        for i in self.menu.visible() {
-            let app = &self.apps[self.menu.results[i]];
-            if self.app_icons.contains_key(&app.icon) {
-                continue;
-            }
-            let icon = if app.icon.is_empty() {
-                None
-            } else if let Some(path) = self.menu_icon_paths.get(&app.icon) {
-                path.as_deref().and_then(|p| icons::load_path(p, want))
-            } else if let Some(finder) = self.icon_finder.as_mut() {
-                finder.load(&app.icon, None, want)
-            } else {
-                continue;
-            };
-            self.app_icons.insert(app.icon.clone(), icon.map(Arc::new));
+        let px = (launcher::ICON * scale).round() as u32;
+        let visible = self.menu.visible().map(|i| self.apps[self.menu.results[i]].icon.as_str());
+        let names = self.menu_icons.wanted(visible, px);
+        if !names.is_empty() {
+            self.disk.send(disk::Job::MenuIcons { names, px });
         }
     }
 
@@ -593,11 +568,11 @@ impl Bar {
         let Some(view) = self.launcher.as_mut() else { return };
         let (drawn, argb, damage) = match view.frame.take() {
             Some((mut drawn, argb)) => {
-                let damage = launcher::update(&mut self.fonts, &mut drawn, &self.apps, &self.menu, &self.app_icons, launcher::WIDTH, true, scale);
+                let damage = launcher::update(&mut self.fonts, &mut drawn, &self.apps, &self.menu, &self.menu_icons.icons, launcher::WIDTH, true, scale);
                 (drawn, argb, damage)
             }
             None => (
-                launcher::draw(&mut self.fonts, &self.apps, &self.menu, &self.app_icons, launcher::WIDTH, true, scale),
+                launcher::draw(&mut self.fonts, &self.apps, &self.menu, &self.menu_icons.icons, launcher::WIDTH, true, scale),
                 Vec::new(),
                 Damage::Full,
             ),

@@ -6,10 +6,10 @@ use platform::distro::{Package, install_hint};
 use platform::host::Host;
 
 use crate::domain::font_settings::{self, AppScope, FontSettings, Subpixels};
-use crate::ports::ProcessLauncher;
+use crate::ports::Spawner;
 
-pub fn spawn(launcher: &mut dyn ProcessLauncher, cmd: &std::path::Path, args: &[&str]) {
-    if let Err(e) = launcher.spawn(std::process::Command::new(cmd).args(args)) {
+fn spawn(spawner: &mut dyn Spawner, cmd: &std::path::Path, args: &[&str]) {
+    if let Err(e) = spawner.spawn(std::process::Command::new(cmd).args(args)) {
         eprintln!("Không chạy được {}: {e}", cmd.display());
     }
 }
@@ -31,10 +31,10 @@ pub fn spawn(launcher: &mut dyn ProcessLauncher, cmd: &std::path::Path, args: &[
 ///
 /// Trước đó, thiết lập chữ của phiên được chép sang gsettings cho app GTK, Chromium, Electron
 /// (`sync_text_settings`). App X11 nhận thiết lập qua Xft khi Xwayland mở (`services::xwayland`).
-pub fn autostart(launcher: &mut dyn ProcessLauncher, text: Option<&FontSettings>, x11_on_demand: bool, allow: &[String]) {
+pub fn autostart(spawner: &mut dyn Spawner, text: Option<&FontSettings>, x11_on_demand: bool, allow: &[String]) {
     let sh = std::path::Path::new("sh");
     if let Some(settings) = text {
-        sync_text_settings(settings, |cmd| spawn(launcher, sh, &["-c", cmd]));
+        sync_text_settings(settings, |cmd| spawn(spawner, sh, &["-c", cmd]));
     }
     let mut want_fcitx = platform::path::find_in_path("fcitx5").is_some();
     let mut want_polkit = true;
@@ -49,19 +49,20 @@ pub fn autostart(launcher: &mut dyn ProcessLauncher, text: Option<&FontSettings>
         } else if run {
             want_polkit &= !is_polkit_agent(entry.program());
             eprintln!("Tự khởi động: {name}");
-            spawn(launcher, sh, &["-c", &entry.command()]);
+            spawn(spawner, sh, &["-c", &entry.command()]);
         }
     }
     if want_fcitx {
-        spawn(launcher, sh, &["-c", &fcitx_command(x11_on_demand)]);
+        let scope = crate::services::swapless::prefix("fcitx5");
+        spawn(spawner, sh, &["-c", &fcitx_command(x11_on_demand, &scope)]);
     }
-    start_notifications(launcher);
+    start_notifications(spawner);
     if want_polkit {
-        start_polkit_agent(launcher);
+        start_polkit_agent(spawner);
     }
     let text = platform::xdg::app_config_dir().and_then(|d| std::fs::read_to_string(d.join("autostart")).ok());
     for line in text.iter().flat_map(|t| t.lines()).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        spawn(launcher, sh, &["-c", line]);
+        spawn(spawner, sh, &["-c", line]);
     }
 }
 
@@ -84,10 +85,11 @@ fn skipped(name: &str, allow: &[String]) -> bool {
     SKIPPED_AUTOSTART.contains(&name) && !allow.iter().any(|a| a == name)
 }
 
-/// Lệnh mở fcitx5 (xem `autostart`).
-fn fcitx_command(x11_on_demand: bool) -> String {
+/// Lệnh mở fcitx5 (xem `autostart`), sau `scope` (`services::swapless`).
+fn fcitx_command(x11_on_demand: bool, scope: &[String]) -> String {
     let env = if x11_on_demand { "env -u DISPLAY " } else { "" };
-    format!("fcitx5-remote -e >/dev/null 2>&1; sleep 0.5; exec {env}fcitx5 -d -r")
+    let scope: String = scope.iter().map(|a| format!("{a} ")).collect();
+    format!("fcitx5-remote -e >/dev/null 2>&1; sleep 0.5; exec {scope}{env}fcitx5 -d -r")
 }
 
 /// Trình hỏi mật khẩu polkit (pkexec, Pamac, System Settings, mount ổ cần xác thực…) ở chỗ từng distro
@@ -121,9 +123,9 @@ fn is_polkit_agent(program: &str) -> bool {
     POLKIT_AGENTS.iter().any(|p| p.rsplit('/').next() == Some(program))
 }
 
-fn start_polkit_agent(launcher: &mut dyn ProcessLauncher) {
+fn start_polkit_agent(spawner: &mut dyn Spawner) {
     match polkit_agent(|p| std::path::Path::new(p).is_file()) {
-        Some(agent) => spawn(launcher, std::path::Path::new(agent), &[]),
+        Some(agent) => spawn(spawner, std::path::Path::new(agent), &[]),
         None => eprintln!("Không có trình hỏi mật khẩu polkit: pkexec, Pamac không hỏi được mật khẩu (cài: {}).", install_hint(POLKIT_AGENT_PACKAGE)),
     }
 }
@@ -174,7 +176,7 @@ fn xfce_notifyd() -> Option<String> {
 ///
 /// Máy có XFCE: xfce4-notifyd chạy thẳng như một chương trình con của phiên (cùng biến môi trường, nên lên
 /// Wayland), giữ tên D-Bus trước khi app nào gọi nên không bao giờ rơi vào mako hay bản X11 của nó.
-fn start_notifications(launcher: &mut dyn ProcessLauncher) {
+fn start_notifications(spawner: &mut dyn Spawner) {
     let own = platform::xdg::config_home().is_some_and(|c| c.join("mako/config").is_file());
     let notifyd = xfce_notifyd();
     let mako = platform::path::find_in_path("mako").is_some();
@@ -182,11 +184,11 @@ fn start_notifications(launcher: &mut dyn ProcessLauncher) {
         Some(Notifier::XfceNotifyd) => {
             let program = notifyd.unwrap_or_default();
             eprintln!("Thông báo: xfce4-notifyd của XFCE ({program}).");
-            spawn(launcher, std::path::Path::new(&program), &[]);
+            spawn(spawner, std::path::Path::new(&program), &[]);
         }
         Some(Notifier::Mako) => {
             let tre_config = !own && std::path::Path::new(MAKO_CONFIG).is_file();
-            spawn(launcher, std::path::Path::new("sh"), &["-c", &mako_command(tre_config)]);
+            spawn(spawner, std::path::Path::new("sh"), &["-c", &mako_command(tre_config)]);
         }
         None => eprintln!("Không có mako: app hiện thông báo sẽ bị treo 25 giây mỗi lần (cài: {}).", install_hint(MAKO)),
     }
@@ -315,8 +317,10 @@ mod tests {
 
     #[test]
     fn fcitx_stays_off_x_until_xwayland_runs() {
-        assert_eq!(fcitx_command(false), "fcitx5-remote -e >/dev/null 2>&1; sleep 0.5; exec fcitx5 -d -r");
-        assert!(fcitx_command(true).ends_with("exec env -u DISPLAY fcitx5 -d -r"));
+        assert_eq!(fcitx_command(false, &[]), "fcitx5-remote -e >/dev/null 2>&1; sleep 0.5; exec fcitx5 -d -r");
+        assert!(fcitx_command(true, &[]).ends_with("exec env -u DISPLAY fcitx5 -d -r"));
+        let scope = ["systemd-run".to_string(), "--".to_string()];
+        assert!(fcitx_command(true, &scope).ends_with("exec systemd-run -- env -u DISPLAY fcitx5 -d -r"));
     }
 
     #[test]

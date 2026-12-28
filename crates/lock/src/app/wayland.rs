@@ -21,20 +21,21 @@ use super::*;
 
 impl SessionLockHandler for Locker {
     fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
-        self.locked = true;
-        if self.unlock_pending {
-            self.unlock();
+        self.entry.locked = true;
+        if self.entry.unlock_pending {
+            self.release(0);
         }
     }
 
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
-        if self.locked {
+        let code = if self.entry.locked {
             eprintln!("Compositor đã bỏ khoá màn hình.");
-            self.exit = Some(0);
+            0
         } else {
             eprintln!("Compositor từ chối khoá màn hình (có thể đang có chương trình khoá khác).");
-            self.exit = Some(1);
-        }
+            1
+        };
+        self.release(code);
     }
 
     fn configure(
@@ -78,9 +79,12 @@ impl OutputHandler for Locker {
     /// Màn hình mới (kể cả các màn hình có sẵn lúc mở): dựng bề mặt khoá cho nó.
     fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
         self.add_view(qh, output);
+        self.outputs_changed();
     }
 
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.outputs_changed();
+    }
 
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         self.views.retain(|v| v.output != output);
@@ -150,9 +154,9 @@ impl KeyboardHandler for Locker {
         _: RawModifiers,
         _: u32,
     ) {
-        self.ctrl = modifiers.ctrl;
-        if modifiers.caps_lock != self.caps_lock {
-            self.caps_lock = modifiers.caps_lock;
+        self.entry.ctrl = modifiers.ctrl;
+        if modifiers.caps_lock != self.entry.caps_lock {
+            self.entry.caps_lock = modifiers.caps_lock;
             self.draw_all();
         }
     }

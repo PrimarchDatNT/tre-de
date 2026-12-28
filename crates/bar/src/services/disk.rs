@@ -7,7 +7,7 @@
 //! (~2.000 lần `statx`) trong lúc Brave chiếm ổ; các lần bấm Super xếp hàng rồi chạy một loạt (mở, đóng,
 //! mở…). Giờ luồng chính chỉ gửi việc sang đây và nhận kết quả qua kênh như các luồng nền khác.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 
@@ -15,12 +15,15 @@ use ui_kit::Icon;
 
 use super::apps as app_files;
 use super::icons::IconFinder;
+use crate::ui::launcher::Icons;
 
 /// Một việc cho luồng đĩa, làm theo đúng thứ tự gửi.
 pub enum Job {
     /// Tìm và đọc biểu tượng tab của `app_id` ở cỡ `px`, thử lần lượt các tên `names`
     /// (`IconFinder::app_icon_names`, tính sẵn ở luồng chính). Bỏ qua nếu `generation` đã cũ.
     TabIcon { app_id: String, names: Vec<String>, px: u32, generation: u64 },
+    /// Tìm và đọc biểu tượng menu của các tên `names` ở cỡ `px`.
+    MenuIcons { names: Vec<String>, px: u32 },
     /// Quên danh sách thư mục các theme đã nhớ: lần tìm sau duyệt lại (theme vừa có thư mục mới).
     ForgetThemes,
     /// Ghi số lần mở từng app. Các lần ghi đi theo thứ tự nên bản mới nhất luôn ghi sau cùng.
@@ -37,14 +40,71 @@ pub struct TabIcon {
     pub own: bool,
 }
 
-/// Chỗ tìm biểu tượng (thật: `IconFinder::for_apps`; test thay bằng bản giả).
-pub trait Lookup {
-    fn load_named_own(&mut self, names: &[String], px: u32) -> (Option<Icon>, bool);
+/// Biểu tượng menu đã đọc ở cỡ `px`, theo tên (`None`: không có ảnh).
+pub type MenuFound = Vec<(String, Option<Arc<Icon>>)>;
+
+/// Kết quả của luồng đĩa.
+pub enum Found {
+    Tab(TabIcon),
+    Menu { px: u32, icons: MenuFound },
 }
 
-impl Lookup for IconFinder {
+/// Biểu tượng menu luồng chính đang giữ: nó chỉ vẽ từ đây, không đọc file nào.
+#[derive(Default)]
+pub struct MenuIcons {
+    pub icons: Icons,
+    /// Cỡ đang cần, và các tên đã nhờ hay đã có ở cỡ đó.
+    px: u32,
+    asked: HashSet<String>,
+}
+
+impl MenuIcons {
+    /// Trong các biểu tượng `visible` cần vẽ ở cỡ `px`, những tên phải nhờ đọc (mỗi tên một lần mỗi cỡ).
+    /// Đổi cỡ thì nhờ lại, hình cỡ cũ vẫn vẽ tới khi có hình mới.
+    pub fn wanted<'a>(&mut self, visible: impl Iterator<Item = &'a str>, px: u32) -> Vec<String> {
+        self.set_px(px);
+        visible.filter(|n| !n.is_empty() && self.asked.insert(n.to_string())).map(String::from).collect()
+    }
+
+    pub fn set_px(&mut self, px: u32) {
+        if px != self.px {
+            self.px = px;
+            self.asked.clear();
+        }
+    }
+
+    /// Ảnh vừa đọc ở cỡ `px`; cỡ cũ thì chỉ dùng cho tên chưa có hình nào.
+    pub fn found(&mut self, px: u32, found: MenuFound) {
+        for (name, icon) in found {
+            if px == self.px {
+                self.asked.insert(name.clone());
+                self.icons.insert(name, icon);
+            } else {
+                self.icons.entry(name).or_insert(icon);
+            }
+        }
+    }
+}
+
+/// Chỗ tìm biểu tượng (thật: [`Finders`]; test thay bằng bản giả).
+pub trait Lookup {
+    fn load_named_own(&mut self, names: &[String], px: u32) -> (Option<Icon>, bool);
+    fn menu_icon(&mut self, name: &str, px: u32) -> Option<Icon>;
+}
+
+/// Tab và menu tìm theo thứ tự theme khác nhau.
+struct Finders {
+    apps: IconFinder,
+    menu: IconFinder,
+}
+
+impl Lookup for Finders {
     fn load_named_own(&mut self, names: &[String], px: u32) -> (Option<Icon>, bool) {
-        IconFinder::load_named_own(self, names, px)
+        self.apps.load_named_own(names, px)
+    }
+
+    fn menu_icon(&mut self, name: &str, px: u32) -> Option<Icon> {
+        self.menu.load(name, None, px)
     }
 }
 
@@ -57,15 +117,15 @@ pub struct Disk {
 }
 
 impl Disk {
-    /// Mở luồng đĩa thật; `done` nhận từng biểu tượng tìm xong (gọi trên luồng đĩa).
-    pub fn spawn(done: impl Fn(TabIcon) + Send + 'static) -> Self {
-        Self::spawn_with(IconFinder::for_apps, app_files::save_counts, done)
+    /// Mở luồng đĩa thật; `done` nhận từng kết quả (gọi trên luồng đĩa).
+    pub fn spawn(done: impl Fn(Found) + Send + 'static) -> Self {
+        Self::spawn_with(|| Finders { apps: IconFinder::for_apps(), menu: IconFinder::for_menu() }, app_files::save_counts, done)
     }
 
     fn spawn_with<L: Lookup>(
         new_lookup: impl Fn() -> L + Send + 'static,
         save: impl Fn(&HashMap<String, u32>) + Send + 'static,
-        done: impl Fn(TabIcon) + Send + 'static,
+        done: impl Fn(Found) + Send + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let generation = Arc::new(AtomicU64::new(0));
@@ -98,7 +158,7 @@ fn run<L: Lookup>(
     current: &AtomicU64,
     new_lookup: impl Fn() -> L,
     save: impl Fn(&HashMap<String, u32>),
-    done: impl Fn(TabIcon),
+    done: impl Fn(Found),
 ) {
     let mut lookup: Option<L> = None;
     for job in rx {
@@ -108,7 +168,12 @@ fn run<L: Lookup>(
                     continue;
                 }
                 let (icon, own) = lookup.get_or_insert_with(&new_lookup).load_named_own(&names, px);
-                done(TabIcon { app_id, px, generation, icon, own });
+                done(Found::Tab(TabIcon { app_id, px, generation, icon, own }));
+            }
+            Job::MenuIcons { names, px } => {
+                let lookup = lookup.get_or_insert_with(&new_lookup);
+                let icons = names.into_iter().map(|n| { let icon = lookup.menu_icon(&n, px).map(|i| Arc::new(i.shrink_to(px))); (n, icon) }).collect();
+                done(Found::Menu { px, icons });
             }
             Job::ForgetThemes => lookup = None,
             Job::SaveCounts(counts) => save(&counts),
@@ -137,6 +202,28 @@ mod tests {
             self.asked.lock().unwrap().push(names[0].clone());
             (Some(Icon { w: px, h: px, rgba: vec![0; (px * px * 4) as usize] }), names[0] != "generic")
         }
+
+        fn menu_icon(&mut self, name: &str, px: u32) -> Option<Icon> {
+            (name != "none").then(|| Icon { w: px, h: px, rgba: vec![0; (px * px * 4) as usize] })
+        }
+    }
+
+    #[test]
+    fn menu_icons_are_asked_once_per_size_and_the_old_size_never_wins() {
+        let icon = |px: u32| Some(Arc::new(Icon { w: px, h: px, rgba: vec![0; (px * px * 4) as usize] }));
+        let size = |m: &MenuIcons, name: &str| m.icons[name].as_ref().map(|i| i.w);
+        let mut menu = MenuIcons::default();
+        assert_eq!(menu.wanted(["a", "", "b", "a"].into_iter(), 2), ["a", "b"]);
+        assert!(menu.wanted(["a", "b"].into_iter(), 2).is_empty(), "đang chờ thì không nhờ lại");
+        menu.found(2, vec![("a".into(), icon(2)), ("c".into(), None)]);
+        assert!(menu.wanted(["c"].into_iter(), 2).is_empty(), "đã biết là không có ảnh");
+        // Đổi tỉ lệ: nhờ lại, hình cũ còn đó.
+        assert_eq!(menu.wanted(["a", "b"].into_iter(), 4), ["a", "b"]);
+        assert_eq!(size(&menu, "a"), Some(2));
+        menu.found(4, vec![("a".into(), icon(4))]);
+        // Kết quả cỡ cũ tới muộn.
+        menu.found(2, vec![("a".into(), icon(2)), ("b".into(), icon(2))]);
+        assert_eq!((size(&menu, "a"), size(&menu, "b")), (Some(4), Some(2)));
     }
 
     fn job(app_id: &str, generation: u64) -> Job {
@@ -159,8 +246,14 @@ mod tests {
                 Fake { asked: a.clone(), entered: entered_tx.clone(), gate: g.clone() }
             },
             move |c: &HashMap<String, u32>| s.lock().unwrap().push(c.get("brave").copied()),
-            move |t: TabIcon| {
-                let _ = done_tx.send((t.app_id, t.generation, t.own, t.icon.map(|i| i.w)));
+            move |found| match found {
+                Found::Tab(t) => {
+                    let _ = done_tx.send((t.app_id, t.generation, t.own, t.icon.map(|i| i.w)));
+                }
+                Found::Menu { px, icons } => {
+                    let names: Vec<_> = icons.into_iter().map(|(n, i)| format!("{n}:{}", i.map_or(0, |i| i.w))).collect();
+                    let _ = done_tx.send((names.join(" "), u64::from(px), false, None));
+                }
             },
         );
         let wait = Duration::from_secs(5);
@@ -182,5 +275,7 @@ mod tests {
         assert_eq!(*asked.lock().unwrap(), ["brave", "generic"]);
         assert_eq!(made.load(Ordering::Relaxed), 2, "quên theme thì lần tìm sau dựng bộ tìm mới");
         assert_eq!(*saved.lock().unwrap(), [Some(1), Some(2)], "ghi theo thứ tự gửi, bản mới nhất sau cùng");
+        disk.send(Job::MenuIcons { names: vec!["mpv".into(), "none".into()], px: 3 });
+        assert_eq!(done_rx.recv_timeout(wait).unwrap(), ("mpv:3 none:0".into(), 3, false, None));
     }
 }

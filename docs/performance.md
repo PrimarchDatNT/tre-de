@@ -133,7 +133,7 @@ dữ liệu của compositor ra swap / khỏi bộ nhớ đệm, nên màn hình
 HP có ổ HDD lúc build Rust và RAM còn 0,4 GB). Gói đặt quyền `cap_ipc_lock` cho `/usr/bin/tre` (`getcap
 /usr/bin/tre` để xem); thiếu quyền thì log phiên ghi một dòng và compositor chạy như cũ. `TRE_NO_MLOCK=1` để
 tắt. Thanh bar cũng vậy (0.70.0): RAM và swap cùng hết thì bấm Super vẫn hiện bảng, không phải chờ nạp lại từ
-swap.
+swap. Ảnh biểu tượng menu được đọc ở luồng nền rồi giữ trong bộ nhớ của bar, lúc vẽ không mở file nào.
 
 `mlockall` chỉ khoá trang đã dùng tới, nên code chạy lần đầu (lệnh IPC hay bảng mở lần đầu) vẫn phải đọc từ ổ.
 Từ 0.71.3 compositor và thanh bar nạp sẵn cả file chương trình cùng các thư viện nhỏ (mỗi file không quá 4 MB)
@@ -157,6 +157,28 @@ Từ 0.71.0 cửa sổ đó (980×680) cũng là chỗ xem máy đang chậm vì
   ba ô áp lực (PSI) của CPU, bộ nhớ, ổ đĩa;
 - danh sách tiến trình thêm cột Swap (VmSwap), Read / Write (/proc/<pid>/io, chỉ tiến trình của mình), GPU
   (fdinfo DRM), bấm đầu cột để sắp.
+
+Máy cắm thêm màn hình tỉ lệ lớn hơn lúc nó đang chờ thì nó vẽ thử lại.
+
+### Khoá và mở khoá được khi hết RAM
+
+`tre-lock` cũng chạy chờ từ lúc vào phiên (`--standby`, `crates/lock/src/app/mod.rs`): font, tên người dùng, PAM
+(`pam_start` một lần, dùng lại cho mọi lần kiểm) đã nạp, vẽ thử ở cỡ của từng màn hình, rồi `mlockall` cả bộ
+nhớ. Nó giữ thêm `unix_chkpwd` và thư viện của chương trình đó trong RAM (pam_unix chạy nó ở mỗi lần kiểm).
+Mỗi bề mặt khoá là một ảnh 1×1 phóng ra cả màn cùng hai mảnh nhỏ có chữ, nên bộ nhớ phải giữ chỉ vài MB thay vì
+hai ảnh cả màn hình. Gói đặt `cap_ipc_lock` cho `/usr/bin/tre-lock`; thiếu quyền thì vẫn chạy chờ, chỉ không giữ
+được trong RAM. Compositor che màn hình ngay khi bảo khoá, bản chờ chết hay không trả lời thì mở bản mới.
+Ô mật khẩu (của cả màn đăng nhập) được `mlock` nên không bao giờ ra swap.
+
+### Compositor không chờ ổ đĩa
+
+- Mở chương trình (app, terminal, chụp màn hình, màn khoá, trình quản lý tiến trình, Xwayland, autostart) làm ở
+  luồng `spawn`; luồng chính chỉ xếp việc.
+- Ghi cấu hình (`accent`, số tab, màn hình, đèn đêm) làm ở luồng `disk`; `outputs.json` giữ bản trong RAM.
+- Font thanh tiêu đề nạp ở luồng nền lúc vào phiên.
+- Trả lời IPC cho client đọc chậm nằm trong hàng chờ và gửi tiếp khi socket ghi được (quá 4 MB thì ngắt).
+- `fcitx5` và Xwayland chạy trong scope riêng với `MemorySwapMax=0`, code của chúng và của
+  `xwayland-satellite` được giữ trong RAM: gõ tiếng Việt và app X11 không phải chờ nạp lại từ swap.
 
 GPU: thẻ lấy phần trăm thời gian GPU thức từ thời gian ngủ RC6 (i915) / gtidle (xe) hay `gpu_busy_percent`
 (amdgpu), ai cũng đọc được; cột GPU lấy bộ nhớ và thời gian bận của từng client trong fdinfo DRM (chỉ tiến trình

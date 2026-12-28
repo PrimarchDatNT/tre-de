@@ -169,12 +169,13 @@ impl Comp {
     fn night_save(&mut self) {
         self.night.save_at = None;
         let Some(path) = saved_path() else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(e) = std::fs::write(&path, Saved::format(&self.night.settings)) {
-            eprintln!("Night Light: không ghi được {}: {e}", path.display());
-        }
+        let text = Saved::format(&self.night.settings);
+        crate::services::disk::write(format!("Night Light vào {}", path.display()), move || {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&path, text)
+        });
     }
 
     /// Chuyển dần từ màu đang hiện sang màu theo thiết lập mới.

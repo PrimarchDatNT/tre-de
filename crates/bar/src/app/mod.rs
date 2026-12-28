@@ -35,7 +35,6 @@ mod surfaces;
 mod wayland;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
 use std::time::{Duration, Instant};
@@ -73,7 +72,6 @@ use crate::model::apps::App;
 use crate::services::apps as app_files;
 use crate::services::disk;
 use crate::ui::bar::{Fonts, HEIGHT, Hit, Region};
-use crate::services::icons::IconFinder;
 use crate::ui::hub::{HeadHit, Hub};
 use crate::ui::hub_windows::List;
 use crate::ui::launcher::{self, Launcher};
@@ -97,11 +95,11 @@ enum Loaded {
     Apps(Vec<App>),
     /// Số lần mở từng app, đọc một lần lúc bar mở, trước danh sách app đầu tiên.
     Counts(HashMap<String, u32>),
-    /// Biểu tượng menu luồng nền vừa tìm ra (tên → file ảnh, `None`: không có), theo thứ tự menu; đợt
-    /// cuối kèm bộ tìm biểu tượng, cho app có sau này (`menu_icons_found`).
-    MenuIcons(Vec<(String, Option<PathBuf>)>, Option<IconFinder>),
-    /// Biểu tượng tab luồng đĩa vừa tìm (`tab_icon_found`).
-    TabIcon(disk::TabIcon),
+    /// Một đợt biểu tượng menu luồng tìm trước vừa đọc (`warm_menu_icons`), theo thứ tự menu; `true`: đợt
+    /// cuối.
+    MenuWarm(u32, disk::MenuFound, bool),
+    /// Biểu tượng luồng đĩa vừa tìm (tab: `tab_icon_found`).
+    Disk(disk::Found),
 }
 const PANEL_RIGHT: i32 = 8;
 
@@ -282,14 +280,12 @@ struct Bar {
     /// Các app (đọc ở luồng nền lúc bar mở, đọc lại mỗi lần mở menu) và số lần mở từng app.
     apps: Vec<App>,
     app_counts: HashMap<String, u32>,
-    /// Biểu tượng app đã đọc theo tên (`None`: không tìm thấy).
-    app_icons: launcher::Icons,
+    /// Biểu tượng menu đã đọc (ở luồng nền: luồng tìm trước lúc mở, luồng đĩa cho phần còn thiếu).
+    menu_icons: disk::MenuIcons,
     /// Luồng nền tìm trước biểu tượng menu (`warm_menu_icons`, một lần): đã bắt đầu chưa, mã luồng khi
-    /// đang chạy (0: chưa chạy hoặc đã xong), file ảnh nó tìm ra theo tên, và bộ tìm nó gửi về lúc xong.
+    /// đang chạy (0: chưa chạy hoặc đã xong).
     menu_icons_warming: bool,
     menu_icons_tid: Arc<AtomicI32>,
-    menu_icon_paths: HashMap<String, Option<PathBuf>>,
-    icon_finder: Option<IconFinder>,
     /// Phần lẻ của lần cuộn bàn di chuột trên menu.
     menu_scroll: f64,
     /// Tên app theo mã, cho tab cửa sổ (đọc ở luồng nền lúc bar mở, và mỗi lần mở menu ứng dụng).
@@ -303,7 +299,7 @@ struct Bar {
     /// lượt hiện tại thì gửi yêu cầu mới, biểu tượng cũ vẫn vẽ tới khi có kết quả.
     tab_icon_gen: u64,
     tab_icon_asked: HashMap<String, u64>,
-    /// Luồng đĩa: tìm biểu tượng tab, ghi số lần mở app (luồng chính không chờ đĩa).
+    /// Luồng đĩa: tìm biểu tượng tab và menu, ghi số lần mở app (luồng chính không chờ đĩa).
     disk: disk::Disk,
     /// Lệnh mở / đóng của compositor nhận trong loạt sự kiện này, chạy sau loạt (`apply_toggles`).
     pending_toggles: Vec<ipc::BarSurface>,
@@ -458,11 +454,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         menu: Launcher::default(),
         apps: Vec::new(),
         app_counts: HashMap::new(),
-        app_icons: HashMap::new(),
+        menu_icons: Default::default(),
         menu_icons_warming: false,
         menu_icons_tid: Arc::new(AtomicI32::new(0)),
-        menu_icon_paths: HashMap::new(),
-        icon_finder: None,
         menu_scroll: 0.0,
         app_names: HashMap::new(),
         app_icon_names: HashMap::new(),
@@ -472,8 +466,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         tab_icon_asked: HashMap::new(),
         disk: {
             let tx = loaded_tx.clone();
-            disk::Disk::spawn(move |icon| {
-                let _ = tx.send(Loaded::TabIcon(icon));
+            disk::Disk::spawn(move |found| {
+                let _ = tx.send(Loaded::Disk(found));
             })
         },
         pending_toggles: Vec::new(),
@@ -566,8 +560,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 match loaded {
                     Loaded::Apps(all) => bar.apps_loaded(all),
                     Loaded::Counts(counts) => bar.app_counts = counts,
-                    Loaded::MenuIcons(found, finder) => bar.menu_icons_found(found, finder),
-                    Loaded::TabIcon(icon) => bar.tab_icon_found(icon),
+                    Loaded::MenuWarm(px, found, done) => {
+                        bar.menu_icons.found(px, found);
+                        if done {
+                            bar.startup_done(Part::AppIcons);
+                        }
+                    }
+                    Loaded::Disk(disk::Found::Menu { px, icons }) => bar.menu_icons.found(px, icons),
+                    Loaded::Disk(disk::Found::Tab(icon)) => bar.tab_icon_found(icon),
                 }
             }
         })

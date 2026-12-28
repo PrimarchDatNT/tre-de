@@ -68,7 +68,7 @@ fn connector_connected(state: &mut Comp, connector: connector::Info, crtc: crtc:
     // Màn hình là ai (EDID), và những gì đã biết về nó: TRE đã nhớ (`tre --output`), KDE đã lưu,
     // TV có cắt mép không. Chế độ chọn theo `displays::initial_mode`.
     let edid = udev_of(&mut state.backend).and_then(|u| read_edid(u.manager.device(), connector.handle()));
-    let identity = edid.as_deref().map_or_else(Identity::default, |edid| identify(edid, &name));
+    let identity = edid.as_deref().map_or_else(Identity::default, |edid| identify(edid, &name, state.saved_outputs.get()));
     if replugged(state, &name, crtc, &identity, modes) {
         return;
     }
@@ -293,10 +293,10 @@ fn retire_global(state: &mut Comp, global: GlobalId) {
 
 /// Màn hình có EDID `edid`, đang cắm vào cổng `connector`: mã nhận dạng, tên, và những gì TRE, KDE
 /// đã lưu cho nó.
-fn identify(edid: &[u8], connector: &str) -> Identity {
+fn identify(edid: &[u8], connector: &str, remembered: &[displays::Saved]) -> Identity {
     let identifier = displays::edid_identifier(edid);
     let kde = kde_outputs::load_for(edid, connector);
-    let saved = identifier.as_ref().and_then(|id| displays::load_saved().into_iter().find(|s| &s.identifier == id));
+    let saved = identifier.as_ref().and_then(|id| remembered.iter().find(|s| &s.identifier == id).cloned());
     Identity {
         identifier,
         label: displays::product_name(edid).unwrap_or_default(),

@@ -9,6 +9,7 @@
 mod capture;
 mod connectors;
 mod frames;
+mod gpu_hold;
 pub(crate) mod input_thread;
 mod realtime;
 mod upload;
@@ -122,6 +123,10 @@ impl Backend for Udev {
             dmabuf.set_node(self.render_node);
         }
         ok
+    }
+
+    fn gpu_hold_check(&self) -> Option<Result<(), String>> {
+        Some(gpu_hold::check(self.render_node.dev_id()))
     }
 
     fn queue_import(&mut self, surface: &WlSurface, shown: bool) {

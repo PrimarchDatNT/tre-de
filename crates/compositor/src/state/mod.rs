@@ -239,6 +239,8 @@ pub struct Comp {
     pub pending_autostart: Option<Autostart>,
     /// Trình quản lý tiến trình chạy chờ sẵn (Ctrl+Shift+Esc).
     pub taskman: crate::services::taskman::Taskman,
+    /// Giữ buffer GPU của app trong RAM (`None`: chạy lồng, GPU không hợp hay bị tắt).
+    pub gpu_hold: Option<crate::services::gpu_hold::GpuHold>,
     /// Cách xếp điểm con của màn hình đầu tiên (`backend::udev::connectors`).
     pub screen_subpixels: Option<Subpixels>,
     /// Thiết lập chữ của phiên, quyết định lúc vào phiên (`app::session::apply_text_settings`).
@@ -380,6 +382,7 @@ impl Comp {
             screens_off_at: std::time::Instant::now(),
             screen_off_requested: None,
             pending_autostart: None,
+            gpu_hold: None,
             taskman: Default::default(),
             screen_subpixels: None,
             text_settings: None,

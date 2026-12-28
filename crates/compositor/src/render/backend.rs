@@ -23,6 +23,11 @@ pub trait Backend: Any {
     fn capture(&mut self, output: &Output, scene: &Scene<'_>, pointer: Option<&PointerLook<'_>>) -> Result<(i32, i32, Vec<u8>), String>;
     /// App gửi ảnh nằm sẵn trên GPU (dmabuf): nhập được vào bộ vẽ không.
     fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool;
+    /// Buffer GPU của app trên GPU dựng cảnh giữ trong RAM bằng `mlock` được không (`services::gpu_hold`),
+    /// không thì vì sao. `None`: backend không giữ (chạy lồng).
+    fn gpu_hold_check(&self) -> Option<Result<(), String>> {
+        None
+    }
     /// App vừa gửi khung mới (`surface` là bề mặt gốc): nhớ để đầu lần vẽ tới chép ảnh của nó lên GPU
     /// (app vẽ bằng CPU như Telegram, Konsole), một lần cho mọi commit từ lần vẽ trước. Backend tự vẽ
     /// liên tục (winit) thì để Smithay tự nhập lúc dựng cảnh. `shown`: đang hiện trên một màn hình (không phải ở desktop khác).

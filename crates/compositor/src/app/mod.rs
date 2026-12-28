@@ -67,6 +67,9 @@ pub fn run() -> Result<(), Error> {
     let session_lock = if hardware && normal { session_target::SessionLock::take() } else { None };
     if hardware && normal {
         crate::services::swapless::enable();
+        if let Some(check) = data.state.backend.gpu_hold_check() {
+            data.state.gpu_hold = crate::services::gpu_hold::GpuHold::start(check, event_loop.handle(), &mut *data.state.launcher);
+        }
     }
     if normal {
         start_session(&mut data.state, hardware);
@@ -145,6 +148,8 @@ fn subcommand() -> Option<Result<(), Error>> {
         "--accent" => Some(exit_on_error("--accent", accent_cli::cli(&rest()))),
         // `tre --output …`: xem / đổi chế độ hiển thị, tỉ lệ của phiên đang chạy (output_cli.rs).
         "--output" => Some(exit_on_error("--output", output_cli::cli(&rest()))),
+        // Tiến trình phụ `tre-gpu-hold`, compositor tự mở (services::gpu_hold); không dùng tay.
+        "--gpu-hold" => Some(exit_on_error("--gpu-hold", crate::services::gpu_hold::helper::run())),
         _ => None,
     }
 }

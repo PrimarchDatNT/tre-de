@@ -20,6 +20,8 @@ stress.sh          Chạy trên máy thật, trong phiên TRE: ép CPU và RAM b
 stress-keyring.sh  Một đợt stress.sh đo kho khoá (Secret Service) như đợt 9–11 của báo cáo HP: sao
                    cookie Brave trước, giữ 4 GB (stress-hog.py), đo bằng secret-probe.py (đúng chuỗi
                    lời gọi của Brave) và ks-sampler.py. tools/stress-keyring.sh SỐ_ĐỢT [--no-warm]
+gpu-hold-check.py  Thử tiến trình phụ thật `tre --gpu-hold` (tên, giữ và trả một memfd, tự thoát), không cần
+                   phiên TRE. tools/gpu-hold-check.py [binary]
 resize-check.py    Compositor lồng trong Xvfb riêng (không hiện gì, không đụng phiên thật): kéo đổi cỡ cửa sổ
                    bằng chuột giả XTest 1000 lần/giây; đạt khi app không bị ngắt, không còn vẽ dồn sau khi
                    thả chuột, và compositor chờ app vẽ xong mới gửi cỡ mới. tools/resize-check.py [--app CMD]

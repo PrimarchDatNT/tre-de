@@ -47,6 +47,9 @@ impl CompositorHandler for Comp {
                 })
             });
             let Some(dmabuf) = dmabuf else { return };
+            if let Some(hold) = &mut state.gpu_hold {
+                hold.committed(&dmabuf);
+            }
             let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else { return };
             let Some(client) = surface.client() else { return };
             let ready = state.loop_handle.insert_source(source, move |_, _, data| {
@@ -115,7 +118,11 @@ pub(crate) fn take_buffer_delta(surface: &WlSurface) -> smithay::utils::Point<i3
 }
 
 impl BufferHandler for Comp {
-    fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
+    fn buffer_destroyed(&mut self, buffer: &wl_buffer::WlBuffer) {
+        if let (Some(hold), Ok(dmabuf)) = (&mut self.gpu_hold, get_dmabuf(buffer)) {
+            hold.destroyed(dmabuf);
+        }
+    }
 }
 
 impl ShmHandler for Comp {

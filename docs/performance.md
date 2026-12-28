@@ -189,6 +189,28 @@ Chỉ đọc khi cửa sổ đang mở (bản chạy chờ không tốn gì). Đ
 (số đổi) 5,6 ms, rê chuột qua một dòng 0,8 ms; đọc /proc ~9 ms mỗi giây (66 tiến trình). Desktop: vẽ cả 4,8 ms,
 mỗi giây 1,9 ms; cả cửa sổ tốn 2,1% một lõi khi mở (0.70.3: 1,2%), 0 khi ẩn (`kwin_wayland --virtual`).
 
+### Buffer GPU của app ở lại trong RAM
+
+Máy thiếu RAM thì driver i915 đẩy buffer GPU của app (dmabuf, mỗi cái 10–64 MB) ra zram, và lần dựng cảnh sau
+chính luồng vẽ của compositor phải nạp lại chúng trong lệnh vẽ (30–300 ms mỗi buffer). Từ 0.72.1 các buffer app
+đang dùng để vẽ được map và `mlock` (`crates/compositor/src/services/gpu_hold/`). Chỉ giữ buffer sống được ít
+nhất 1 giây, tổng không quá 1/32 RAM và không quá 1 GB; vượt trần thì buffer đang giữ mà vừa được gửi trong 5
+giây không bị đẩy ra, còn lại ưu tiên buffer gửi gần nhất. App bỏ buffer thì trả (chậm nhất vài giây). Khoá hỏng
+(hết bộ nhớ lúc đó) thì thử lại mỗi 5 giây. Chỉ bật trên phần cứng với GPU tích hợp Intel chạy i915, khi
+compositor có quyền `cap_ipc_lock`; session.log ghi đang bật (trần bao nhiêu) hay vì sao tắt. `TRE_NO_GPU_HOLD=1`
+để tắt.
+
+Việc giữ nằm ở tiến trình phụ `tre-gpu-hold` (chính binary `tre`, compositor gửi fd cho nó qua socket): trang
+đang map tính vào bộ nhớ của tiến trình map, nên nếu nằm trong `tre` thì hết RAM kernel dễ chọn tắt compositor,
+mất cả phiên. Tắt `tre-gpu-hold` (hay bị kernel tắt) vô hại: 30 giây sau compositor mở lại. Tên tiến trình khác
+`tre` nên `pgrep -x tre` vẫn chỉ ra compositor. Thử riêng tiến trình này: `tools/gpu-hold-check.py`.
+
+Không phủ được:
+- bộ nhớ GPU riêng của app (texture, bộ đệm trong app): app phải nạp lại nó trong lúc đang giữ khoá buffer thì
+  compositor vẫn phải chờ;
+- vùng 2 MB riêng của Mesa trong compositor;
+- amdgpu và xe: buffer của chúng không nằm ở bộ nhớ mà `mlock` giữ được.
+
 ### Thanh bar không chờ ổ đĩa
 
 Luồng chính của tre-bar chỉ nhận sự kiện và vẽ. Việc đọc ghi ổ nằm ở luồng khác: danh sách app và biểu tượng

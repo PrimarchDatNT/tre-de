@@ -39,7 +39,8 @@ crates/
     backend/     `udev/` (phần cứng: DRM/KMS, libinput, libseat; tách dò màn hình, nhịp vẽ, chụp ảnh,
                  luồng input)
                  và `winit` (chạy lồng), đều cài trait `Backend`
-    services/    chương trình con (`Children`), IPC cho thanh bar, D-Bus chụp màn hình cho Spectacle
+    services/    chương trình con (`Children`), IPC cho thanh bar, D-Bus chụp màn hình cho Spectacle,
+                 tiến trình phụ `tre-gpu-hold` giữ buffer GPU của app trong RAM
     app/         dựng tất cả lại: tham số dòng lệnh, chương trình của phiên, `--stats`
   bar/         Thanh bar (`tre-bar`): client layer-shell, tự vẽ bằng CPU.
     model/       dữ liệu và luật thuần: trạng thái máy, khay, trình phát nhạc, app, lịch, thiết bị

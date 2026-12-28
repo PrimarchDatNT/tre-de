@@ -121,7 +121,7 @@ installed_mb() {
     echo $(((kb + 512) / 1024))
 }
 
-# Hỏi có / không. $1: câu hỏi, $2: một dòng mô tả. Enter = có. Trả 0 (có) hay 1 (không).
+# Hỏi có / không. $1: câu hỏi, $2: một dòng mô tả. Enter = có, Ctrl-D = không. Trả 0 (có) hay 1 (không).
 ask() {
     local answer
     say ""
@@ -130,7 +130,7 @@ ask() {
         printf '%s ' "$1"
         if ! IFS= read -r answer; then
             say ""
-            return 0
+            return 1
         fi
         case "$answer" in
             "" | c | C | co | Co | CO | có | Có | CÓ | y | Y | yes | Yes) return 0 ;;

@@ -35,11 +35,12 @@ pub fn finish(last: bool) {
 
 /// Biến chỉ của TRE (tên, giá trị trung tính cho dbus-daemon), nếu chính TRE đã đặt. Tên desktop
 /// (`TRE`) cũng bỏ: GNOME đặt lại của nó lúc vào phiên, XFCE không đặt, nên không bỏ thì app D-Bus của
-/// phiên XFCE mở ngay sau đó thấy `XDG_CURRENT_DESKTOP=TRE`.
-fn tre_only_vars() -> Vec<(&'static str, String)> {
+/// phiên XFCE mở ngay sau đó thấy `XDG_CURRENT_DESKTOP=TRE`. Phiên Plasma, GNOME chạy song song ở TTY khác
+/// đã đặt tên của nó (`user_env`, môi trường đang có của systemd --user) thì để nguyên.
+fn tre_only_vars(user_env: Option<&str>) -> Vec<(&'static str, String)> {
     let mut vars = vec![(ipc::ENV, String::new())];
     for name in ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP"] {
-        if std::env::var(name).is_ok_and(|v| v == platform::desktop_entry::DESKTOP) {
+        if std::env::var(name).is_ok_and(|v| v == platform::desktop_entry::DESKTOP) && still_ours(user_env, name) {
             vars.push((name, String::new()));
         }
     }
@@ -53,9 +54,20 @@ fn tre_only_vars() -> Vec<(&'static str, String)> {
     vars
 }
 
+/// Tên desktop `name` trong môi trường của systemd --user (`systemctl --user show-environment`) còn là của
+/// TRE. Không đọc được thì coi như còn.
+fn still_ours(user_env: Option<&str>, name: &str) -> bool {
+    user_env.is_none_or(|env| env.lines().any(|l| l.split_once('=') == Some((name, platform::desktop_entry::DESKTOP))))
+}
+
 /// Bỏ biến của TRE khỏi môi trường kích hoạt của dbus-daemon (giá trị trung tính) rồi của systemd.
 fn clear_activation_env() {
-    let vars = tre_only_vars();
+    let user_env = std::process::Command::new("timeout")
+        .args(["2", "systemctl", "--user", "show-environment"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    let user_env = user_env.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let vars = tre_only_vars(user_env.as_deref());
     let neutral: Vec<String> = vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let names: Vec<&str> = vars.iter().map(|(k, _)| *k).collect();
     run("dbus-update-activation-environment", &neutral.iter().map(String::as_str).collect::<Vec<_>>());
@@ -162,6 +174,15 @@ mod tests {
         assert_eq!(session_scope("0::/user.slice/user-1000.slice/session-3.scope\n").as_deref(), Some("/user.slice/user-1000.slice/session-3.scope"));
         assert_eq!(session_scope("0::/user.slice/user-1000.slice/user@1000.service/app.slice/tre.scope\n"), None);
         assert_eq!(session_scope("12:pids:/\n0::/\n"), None);
+    }
+
+    #[test]
+    fn another_desktops_name_is_left_alone() {
+        let tre = "HOME=/home/a\nXDG_CURRENT_DESKTOP=TRE\nXDG_SESSION_DESKTOP=TRE\n";
+        assert!(still_ours(Some(tre), "XDG_CURRENT_DESKTOP"));
+        assert!(!still_ours(Some("XDG_CURRENT_DESKTOP=KDE\nXDG_SESSION_DESKTOP=TRE\n"), "XDG_CURRENT_DESKTOP"));
+        assert!(!still_ours(Some("HOME=/home/a\n"), "XDG_CURRENT_DESKTOP"));
+        assert!(still_ours(None, "XDG_CURRENT_DESKTOP"), "không hỏi được systemd: bỏ như cũ");
     }
 
     #[test]

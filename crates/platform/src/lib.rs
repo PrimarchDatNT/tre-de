@@ -10,6 +10,7 @@
 //! - [`time`]: giờ, tên ngày và tháng (giao diện dùng tiếng Anh);
 //! - [`secret`]: giữ mật khẩu và xoá trắng khi bỏ đi;
 //! - [`input`]: mã nút chuột của Linux;
+//! - `caps`: bỏ capability thừa (chỉ trên Linux);
 //! - `memlock`: giữ bộ nhớ của chương trình trong RAM (chỉ trên Linux);
 //! - `logpipe`: ghi log (stderr) mà không bắt luồng gọi chờ ổ đĩa (chỉ trên Linux).
 //!
@@ -17,6 +18,8 @@
 //! file), để test không phải đổi biến môi trường của cả chương trình.
 
 pub mod app_text;
+#[cfg(target_os = "linux")]
+pub mod caps;
 pub mod desktop_entry;
 pub mod distro;
 pub mod host;

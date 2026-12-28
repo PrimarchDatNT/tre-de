@@ -246,9 +246,9 @@ pub fn ending_tree(name: &str, pid: i32, kids: usize) -> String {
     }
 }
 
-/// Câu báo đã SIGKILL tiến trình `name` vì nó không thoát sau SIGTERM.
-pub fn forced(name: &str, pid: i32) -> String {
-    format!("Force-ended {name} (pid {pid}): it did not close in {} s.", FORCE_AFTER.as_secs())
+/// Câu báo đã SIGKILL tiến trình `name` vì nó không thoát trong `grace` sau SIGTERM.
+pub fn forced(name: &str, pid: i32, grace: Duration) -> String {
+    format!("Force-ended {name} (pid {pid}): it did not close in {} s.", grace.as_secs())
 }
 
 /// Câu báo đã gửi SIGTERM trước đó, đang chờ tiến trình `name` thoát.
@@ -433,7 +433,8 @@ mod tests {
     #[test]
     fn messages_read_naturally() {
         assert_eq!(ending("brave", 9), "Ending brave (pid 9)...");
-        assert_eq!(forced("brave", 9), "Force-ended brave (pid 9): it did not close in 2 s.");
+        assert_eq!(forced("brave", 9, FORCE_AFTER), "Force-ended brave (pid 9): it did not close in 2 s.");
+        assert_eq!(forced("waydroid", 9, WAYDROID_GRACE), "Force-ended waydroid (pid 9): it did not close in 30 s.");
         assert_eq!(already_ending("brave", 9), "Already ending brave (pid 9).");
     }
 

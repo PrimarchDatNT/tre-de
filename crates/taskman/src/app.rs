@@ -77,50 +77,6 @@ const AIM_GRACE: Duration = Duration::from_millis(300);
 /// nhanh, không sớm hơn [`MIN_SCAN_GAP`].
 const FIRST_TICK: Duration = Duration::from_millis(500);
 
-/// Giữ lại các capability trong `keep` (số bit, như CAP_IPC_LOCK = 14), bỏ mọi cái khác khỏi tập
-/// effective, permitted và inheritable: bỏ rồi không lấy lại được. Chương trình có file capability
-/// (setcap trong PKGBUILD) gọi sau khi đã dùng xong CAP_SYS_NICE / CAP_SYS_RESOURCE, và ngay đầu
-/// `--preview` (không cần quyền nào).
-pub fn keep_caps(keep: &[u32]) -> std::io::Result<()> {
-    // linux/capability.h, phiên bản 3: hai khối 32 bit.
-    #[repr(C)]
-    struct Header {
-        version: u32,
-        pid: libc::c_int,
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    struct Data {
-        effective: u32,
-        permitted: u32,
-        inheritable: u32,
-    }
-    const VERSION_3: u32 = 0x2008_0522;
-    let mut header = Header { version: VERSION_3, pid: 0 };
-    let mut data = [Data::default(); 2];
-    // An toàn: header và hai khối data đúng bố cục kernel đòi cho phiên bản 3, sống tới hết lời gọi.
-    if unsafe { libc::syscall(libc::SYS_capget, &mut header as *mut Header, data.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let mut mask = [0u32; 2];
-    for &bit in keep.iter().filter(|&&b| b < 64) {
-        mask[(bit / 32) as usize] |= 1 << (bit % 32);
-    }
-    if data.iter().zip(mask).all(|(d, m)| (d.effective | d.permitted | d.inheritable) & !m == 0) {
-        return Ok(());
-    }
-    for (d, m) in data.iter_mut().zip(mask) {
-        d.effective &= m;
-        d.permitted &= m;
-        d.inheritable &= m;
-    }
-    // An toàn: như capget ở trên; capset chỉ thu hẹp quyền của chính tiến trình này (pid 0).
-    if unsafe { libc::syscall(libc::SYS_capset, &header as *const Header, data.as_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
-
 /// Nâng ưu tiên CPU (nice -10), miễn OOM, rồi bỏ CAP_SYS_NICE và CAP_SYS_RESOURCE. Gọi sau mọi
 /// việc có thể mở tiến trình con: tiến trình con thừa hưởng nice và oom_score_adj (kể cả mức
 /// tối thiểu -1000 nó được hạ về), tức là ai cũng mở được một chương trình tuỳ ý mà OOM killer
@@ -133,7 +89,7 @@ fn survive() {
     if let Err(e) = set_oom_score_adj() {
         eprintln!("tre-taskman: không đặt được oom_score_adj ({e}), vẫn tiếp tục");
     }
-    if let Err(e) = keep_caps(&[CAP_IPC_LOCK]) {
+    if let Err(e) = platform::caps::keep(&[CAP_IPC_LOCK]) {
         eprintln!("tre-taskman: không bỏ được capability thừa ({e})");
     }
 }
@@ -316,8 +272,9 @@ struct Pending {
     fd: PidFd,
     pid: i32,
     name: String,
-    /// Tới lúc này còn sống thì SIGKILL.
-    force_at: Instant,
+    /// Nhận SIGTERM lúc này; quá `grace` mà còn sống thì SIGKILL.
+    since: Instant,
+    grace: Duration,
 }
 
 struct App {
@@ -617,14 +574,14 @@ impl App {
     fn force_pending(&mut self) {
         let now = Instant::now();
         let mut forced = None;
-        self.pending.retain(|p| match kill::step(p.fd.exited(), now, p.force_at) {
+        self.pending.retain(|p| match kill::step(p.fd.exited(), now, p.since + p.grace) {
             Step::Gone => false,
             Step::Wait => true,
             Step::Force => {
                 match p.fd.signal(libc::SIGKILL) {
                     Ok(()) => {
                         eprintln!("tre-taskman: SIGKILL tiến trình {} ({}) vì không thoát sau SIGTERM", p.name, p.pid);
-                        forced = Some(kill::forced(&p.name, p.pid));
+                        forced = Some(kill::forced(&p.name, p.pid, p.grace));
                     }
                     Err(e) => eprintln!("tre-taskman: không SIGKILL được {} ({}): {e}", p.name, p.pid),
                 }
@@ -703,7 +660,7 @@ impl App {
                 Ok(fd) => {
                     eprintln!("tre-taskman: dừng Waydroid: SIGTERM phiên {} ({})", t.name, t.pid);
                     if let Some(fd) = fd {
-                        self.pending.push(Pending { fd, pid: t.pid, name: t.name.clone(), force_at: now + kill::WAYDROID_GRACE });
+                        self.pending.push(Pending { fd, pid: t.pid, name: t.name.clone(), since: now, grace: kill::WAYDROID_GRACE });
                     }
                     self.status.set(kill::stopping_waydroid(&t), Tone::Info, now);
                     return;
@@ -758,7 +715,7 @@ impl App {
             Ok(fd) => {
                 eprintln!("tre-taskman: SIGTERM tiến trình {name} ({pid})");
                 if let Some(fd) = fd {
-                    self.pending.push(Pending { fd, pid, name: name.to_string(), force_at: now + kill::FORCE_AFTER });
+                    self.pending.push(Pending { fd, pid, name: name.to_string(), since: now, grace: kill::FORCE_AFTER });
                 }
             }
             Err(errno) => {
@@ -775,7 +732,7 @@ impl App {
             if let Ok(fd) = send_term(k.pid, k.start) {
                 ended += 1;
                 if let Some(fd) = fd {
-                    self.pending.push(Pending { fd, pid: k.pid, name: k.name.clone(), force_at: now + kill::FORCE_AFTER });
+                    self.pending.push(Pending { fd, pid: k.pid, name: k.name.clone(), since: now, grace: kill::FORCE_AFTER });
                 }
             }
         }

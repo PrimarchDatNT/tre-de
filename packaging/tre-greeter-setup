@@ -288,7 +288,13 @@ undo() {
     previous=$(read_previous)
     if [ -e "$config.tre-backup" ]; then mv -f "$config.tre-backup" "$config"; fi
     if [ -e "$pam.tre-backup" ]; then mv -f "$pam.tre-backup" "$pam"; fi
-    if [ -e "$debian_dm_file.tre-backup" ]; then mv -f "$debian_dm_file.tre-backup" "$debian_dm_file"; fi
+    # Tệp không còn ghi greetd: sau đó máy đã đổi màn hình đăng nhập (dpkg-reconfigure), bản cũ hết đúng.
+    if [ -e "$debian_dm_file.tre-backup" ]; then
+        case $(cat "$debian_dm_file" 2>/dev/null) in
+            "" | */greetd) mv -f "$debian_dm_file.tre-backup" "$debian_dm_file" ;;
+            *) rm -f "$debian_dm_file.tre-backup" ;;
+        esac
+    fi
     dm=$(current_dm || true)
     case "$previous" in
         greetd.service)

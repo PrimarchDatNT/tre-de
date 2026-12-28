@@ -209,6 +209,35 @@ struct Drm {
     prev: Vec<DrmFd>,
 }
 
+/// Lượt dò fd: mỗi lần đọc dò tối đa [`DRM_SCANS`] tiến trình theo thứ tự pid (thứ tự của /proc), lần sau
+/// dò tiếp từ chỗ dừng. Lần nào cũng dò từ pid nhỏ nhất thì đủ khoảng DRM_SCANS × 5 tiến trình tới hạn
+/// dò lại là pid lớn hơn không bao giờ tới lượt.
+#[derive(Default)]
+struct ScanTurn {
+    /// pid dò gần nhất trong vòng này.
+    after: i32,
+    left: usize,
+}
+
+impl ScanTurn {
+    /// Vào một lần đọc. Lần trước còn dư lượt là đã đi hết danh sách: vòng mới từ đầu.
+    fn begin(&mut self) {
+        if self.left > 0 {
+            self.after = 0;
+        }
+        self.left = DRM_SCANS;
+    }
+
+    /// `pid` (đã tới hạn dò) có được dò trong lần đọc này không.
+    fn take(&mut self, pid: i32) -> bool {
+        if self.left == 0 || pid <= self.after {
+            return false;
+        }
+        (self.after, self.left) = (pid, self.left - 1);
+        true
+    }
+}
+
 /// Các fd của `pid` trỏ vào /dev/dri (client DRM).
 fn drm_fds(pid: i32) -> Vec<u32> {
     let Ok(dir) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { return Vec::new() };
@@ -237,6 +266,7 @@ pub struct Sampler {
     ticks: HashMap<Key, u64>,
     io: HashMap<Key, (u64, u64)>,
     drm: HashMap<Key, Drm>,
+    scans: ScanTurn,
     /// Thông tin của luồng đọc dòng lệnh, theo tiến trình: (comm lúc hỏi, kết quả khi xong). Mỗi tiến
     /// trình chỉ hỏi một lần.
     infos: HashMap<Key, (String, Option<Info>)>,
@@ -268,6 +298,7 @@ impl Sampler {
             ticks: HashMap::new(),
             io: HashMap::new(),
             drm: HashMap::new(),
+            scans: ScanTurn::default(),
             infos: HashMap::new(),
             ask,
             got,
@@ -285,6 +316,7 @@ impl Sampler {
         self.ticks.clear();
         self.io.clear();
         self.drm.clear();
+        self.scans = ScanTurn::default();
     }
 
     /// Tên người dùng của `uid` ("root", "datnt"; không có trong /etc/passwd thì "uid 10057").
@@ -400,7 +432,7 @@ impl Sampler {
         let mut io = HashMap::new();
         let mut drm = HashMap::new();
         let mut infos = HashMap::new();
-        let mut scans = DRM_SCANS;
+        self.scans.begin();
         let mut clients: HashSet<(String, u64)> = HashSet::new();
         let mut apps_kb = None::<u64>;
         let dt_ns = dt.map(|d| (d * 1e9) as u64);
@@ -440,10 +472,9 @@ impl Sampler {
             let mut gpu = None;
             if mine {
                 let mut d = self.drm.remove(&key).unwrap_or_default();
-                if scans > 0 && d.scanned.is_none_or(|t| now.duration_since(t) >= DRM_RESCAN) {
+                if d.scanned.is_none_or(|t| now.duration_since(t) >= DRM_RESCAN) && self.scans.take(st.pid) {
                     d.fds = drm_fds(st.pid);
                     d.scanned = Some(now);
-                    scans -= 1;
                 }
                 gpu = self.drm_use(st.pid, &mut d, dt_ns, &mut clients, &mut apps_kb);
                 if d.scanned.is_some() {
@@ -508,6 +539,32 @@ impl Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 400 tiến trình, đọc mỗi giây: ai cũng tới lượt dò, không giây nào dò quá số cho phép.
+    #[test]
+    fn every_process_gets_its_gpu_scan() {
+        let mut turn = ScanTurn::default();
+        let mut scanned: HashMap<i32, u64> = HashMap::new();
+        for second in 0..30 {
+            turn.begin();
+            let due: Vec<i32> = (1..=400).filter(|p| scanned.get(p).is_none_or(|at| second - at >= DRM_RESCAN.as_secs())).collect();
+            let done: Vec<i32> = due.into_iter().filter(|&p| turn.take(p)).collect();
+            assert!(done.len() <= DRM_SCANS);
+            scanned.extend(done.into_iter().map(|p| (p, second)));
+        }
+        assert_eq!(scanned.len(), 400);
+        assert!(scanned.values().all(|&at| at >= 18), "có tiến trình hơn 11 giây chưa dò lại");
+    }
+
+    /// Mở lại cửa sổ (bản chạy chờ đọc thử trước đó đã dùng hết lượt): dò lại từ pid nhỏ nhất.
+    #[test]
+    fn reset_starts_the_gpu_scan_over() {
+        let mut s = Sampler::new(4);
+        s.scans = ScanTurn { after: 500, left: 0 };
+        s.reset();
+        s.scans.begin();
+        assert!(s.scans.take(1));
+    }
 
     /// Đọc máy đang chạy test: phải ra số cả máy, thấy chính tiến trình test với chủ là mình.
     #[test]

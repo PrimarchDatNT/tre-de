@@ -83,7 +83,7 @@ fn main() {
         // Bản xem trước không cần quyền nào của file capability (setcap trong PKGBUILD): bỏ hết
         // trước khi nạp font (có thể chạy `fc-match`) và ghi file.
         #[cfg(target_os = "linux")]
-        if let Err(e) = app::keep_caps(&[]) {
+        if let Err(e) = platform::caps::keep(&[]) {
             eprintln!("tre-taskman: không bỏ được capability ({e})");
         }
         preview(&path, width, height, scale, &state);

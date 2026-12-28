@@ -136,7 +136,11 @@ pub fn detach(who: &str) -> bool {
 
 /// Luồng ghi: chép từng đoạn trong pipe vào file. Chờ ổ đĩa (balance_dirty_pages, journal của ext4)
 /// là việc của riêng luồng này.
+///
+/// Mở trước khi chương trình bỏ quyền của nó, mà quyền là của từng luồng: tự bỏ ở đây. CAP_IPC_LOCK giữ
+/// lại, vì sau mlockall(MCL_FUTURE) thiếu nó thì luồng này không xin thêm bộ nhớ được.
 fn copy(read: RawFd, file: RawFd) {
+    let _ = crate::caps::keep(&[crate::memlock::CAP_IPC_LOCK]);
     let mut buf = vec![0u8; 64 * 1024];
     let busy = &PIPE.get().expect("PIPE đặt trước khi chạy luồng ghi").busy;
     loop {
@@ -271,6 +275,42 @@ mod tests {
         // Tiến trình con thấy fd 2 là chính file log, không phải pipe.
         assert!(text.contains(&path.display().to_string()), "{text}");
         assert!(!text.contains("pipe:["), "{text}");
+    }
+
+    /// Chạy lại chính test này trong user namespace riêng, nơi nó có đủ mọi quyền: luồng ghi chỉ còn
+    /// CAP_IPC_LOCK, luồng chính không mất gì.
+    #[test]
+    fn the_writer_keeps_no_other_capability() {
+        const TEST: &str = "logpipe::tests::the_writer_keeps_no_other_capability";
+        if std::env::var_os("TRE_LOGPIPE_TEST").is_some() {
+            assert!(detach("test"));
+            std::thread::sleep(Duration::from_millis(100));
+            for t in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
+                let read = |f: &str| std::fs::read_to_string(t.path().join(f)).unwrap();
+                let status = read("status");
+                eprintln!("{} {}", read("comm").trim(), status.lines().find_map(|l| l.strip_prefix("CapPrm:\t")).unwrap());
+            }
+            std::process::exit(0);
+        }
+        if !std::process::Command::new("unshare").args(["-Ur", "true"]).status().is_ok_and(|s| s.success()) {
+            return; // máy không cho mở user namespace
+        }
+        let path = std::env::temp_dir().join(format!("tre-logpipe-caps-{}.log", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        let status = std::process::Command::new("unshare")
+            .arg("-Ur")
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+            .env("TRE_LOGPIPE_TEST", &path)
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .status()
+            .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(status.success(), "{text}");
+        assert!(text.contains("test:log 0000000000004000\n"), "{text}");
+        assert!(text.lines().filter(|l| l.ends_with("0000000000004000")).count() == 1, "{text}");
     }
 
     #[test]

@@ -245,7 +245,7 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    /// Tìm ổ đĩa, GPU, đọc danh sách người dùng và tạo luồng đọc dòng lệnh. Gọi trước khi khoá bộ nhớ.
+    /// Tìm GPU, đọc danh sách người dùng và tạo luồng đọc dòng lệnh. Gọi trước khi khoá bộ nhớ.
     pub fn new(page_kb: u64) -> Self {
         let (ask, got) = spawn_info_reader();
         let (gpu_driver, gpu_files) = find_gpu();
@@ -260,7 +260,7 @@ impl Sampler {
             cpu_total_delta: 0,
             cores: Vec::new(),
             vm: None,
-            disks: find_disks(),
+            disks: Vec::new(),
             disk_prev: Vec::new(),
             gpu_driver,
             gpu_files,
@@ -334,6 +334,8 @@ impl Sampler {
         }
         self.vm = vm;
 
+        // Tìm lại mỗi lần (~0,03 ms, chỉ đọc sysfs): bản chạy chờ sống cả phiên, ổ USB cắm lúc nào cũng phải thấy.
+        self.disks = find_disks();
         let names: Vec<String> = self.disks.iter().map(|d| d.0.clone()).collect();
         let disks = text(&mut self.buf, "/proc/diskstats").map(|t| sys::parse_diskstats(t, &names)).unwrap_or_default();
         if let Some(dt) = dt {
@@ -520,8 +522,10 @@ mod tests {
         assert_eq!(mine.proc.uids.map(|u| u.0), Some(s.my_uid));
         assert!(mine.proc.note.is_empty(), "của mình, không phải script: không có chữ phụ");
         std::thread::sleep(Duration::from_millis(50));
+        s.disks.clear(); // ổ cắm sau khi chương trình mở: danh sách cũ chưa có nó
         let (second, rows) = s.sample();
         assert!(second.cpu.is_some() && second.swap_io.is_some());
+        assert_eq!(second.disks.len(), find_disks().len());
         assert!(rows.iter().find(|r| r.proc.pid == me).is_some_and(|r| r.io.is_some()), "/proc/self/io của mình đọc được");
     }
 

@@ -94,6 +94,7 @@ impl Bar {
         let apps: HashSet<&str> = self.state.windows.iter().map(|w| w.app_id.as_str()).collect();
         self.tab_icon_asked.retain(|id, _| apps.contains(id.as_str()));
         self.tab_icons.retain(|id, _| apps.contains(id.as_str()));
+        self.tab_icon_misses.retain(|id| apps.contains(id.as_str()));
         // lúc bar vừa mở, danh sách app đầu tiên còn đang đọc: xong nó tự tìm lại biểu tượng
         if retry && !self.app_icon_names.is_empty() {
             self.reload_apps();

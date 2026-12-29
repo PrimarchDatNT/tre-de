@@ -189,7 +189,7 @@ Chỉ đọc khi cửa sổ đang mở (bản chạy chờ không tốn gì). Đ
 (số đổi) 5,6 ms, rê chuột qua một dòng 0,8 ms; đọc /proc ~9 ms mỗi giây (66 tiến trình). Desktop: vẽ cả 4,8 ms,
 mỗi giây 1,9 ms; cả cửa sổ tốn 2,1% một lõi khi mở (0.70.3: 1,2%), 0 khi ẩn (`kwin_wayland --virtual`).
 
-### Buffer GPU của app ở lại trong RAM
+### Buffer GPU của app và của TRE ở lại trong RAM
 
 Máy thiếu RAM thì driver i915 đẩy buffer GPU của app (dmabuf, mỗi cái 10–64 MB) ra zram, và lần dựng cảnh sau
 chính luồng vẽ của compositor phải nạp lại chúng trong lệnh vẽ (30–300 ms mỗi buffer). Từ 0.72.1 các buffer app
@@ -200,6 +200,14 @@ giây không bị đẩy ra, còn lại ưu tiên buffer gửi gần nhất. App
 compositor có quyền `cap_ipc_lock`; session.log ghi đang bật (trần bao nhiêu) hay vì sao tắt. `TRE_NO_GPU_HOLD=1`
 để tắt.
 
+Từ 0.74.0 buffer của chính compositor (khung màn hình, texture, vùng nhớ riêng của Mesa) cũng được giữ, tối đa một
+nửa trần trên. Compositor rảnh vài giây lúc thiếu RAM thì i915 đẩy cả chúng ra swap: vết ghi 29-12-2026 có những lệnh
+vẽ mất 12–32 ms chỉ để nạp lại khung màn hình 6 MB và vài vùng 2 MB. Mesa không cho biết nó đang có buffer nào, nên
+tiến trình phụ cầm một bản sao fd card của compositor và cứ 2 giây hỏi kernel từng số handle GEM, giữ cái mới, trả
+cái đã đóng. Một lượt quét 220 buffer mất 1–2 ms ở tiến trình phụ; quét dày gấp 40 lần, cả lúc ép RAM, vẫn không làm
+lệnh GEM của luồng khác chậm đi. Buffer app (compositor ghi tên `tre-app` lên dma-buf trước khi nhập) không tính vào
+phần này.
+
 Việc giữ nằm ở tiến trình phụ `tre-gpu-hold` (chính binary `tre`, compositor gửi fd cho nó qua socket): trang
 đang map tính vào bộ nhớ của tiến trình map, nên nếu nằm trong `tre` thì hết RAM kernel dễ chọn tắt compositor,
 mất cả phiên. Tắt `tre-gpu-hold` (hay bị kernel tắt) vô hại: 30 giây sau compositor mở lại. Tên tiến trình khác
@@ -208,7 +216,7 @@ mất cả phiên. Tắt `tre-gpu-hold` (hay bị kernel tắt) vô hại: 30 gi
 Không phủ được:
 - bộ nhớ GPU riêng của app (texture, bộ đệm trong app): app phải nạp lại nó trong lúc đang giữ khoá buffer thì
   compositor vẫn phải chờ;
-- vùng 2 MB riêng của Mesa trong compositor;
+- buffer compositor vừa tạo chưa tới 2 giây;
 - amdgpu và xe: buffer của chúng không nằm ở bộ nhớ mà `mlock` giữ được.
 
 ### Thanh bar không chờ ổ đĩa

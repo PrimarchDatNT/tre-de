@@ -40,7 +40,7 @@ crates/
                  luồng input)
                  và `winit` (chạy lồng), đều cài trait `Backend`
     services/    chương trình con (`Children`), IPC cho thanh bar, D-Bus chụp màn hình cho Spectacle,
-                 tiến trình phụ `tre-gpu-hold` giữ buffer GPU của app trong RAM
+                 tiến trình phụ `tre-gpu-hold` giữ buffer GPU của app và của TRE trong RAM
     app/         dựng tất cả lại: tham số dòng lệnh, chương trình của phiên, `--stats`
   bar/         Thanh bar (`tre-bar`): client layer-shell, tự vẽ bằng CPU.
     model/       dữ liệu và luật thuần: trạng thái máy, khay, trình phát nhạc, app, lịch, thiết bị

@@ -1,10 +1,12 @@
 //! Giữ buffer GPU (dmabuf) app đang dùng để vẽ trong RAM. Buffer nào, bao nhiêu: `domain::gpu_hold`; GPU
 //! nào giữ được: `backend::udev::gpu_hold`. Map và `mlock` làm ở tiến trình phụ `tre-gpu-hold` ([`helper`]),
-//! compositor chỉ tra bảng và gửi fd cho nó. `TRE_NO_GPU_HOLD=1` để tắt.
+//! compositor chỉ tra bảng và gửi fd cho nó; buffer của chính compositor thì nó tự tìm ([`own`]).
+//! `TRE_NO_GPU_HOLD=1` để tắt.
 //!
 //! Tiến trình phụ chết (hết RAM, người dùng tắt) thì socket báo, 30 giây sau mở lại và giữ lại từ đầu.
 
 pub mod helper;
+mod own;
 
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -24,6 +26,13 @@ use crate::state::LoopData;
 /// Tiến trình phụ chết thì chờ chừng này mới mở lại, để một lỗi lặp lại không mở dồn dập.
 const RESPAWN: Duration = Duration::from_secs(30);
 
+/// Trần số byte buffer app được giữ trên máy này; buffer của chính compositor thêm tối đa một nửa số đó.
+fn limit() -> u64 {
+    // SAFETY: sysconf chỉ đọc thông số của máy.
+    let (pages, page) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+    budget(pages.max(0) as u64 * page.max(0) as u64)
+}
+
 /// Cặp socket SEQPACKET: (đầu của compositor, không chặn; đầu làm stdin của tiến trình phụ).
 fn socket_pair() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0; 2];
@@ -40,14 +49,16 @@ fn socket_pair() -> io::Result<(OwnedFd, OwnedFd)> {
     }
 }
 
+/// Giá trị của dòng `field` trong fdinfo của dma-buf `fd`.
+fn fdinfo(fd: BorrowedFd, field: &str) -> Option<String> {
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())).ok()?;
+    info.lines().find_map(|l| Some(l.strip_prefix(field)?.strip_prefix(':')?.trim().to_owned()))
+}
+
 /// Số byte của một buffer, `None` nếu không phải toàn bộ do i915 cấp (chỉ khi đó map vào mới chắc là chính
 /// các trang của nó).
 fn i915_bytes(fds: &[BorrowedFd]) -> Option<u64> {
-    let from_i915 = |fd: &BorrowedFd| {
-        let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())).unwrap_or_default();
-        info.lines().any(|l| l.strip_prefix("exp_name:").is_some_and(|name| name.trim() == "i915"))
-    };
-    fds.iter().all(from_i915).then(|| helper::planes(fds).iter().map(|p| p.1 as u64).sum())
+    fds.iter().all(|&fd| fdinfo(fd, "exp_name").as_deref() == Some("i915")).then(|| helper::planes(fds).iter().map(|p| p.len as u64).sum())
 }
 
 /// Bảng buffer cùng đường tới tiến trình phụ, chưa dính vòng sự kiện (test được).
@@ -111,30 +122,32 @@ impl Core {
 pub struct GpuHold {
     core: Core,
     loop_handle: LoopHandle<'static, LoopData>,
+    /// Fd card của compositor, gửi cho mỗi tiến trình phụ mới.
+    card: OwnedFd,
     /// Lần quét đã hẹn và lúc nó chạy.
     timer: Option<(RegistrationToken, Instant)>,
 }
 
 impl GpuHold {
-    /// `check`: GPU dựng cảnh giữ được không. Không bật được thì ghi log vì sao và trả `None`.
-    pub fn start(check: Result<(), String>, loop_handle: LoopHandle<'static, LoopData>, launcher: &mut dyn ProcessLauncher) -> Option<Self> {
+    /// `card`: fd của GPU dựng cảnh, hay vì sao GPU đó không giữ được. Không bật được thì ghi log và trả `None`.
+    pub fn start(card: Result<OwnedFd, String>, loop_handle: LoopHandle<'static, LoopData>, launcher: &mut dyn ProcessLauncher) -> Option<Self> {
         let off = std::env::var_os("TRE_NO_GPU_HOLD").is_some_and(|v| !v.is_empty() && v != "0");
-        let check = if off { Err("TRE_NO_GPU_HOLD".into()) } else { check };
+        let card = if off { Err("TRE_NO_GPU_HOLD".into()) } else { card };
         // Tiến trình phụ cùng file chạy nên cùng quyền: thiếu thì nó mở ra chỉ để thoát, 30 giây một lần.
-        let check = check.and_then(|()| if platform::memlock::can_lock_all() { Ok(()) } else { Err("thiếu quyền CAP_IPC_LOCK".into()) });
-        if let Err(why) = check {
-            eprintln!("Không giữ buffer GPU của app trong RAM: {why}.");
-            return None;
-        }
-        // SAFETY: sysconf chỉ đọc thông số của máy.
-        let (pages, page) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
-        let limit = budget(pages.max(0) as u64 * page.max(0) as u64);
-        eprintln!("Giữ buffer GPU của app trong RAM: tối đa {} MB (tiến trình tre-gpu-hold).", limit >> 20);
-        let mut hold = GpuHold { core: Core::new(limit), loop_handle, timer: None };
+        let card = card.and_then(|card| if platform::memlock::can_lock_all() { Ok(card) } else { Err("thiếu quyền CAP_IPC_LOCK".into()) });
+        let card = card.map_err(|why| eprintln!("Không giữ buffer GPU trong RAM: {why}.")).ok()?;
+        let limit = limit();
+        eprintln!("Giữ buffer GPU trong RAM: của app tối đa {} MB, của TRE {} MB (tiến trình tre-gpu-hold).", limit >> 20, limit >> 21);
+        let mut hold = GpuHold { core: Core::new(limit), loop_handle, card, timer: None };
         if !hold.spawn(launcher) {
             hold.respawn_later();
         }
         Some(hold)
+    }
+
+    /// Compositor sắp nhập `dmabuf` của app.
+    pub fn importing(&self, dmabuf: &Dmabuf) {
+        dmabuf.handles().for_each(own::mark_app);
     }
 
     /// App gửi một khung nằm trong `dmabuf`.
@@ -184,6 +197,9 @@ impl GpuHold {
         });
         match watched {
             Ok(link) => {
+                if let Err(e) = helper::send_card(link.as_fd(), self.card.as_fd()) {
+                    eprintln!("Không gửi được card cho tre-gpu-hold ({e}): chỉ giữ buffer của app.");
+                }
                 self.core.link = Some(link);
                 true
             }
@@ -278,7 +294,7 @@ mod tests {
                     msgs.push((id, true));
                 }
                 Some(Msg::Release { id }) => msgs.push((id, false)),
-                None => break,
+                Some(Msg::Card(_)) | None => break,
             }
         }
         msgs.sort();
@@ -288,7 +304,7 @@ mod tests {
     /// Core nhận mọi buffer (memfd không phải của i915), đã nối với một đầu socket.
     fn core_with(buffers: &[Dmabuf]) -> (Core, OwnedFd, Instant) {
         let mut core = Core::new(1 << 20);
-        core.size_of = |fds| Some(helper::planes(fds).iter().map(|p| p.1 as u64).sum());
+        core.size_of = |fds| Some(helper::planes(fds).iter().map(|p| p.len as u64).sum());
         let (ours, child) = pair();
         core.link = Some(ours);
         let now = Instant::now();
@@ -352,9 +368,9 @@ mod tests {
         assert_eq!(res, 0, "ioctl {request:#x}: {}", io::Error::last_os_error());
     }
 
-    /// Một buffer i915 `len` byte xuất thành dma-buf, mọi trang đã ghi qua mmap của dma-buf (không qua
-    /// mmap_offset của driver: trang driver đang ghim thì không đẩy ra được).
-    fn i915_dmabuf(gpu: &std::fs::File, len: usize) -> OwnedFd {
+    /// Một buffer i915 `len` byte xuất thành dma-buf (kèm số handle), mọi trang đã ghi qua mmap của dma-buf (không
+    /// qua mmap_offset của driver: trang driver đang ghim thì không đẩy ra được).
+    fn i915_dmabuf(gpu: &std::fs::File, len: usize) -> (OwnedFd, u32) {
         // struct drm_i915_gem_create { u64 size; u32 handle; u32 pad; }
         let mut create = [len as u64, 0];
         ioctl(gpu, 0xC010_645B, &mut create);
@@ -375,7 +391,7 @@ mod tests {
                 *w = x;
             }
             libc::munmap(at, len);
-            fd
+            (fd, create[1] as u32)
         }
     }
 
@@ -412,31 +428,44 @@ mod tests {
         let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap();
         let cgroup = cgroup.trim().strip_prefix("0::").expect("cần cgroup v2");
         assert!(cgroup.rsplit('/').next().is_some_and(|n| n.starts_with("run-") && n.ends_with(".scope")), "chạy bằng systemd-run --scope, không phải trong {cgroup}");
-        let gpu = std::fs::File::options().read(true).write(true).open("/dev/dri/renderD128").unwrap();
-        let (fd, loose) = (i915_dmabuf(&gpu, LEN), i915_dmabuf(&gpu, LEN));
+        let open = || std::fs::File::options().read(true).write(true).open("/dev/dri/renderD128").unwrap();
+        let (app, tre) = (open(), open());
+        let ((fd, _), (loose, _), (own, own_handle)) = (i915_dmabuf(&app, LEN), i915_dmabuf(&app, LEN), i915_dmabuf(&tre, LEN));
         let held = fd.try_clone().unwrap();
         let buffer = dmabuf(fd);
 
         let mut core = Core::new(1 << 30);
         let (ours, child) = pair();
+        // Compositor nhập buffer của app: tiến trình phụ thấy nó trên card, phải bỏ qua.
+        buffer.handles().for_each(own::mark_app);
+        // struct drm_prime_handle, PRIME_FD_TO_HANDLE.
+        ioctl(&tre, 0xC00C_642E, &mut [0, 0, held.as_raw_fd()]);
+        // Buffer của chính compositor: chỉ gửi card, tiến trình phụ tự tìm.
+        helper::send_card(ours.as_fd(), tre.as_fd()).unwrap();
         core.link = Some(ours);
-        let mut holder = Holder::new(Map::all);
+        let mut holder = Holder::new(Map::all, 1 << 30);
+        assert!(holder.step(child.as_fd()));
+        assert_eq!(locked_kb(), LEN as u64 >> 10, "chỉ giữ buffer của compositor");
         let now = Instant::now();
         assert!(core.committed(&buffer, now), "buffer i915 phải được nhận");
         core.sweep(now + LATER);
         assert!(holder.step(child.as_fd()));
-        assert_eq!((holder.held.len(), locked_kb()), (1, LEN as u64 >> 10), "giữ được");
+        assert_eq!((holder.held.len(), locked_kb()), (1, (2 * LEN as u64) >> 10), "giữ được");
 
         // EAGAIN (không đòi đủ số đã xin) là bình thường.
         let reclaim = std::fs::write(format!("/sys/fs/cgroup{cgroup}/memory.reclaim"), "20M swappiness=200");
-        let (kept, lost) = (resident(&held, LEN), resident(&loose, LEN));
-        println!("reclaim: {reclaim:?}; được giữ còn {}/{} trang, không giữ còn {}/{}", kept.0, kept.1, lost.0, lost.1);
-        assert_eq!(kept.0, kept.1, "buffer được giữ phải còn đủ trang");
+        let (kept, own_kept, lost) = (resident(&held, LEN), resident(&own, LEN), resident(&loose, LEN));
+        println!("reclaim: {reclaim:?}; còn trong RAM: của app {kept:?}, của compositor {own_kept:?}, không giữ {lost:?} (trang, tổng)");
+        assert_eq!((kept.0, own_kept.0), (kept.1, own_kept.1), "buffer được giữ phải còn đủ trang");
         assert!(lost.0 < lost.1, "buffer không giữ phải mất trang, không thì lần thử không chứng minh gì");
 
         drop(buffer);
         core.sweep(now + LATER);
         assert!(holder.step(child.as_fd()));
-        assert_eq!((holder.held.len(), locked_kb()), (0, 0), "trả rồi thì vùng map phải gỡ");
+        assert_eq!((holder.held.len(), locked_kb()), (0, LEN as u64 >> 10), "app trả thì vùng map phải gỡ");
+        // struct drm_gem_close { u32 handle; u32 pad; }
+        ioctl(&tre, 0x4008_6409, &mut [own_handle, 0]);
+        assert!(holder.step(child.as_fd()), "tự thức để quét");
+        assert_eq!(locked_kb(), 0, "compositor đóng buffer thì lần quét sau phải gỡ");
     }
 }

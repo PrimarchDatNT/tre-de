@@ -15,6 +15,9 @@ impl DmabufHandler for Comp {
     }
 
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
+        if let Some(hold) = &self.gpu_hold {
+            hold.importing(&dmabuf);
+        }
         if self.backend.import_dmabuf(&dmabuf) {
             let _ = notifier.successful::<Comp>();
         } else {

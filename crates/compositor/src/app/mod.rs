@@ -67,8 +67,8 @@ pub fn run() -> Result<(), Error> {
     let session_lock = if hardware && normal { session_target::SessionLock::take() } else { None };
     if hardware && normal {
         crate::services::swapless::enable();
-        if let Some(check) = data.state.backend.gpu_hold_check() {
-            data.state.gpu_hold = crate::services::gpu_hold::GpuHold::start(check, event_loop.handle(), &mut *data.state.launcher);
+        if let Some(card) = data.state.backend.gpu_hold_card() {
+            data.state.gpu_hold = crate::services::gpu_hold::GpuHold::start(card, event_loop.handle(), &mut *data.state.launcher);
         }
     }
     if normal {

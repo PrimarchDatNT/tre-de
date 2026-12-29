@@ -17,6 +17,7 @@ mod watchdog;
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -125,8 +126,9 @@ impl Backend for Udev {
         ok
     }
 
-    fn gpu_hold_check(&self) -> Option<Result<(), String>> {
-        Some(gpu_hold::check(self.render_node.dev_id()))
+    fn gpu_hold_card(&self) -> Option<Result<OwnedFd, String>> {
+        let card = || self.manager.device().device_fd().as_fd().try_clone_to_owned().map_err(|e| e.to_string());
+        Some(gpu_hold::check(self.render_node.dev_id()).and_then(|()| card()))
     }
 
     fn queue_import(&mut self, surface: &WlSurface, shown: bool) {

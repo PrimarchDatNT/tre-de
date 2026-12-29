@@ -239,7 +239,7 @@ pub struct Comp {
     pub pending_autostart: Option<Autostart>,
     /// Trình quản lý tiến trình chạy chờ sẵn (Ctrl+Shift+Esc).
     pub taskman: crate::services::taskman::Taskman,
-    /// Giữ buffer GPU của app trong RAM (`None`: chạy lồng, GPU không hợp hay bị tắt).
+    /// Giữ buffer GPU của app và của TRE trong RAM (`None`: chạy lồng, GPU không hợp hay bị tắt).
     pub gpu_hold: Option<crate::services::gpu_hold::GpuHold>,
     /// Cách xếp điểm con của màn hình đầu tiên (`backend::udev::connectors`).
     pub screen_subpixels: Option<Subpixels>,

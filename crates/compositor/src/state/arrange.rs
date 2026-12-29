@@ -299,8 +299,11 @@ impl Comp {
         self.arrange();
     }
 
-    /// Chuyển cửa sổ sang desktop `to`.
+    /// Chuyển cửa sổ sang desktop `to`; cửa sổ không theo desktop nào thì để yên.
     pub fn move_window(&mut self, id: WinId, to: Desk) {
+        if self.ignores_desks(id) {
+            return;
+        }
         let usable = self.usable_rect();
         self.desks.move_to(id, to, usable);
     }

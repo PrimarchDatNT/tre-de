@@ -76,8 +76,6 @@ pub struct Desks<W = Window> {
     pub popups: Floating,
     /// Bàn phím đang ở lớp nổi (cửa sổ nổi trên cùng) chứ không ở cửa sổ của desktop.
     popup_focus: bool,
-    /// Cửa sổ người dùng đã đưa từ lớp nổi vào hẳn một desktop: không tự cho nổi lại.
-    pinned_down: HashSet<WinId>,
     /// Cửa sổ app xin toàn màn hình (xdg-shell fullscreen).
     fullscreen: HashSet<WinId>,
     /// Cửa sổ xin phóng to trước khi được xếp (app nhớ lần trước đang phóng to: Android Studio,
@@ -118,7 +116,6 @@ impl<W> Desks<W> {
             floating: Floating::new(),
             popups: Floating::new(),
             popup_focus: false,
-            pinned_down: HashSet::new(),
             fullscreen: HashSet::new(),
             maximize_on_place: HashSet::new(),
             zoom: false,
@@ -431,7 +428,6 @@ impl<W> Desks<W> {
         self.exiled.remove(&id);
         self.popups.remove(id);
         self.popups.forget(id);
-        self.pinned_down.remove(&id);
         self.fullscreen.remove(&id);
         self.maximize_on_place.remove(&id);
         self.switcher.forget(id);
@@ -449,7 +445,7 @@ impl<W> Desks<W> {
 
     /// Đưa cửa sổ lên lớp nổi (hiện trên mọi desktop) và chọn nó. Trả về `false` nếu nó đã ở đó.
     pub fn make_popup(&mut self, id: WinId) -> bool {
-        if self.popups.contains(id) || self.pinned_down.contains(&id) || !self.windows.contains_key(&id) {
+        if self.popups.contains(id) || !self.windows.contains_key(&id) {
             return false;
         }
         self.take(id);
@@ -611,7 +607,7 @@ impl<W> Desks<W> {
 
     /// Chuyển cửa sổ sang desktop `to` của màn hình chính (cửa sổ ở lớp nổi thì thôi nổi, vào hẳn
     /// desktop đó; cửa sổ của màn hình phụ sang Desktop 3 thì giữ trạng thái và vị trí tương đối).
-    /// Trả về `false` nếu nó đã ở đó.
+    /// Trả về `false` nếu nó đã ở đó. Cửa sổ phải nổi thì đừng gọi (`Comp::ignores_desks`).
     pub fn move_to(&mut self, id: WinId, to: Desk, usable: Rectangle32) -> bool {
         if let Some(name) = self.side_of(id).map(str::to_string) {
             let from = self.side_area(&name).unwrap_or(self.main_area);
@@ -633,7 +629,6 @@ impl<W> Desks<W> {
         }
         if self.popups.remove(id) {
             self.popups.forget(id);
-            self.pinned_down.insert(id);
             self.insert(id, to, usable, false);
             self.popup_focus = false;
             return true;
@@ -1030,11 +1025,11 @@ mod tests {
         assert_eq!(d.remove_with_parent(dialog, Some(app)), Some("hộp thoại"));
         assert_eq!(d.focused(), Some(app), "đóng hộp thoại thì về app của nó");
         assert!(d.window(dialog).is_none());
-        // Kéo một cửa sổ nổi vào hẳn desktop thì nó không tự nổi lại.
+        // Cửa sổ không còn phải nổi (app đã cho đổi cỡ) thì vào hẳn desktop được.
         let tool = d.add("tool");
         d.make_popup(tool);
         assert!(d.move_to(tool, Desk::Two, rect(x, y, w, h)));
-        assert!(!d.make_popup(tool));
+        assert_eq!((d.is_popup(tool), d.desk_of(tool)), (false, Some(Desk::Two)));
     }
 
     #[test]

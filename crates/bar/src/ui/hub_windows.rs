@@ -52,8 +52,8 @@ pub enum Group {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Win {
     pub id: u64,
-    /// Desktop đang chứa nó; 0 khi ở màn hình phụ.
-    pub desk: u8,
+    /// Các desktop chuyển nó sang được.
+    pub moves: Vec<u8>,
     pub app_id: String,
     pub name: String,
     pub title: String,
@@ -110,7 +110,7 @@ pub fn items(state: &ipc::State, names: &HashMap<String, String>, query: &str) -
             out.extend(header.take());
             out.push(Item::Window(Win {
                 id: w.id,
-                desk: if w.screen.is_none() { w.desk } else { 0 },
+                moves: w.moves(),
                 app_id: w.app_id.clone(),
                 name,
                 title: w.title.clone(),
@@ -243,7 +243,7 @@ pub enum Part {
 pub struct Row {
     y: f32,
     id: u64,
-    desk: u8,
+    moves: Vec<u8>,
     name: String,
     title: String,
     minimized: bool,
@@ -280,7 +280,7 @@ pub fn compose(items: &[Item], list: &List, icons: &HashMap<String, Option<Icon>
             Item::Window(w) => Part::Row(Row {
                 y,
                 id: w.id,
-                desk: w.desk,
+                moves: w.moves.clone(),
                 name: w.name.clone(),
                 title: w.title.clone(),
                 minimized: w.minimized,
@@ -324,11 +324,10 @@ pub fn draw_part(fonts: &mut Fonts, p: &mut NodePainter<WinHit>, part: &Part) {
 
 fn draw_row(fonts: &mut Fonts, p: &mut NodePainter<WinHit>, row: &Row) {
     let r = &mut fonts.regular;
-    let Row { y, id, desk, ref name, ref title, minimized, focused, ref icon, selected } = *row;
+    let Row { y, id, ref moves, ref name, ref title, minimized, focused, ref icon, selected } = *row;
     let (hit, close) = (WinHit::Row(id), WinHit::Close(id));
     let on_close = p.hovered(close);
-    let others = || (1..=3u8).filter(move |d| *d != desk);
-    let on_move = others().find(|d| p.hovered(WinHit::Move(id, *d)));
+    let on_move = moves.iter().copied().find(|d| p.hovered(WinHit::Move(id, *d)));
     let hover = p.hovered(hit) || on_close || on_move.is_some();
     if selected {
         p.round_rect(ROW_X, y + 2.0, ROW_W, ROW_H - 4.0, 8.0, SELECTED);
@@ -355,7 +354,7 @@ fn draw_row(fonts: &mut Fonts, p: &mut NodePainter<WinHit>, row: &Row) {
         // Thêm trước vùng của dòng: nút × và các nút số được ưu tiên.
         p.region(bx, cy - CLOSE_D / 2.0, CLOSE_D, CLOSE_D, close);
         end = bx;
-        for d in others().collect::<Vec<_>>().into_iter().rev() {
+        for &d in moves.iter().rev() {
             end -= MOVE_W + MOVE_GAP;
             let on = on_move == Some(d);
             p.round_rect(end, cy - MOVE_W / 2.0, MOVE_W, MOVE_W, 6.0, if on { HOVER } else { RAISE });
@@ -382,7 +381,7 @@ mod tests {
     use ui_kit::retained::{Frame, PixelRect};
 
     fn win(id: u64, desk: u8, title: &str, app_id: &str, screen: Option<&str>) -> ipc::WindowInfo {
-        ipc::WindowInfo { id, title: title.into(), app_id: app_id.into(), desk, minimized: false, pid: None, screen: screen.map(Into::into) }
+        ipc::WindowInfo { id, title: title.into(), app_id: app_id.into(), desk, minimized: false, floating: false, pid: None, screen: screen.map(Into::into) }
     }
 
     fn state(windows: Vec<ipc::WindowInfo>) -> ipc::State {
@@ -482,11 +481,13 @@ mod tests {
         assert_eq!(count(0), count(40));
     }
 
-    /// Rê tới dòng nào thì dòng đó có nút sang các desktop khác desktop đang chứa nó; màn hình phụ thì cả ba.
+    /// Rê tới dòng nào thì dòng đó có nút sang các desktop khác desktop đang chứa nó; màn hình phụ thì cả ba; cửa sổ nổi
+    /// (tre-taskman) không theo desktop nào nên không có.
     #[test]
     fn hovered_row_offers_the_other_desktops() {
         let Some(mut fonts) = Fonts::load() else { return };
-        let s = state(vec![win(1, 2, "a", "foot", None), win(2, 0, "b", "vlc", Some("HDMI-A-1"))]);
+        let floating = ipc::WindowInfo { floating: true, ..win(3, 2, "c", "tre-taskman", None) };
+        let s = state(vec![win(1, 2, "a", "foot", None), win(2, 0, "b", "vlc", Some("HDMI-A-1")), floating]);
         let all = items(&s, &HashMap::new(), "");
         let mut moves = |hover: Option<WinHit>| -> Vec<WinHit> {
             let nodes = compose(&all, &List::default(), &HashMap::new(), false, false, 500.0);
@@ -499,6 +500,7 @@ mod tests {
         assert_eq!(moves(Some(WinHit::Row(1))), [WinHit::Move(1, 1), WinHit::Move(1, 3)]);
         assert_eq!(moves(Some(WinHit::Move(1, 3))), [WinHit::Move(1, 1), WinHit::Move(1, 3)], "rê trên nút thì nút không biến mất");
         assert_eq!(moves(Some(WinHit::Row(2))), [1, 2, 3].map(|d| WinHit::Move(2, d)));
+        assert_eq!(moves(Some(WinHit::Row(3))), []);
     }
 
     #[test]

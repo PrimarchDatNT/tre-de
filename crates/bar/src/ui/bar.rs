@@ -839,6 +839,7 @@ pub fn sample_state() -> State {
         app_id: app_id.into(),
         desk,
         minimized: false,
+        floating: false,
         pid: Some(1200 + id as u32 * 37),
         screen: None,
     };
@@ -927,7 +928,7 @@ mod tests {
     }
 
     fn win(id: u64, desk: u8, screen: Option<&str>) -> WindowInfo {
-        WindowInfo { id, title: String::new(), app_id: format!("app{id}"), desk, minimized: false, pid: None, screen: screen.map(Into::into) }
+        WindowInfo { id, title: String::new(), app_id: format!("app{id}"), desk, minimized: false, floating: false, pid: None, screen: screen.map(Into::into) }
     }
 
     #[test]

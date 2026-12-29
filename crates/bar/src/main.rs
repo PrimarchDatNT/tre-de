@@ -46,7 +46,7 @@ fn preview(path: &str, width: u32, scale: f32, desk: u8, desktop_tabs: ipc::Desk
     let apps = ["firefox", "org.kde.konsole", "org.kde.dolphin", "slack", "code", "org.kde.kate"];
     for i in 0..extra_windows {
         let app_id = apps[i % apps.len()].to_string();
-        state.windows.push(ipc::WindowInfo { id: 100 + i as u64, title: format!("Cửa sổ {i}"), app_id, desk, minimized: false, pid: Some(4000 + i as u32), screen: None });
+        state.windows.push(ipc::WindowInfo { id: 100 + i as u64, title: format!("Cửa sổ {i}"), app_id, desk, minimized: false, floating: false, pid: Some(4000 + i as u32), screen: None });
     }
     state.focused = focus.or_else(|| state.current().last().map(|w| w.id));
     let sys = model::system::sample();

@@ -319,7 +319,7 @@ impl Comp {
                 })
                 .unwrap_or_default();
             let minimized = self.desks.float_of(id).is_some_and(|f| f.is_minimized(id));
-            WindowInfo { id, title, app_id, desk, minimized, pid, screen: None }
+            WindowInfo { id, title, app_id, desk, minimized, floating: self.ignores_desks(id), pid, screen: None }
         };
         let mut windows: Vec<WindowInfo> = self.desks.tabs.list().iter().map(|&id| info(id, 1)).collect();
         windows.extend(self.desks.tree.windows().into_iter().map(|id| info(id, 2)));

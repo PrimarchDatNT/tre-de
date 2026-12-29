@@ -82,5 +82,6 @@ Hộp thoại (cửa sổ có cửa sổ cha) và cửa sổ không đổi cỡ 
 cùng tre-perf, không thành tab hay ô mà nổi lên trên, hiện trên cả ba desktop, luôn ở trên cửa sổ của desktop.
 Hộp thoại mở ở giữa cửa sổ cha. Cửa sổ nổi có thanh tiêu đề, kéo, đổi cỡ, xếp nửa màn hình… như ở Desktop 3;
 trên thanh bar nó có tab ở desktop đang xem (thu nhỏ rồi thì bấm tab để hiện lại). Bấm vào cửa sổ của desktop
-thì bàn phím về cửa sổ đó, cửa sổ nổi vẫn hiện. Muốn đưa một cửa sổ nổi vào hẳn một desktop: `Super+Shift+1` /
-`2` / `3`. session.log ghi mỗi lần một cửa sổ được cho nổi và vì sao.
+thì bàn phím về cửa sổ đó, cửa sổ nổi vẫn hiện. Cửa sổ nổi không theo desktop nào: `Super+Shift+1` / `2` / `3`, `Super+M` không
+đụng tới nó, menu tab và bảng gộp không có nút chuyển desktop cho nó (app cho đổi cỡ trở lại thì chuyển được như thường).
+session.log ghi mỗi lần một cửa sổ được cho nổi và vì sao.

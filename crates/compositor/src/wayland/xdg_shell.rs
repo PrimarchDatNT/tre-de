@@ -264,10 +264,18 @@ delegate_xdg_shell!(Comp);
 
 
 impl Comp {
+    /// Cửa sổ không theo desktop nào: đang nổi và vẫn còn lý do để nổi. Làm tab hay ô thì nó bị kéo phủ kín
+    /// chỗ đó mà app không vẽ theo được.
+    pub fn ignores_desks(&self, id: WinId) -> bool {
+        self.desks.is_popup(id) && self.desks.window(id).and_then(|w| w.toplevel()).is_some_and(|t| popup_reason(t).is_some())
+    }
+
     /// Cửa sổ đã xếp vào desktop mà giờ mới thành hộp thoại (có cửa sổ cha, hay cỡ cố định): đưa
     /// lên lớp nổi. `configured`: app đã nhận configure đầu, cần báo lại cỡ.
     fn float_if_dialog(&mut self, id: WinId, toplevel: &ToplevelSurface, configured: bool) {
         if self.desks.is_popup(id) {
+            // App vừa khoá hay thôi khoá cỡ: bar đổi nút chuyển desktop theo (không có gì đổi thì không gửi).
+            self.broadcast();
             return;
         }
         let Some(why) = popup_reason(toplevel) else { return };
@@ -398,23 +406,26 @@ fn popup_reason(toplevel: &ToplevelSurface) -> Option<&'static str> {
     if toplevel.parent().is_some() {
         return Some("hộp thoại");
     }
-    let (min, max, listed) = with_states(toplevel.wl_surface(), |states| {
-        let listed = states.data_map.get::<XdgToplevelSurfaceData>().is_some_and(|d| {
-            d.lock().expect("khoá dữ liệu toplevel").app_id.as_deref().is_some_and(|a| FLOATING_APPS.contains(&a))
-        });
+    let app_id = crate::state::surface::toplevel_app_id(toplevel);
+    let (min, max) = with_states(toplevel.wl_surface(), |states| {
         let mut guard = states.cached_state.get::<SurfaceCachedState>();
         let data = guard.current();
-        (data.min_size, data.max_size, listed)
+        (data.min_size, data.max_size)
     });
-    if listed {
+    tool_reason(&app_id, (min.w, min.h), (max.w, max.h))
+}
+
+/// [`popup_reason`] của cửa sổ không có cửa sổ cha, theo cỡ tối thiểu và tối đa app đang đặt.
+fn tool_reason(app_id: &str, min: (i32, i32), max: (i32, i32)) -> Option<&'static str> {
+    if FLOATING_APPS.contains(&app_id) {
         return Some("công cụ của TRE");
     }
-    (min.w > 0 && min.h > 0 && min == max).then_some("cỡ cố định")
+    (min.0 > 0 && min.1 > 0 && min == max).then_some("cỡ cố định")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::keeps_initial_fullscreen;
+    use super::{keeps_initial_fullscreen, tool_reason};
 
     #[test]
     fn screen_sized_x11_window_with_a_frame_is_not_fullscreen() {
@@ -422,5 +433,14 @@ mod tests {
         assert!(keeps_initial_fullscreen(true, false), "game X11 cũ: cửa sổ không viền phủ kín màn hình");
         assert!(keeps_initial_fullscreen(false, true), "app Wayland xin toàn màn hình từ đầu");
         assert!(keeps_initial_fullscreen(false, false));
+    }
+
+    /// App mở màn đăng nhập ở cỡ cố định rồi cho đổi cỡ: lúc đó mới đưa được vào desktop.
+    #[test]
+    fn a_window_ignores_desktops_only_while_its_size_is_fixed() {
+        assert!(tool_reason("tre-taskman", (980, 660), (980, 660)).is_some());
+        assert!(tool_reason("app", (400, 600), (0, 0)).is_none(), "đã cho đổi cỡ");
+        assert!(tool_reason("app", (0, 0), (0, 0)).is_none(), "không đặt cỡ");
+        assert!(tool_reason("tre-perf", (680, 520), (0, 0)).is_some(), "luôn nổi dù đổi cỡ được");
     }
 }

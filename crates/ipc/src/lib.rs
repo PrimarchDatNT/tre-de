@@ -103,6 +103,10 @@ pub struct WindowInfo {
     /// Cửa sổ tự do (Desktop 3) đang thu nhỏ: bar vẽ mờ, bấm tab để hiện lại.
     #[serde(default)]
     pub minimized: bool,
+    /// Cửa sổ không theo desktop nào (hộp thoại, tre-taskman, JetBrains Toolbox…): nổi trên mọi desktop,
+    /// không chuyển desktop được; `desk` là desktop đang xem.
+    #[serde(default)]
+    pub floating: bool,
     /// Tiến trình của app (theo kết nối Wayland; app X11 thì là của xwayland-satellite).
     #[serde(default)]
     pub pid: Option<u32>,
@@ -110,6 +114,13 @@ pub struct WindowInfo {
     /// `desk` là 0. `None`: cửa sổ của một desktop trên màn hình chính.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<String>,
+}
+
+impl WindowInfo {
+    /// Các desktop chuyển cửa sổ sang được: trừ desktop đang chứa nó; cửa sổ nổi thì không có.
+    pub fn moves(&self) -> Vec<u8> {
+        (1..=3).filter(|d| !self.floating && *d != self.desk).collect()
+    }
 }
 
 impl State {
@@ -664,10 +675,10 @@ mod tests {
         let s = State {
             desk: 2,
             windows: vec![
-                WindowInfo { id: 1, title: "Nguyễn – foot".into(), app_id: "foot".into(), desk: 2, minimized: false, pid: Some(42), screen: None },
-                WindowInfo { id: 2, title: "Ghi chú".into(), app_id: "notes".into(), desk: 1, minimized: false, pid: None, screen: None },
-                WindowInfo { id: 3, title: "Tệp".into(), app_id: "nautilus".into(), desk: 3, minimized: true, pid: None, screen: None },
-                WindowInfo { id: 4, title: "Phim".into(), app_id: "mpv".into(), desk: 0, minimized: false, pid: None, screen: Some("HDMI-A-1".into()) },
+                WindowInfo { id: 1, title: "Nguyễn – foot".into(), app_id: "foot".into(), desk: 2, minimized: false, floating: false, pid: Some(42), screen: None },
+                WindowInfo { id: 2, title: "Ghi chú".into(), app_id: "notes".into(), desk: 1, minimized: false, floating: false, pid: None, screen: None },
+                WindowInfo { id: 3, title: "Tệp".into(), app_id: "nautilus".into(), desk: 3, minimized: true, floating: true, pid: None, screen: None },
+                WindowInfo { id: 4, title: "Phim".into(), app_id: "mpv".into(), desk: 0, minimized: false, floating: false, pid: None, screen: Some("HDMI-A-1".into()) },
             ],
             focused: Some(1),
             ..Default::default()
@@ -704,7 +715,7 @@ mod tests {
     #[test]
     fn side_screen_windows() {
         // Cửa sổ của desktop không ghi `screen`: dòng gửi bar cũ giữ nguyên như trước.
-        let main = WindowInfo { id: 1, title: "t".into(), app_id: "a".into(), desk: 2, minimized: false, pid: None, screen: None };
+        let main = WindowInfo { id: 1, title: "t".into(), app_id: "a".into(), desk: 2, minimized: false, floating: false, pid: None, screen: None };
         assert!(!encode(&main).contains("screen"));
         let side = WindowInfo { desk: 0, screen: Some("HDMI-A-1".into()), ..main.clone() };
         assert!(encode(&side).contains("\"screen\":\"HDMI-A-1\""));

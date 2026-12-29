@@ -44,16 +44,19 @@ pub(super) fn tab_menu(c: &mut Nodes, extra: &Extra, ui: &Ui) -> f32 {
     line_at(c, PAD_M, y, MENU_WIDTH - 2.0 * PAD_M);
     y += 6.0;
     // Chuyển sang desktop khác (cửa sổ màn hình phụ có `desk` 0: cả ba desktop của màn hình chính);
-    // thu nhỏ (chỉ cửa sổ tự do: Desktop 3 và màn hình phụ).
-    for desk in (1..=3u8).filter(|d| *d != win.desk) {
+    // thu nhỏ (chỉ cửa sổ tự do: Desktop 3, màn hình phụ, lớp nổi).
+    let top = y;
+    for desk in win.moves() {
         y = row_node(c, y, desk_icon(desk), format!("Move to Desktop {desk}"), TabAction::MoveTo(desk), FG);
     }
     if minimizable(win) {
         y = row_node(c, y, lucide::MINUS, "Minimize".into(), TabAction::Minimize, FG);
     }
-    y += 2.0;
-    line_at(c, PAD_M, y, MENU_WIDTH - 2.0 * PAD_M);
-    y += 6.0;
+    if y > top {
+        y += 2.0;
+        line_at(c, PAD_M, y, MENU_WIDTH - 2.0 * PAD_M);
+        y += 6.0;
+    }
     y = row_node(c, y, lucide::X, "Close".into(), TabAction::Close, RED);
     let same = extra.state.windows.iter().filter(|w| w.app_id == win.app_id).count();
     if same > 1 {
@@ -96,9 +99,9 @@ pub(super) fn head(p: &mut PanelPainter, r: &mut Renderer, b: &mut Renderer, h: 
     }
 }
 
-/// Cửa sổ tự do (Desktop 3 hay màn hình phụ) đang hiện thì thu nhỏ được.
+/// Cửa sổ tự do (Desktop 3, màn hình phụ, lớp nổi) đang hiện thì thu nhỏ được.
 fn minimizable(win: &ipc::WindowInfo) -> bool {
-    (win.desk == 3 || win.screen.is_some()) && !win.minimized
+    (win.desk == 3 || win.screen.is_some() || win.floating) && !win.minimized
 }
 
 /// Một mục ở hàng `y`: biểu tượng và chữ; rê chuột thì tô nền (mục đóng thì chữ đỏ).
@@ -144,6 +147,7 @@ mod tests {
             app_id: "a".into(),
             desk,
             minimized,
+            floating: false,
             pid: None,
             screen: screen.map(Into::into),
         };
@@ -151,5 +155,6 @@ mod tests {
         assert!(minimizable(&w(0, Some("HDMI-A-1"), false)));
         assert!(!minimizable(&w(0, Some("HDMI-A-1"), true)), "đã thu nhỏ");
         assert!(!minimizable(&w(1, None, false)) && !minimizable(&w(2, None, false)));
+        assert!(minimizable(&ipc::WindowInfo { floating: true, ..w(1, None, false) }), "lớp nổi");
     }
 }

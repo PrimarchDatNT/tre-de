@@ -44,6 +44,10 @@ install -Dm755 packaging/tre-greeter-setup "$pkgdir/usr/bin/tre-greeter-setup"
 install -Dm755 packaging/tre-greeter-session "$pkgdir/usr/lib/tre/greeter-session"
 install -Dm755 packaging/tre-login-shell "$pkgdir/usr/lib/tre/login-shell"
 install -Dm755 packaging/tre-session "$pkgdir/usr/bin/tre-session"
+# App của CachyOS mở terminal bằng tre-term, chỉ trong phiên TRE (docs/session.md, mục Terminal).
+install -Dm755 packaging/xdg-terminal-exec "$pkgdir/usr/lib/tre/bin/xdg-terminal-exec"
+install -d "$pkgdir/usr/lib/tre/cachyos"
+ln -s /usr/bin/tre-term "$pkgdir/usr/lib/tre/cachyos/alacritty"
 install -Dm644 packaging/tre.desktop "$pkgdir/usr/share/wayland-sessions/tre.desktop"
 # Biểu tượng TRE (Icon=tre): bản màu và bản một màu để theme tự tô.
 install -Dm644 packaging/icons/tre.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/tre.svg"

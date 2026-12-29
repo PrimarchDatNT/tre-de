@@ -61,6 +61,14 @@ export GTK_USE_PORTAL=1
 # XDG_CONFIG_DIRS. Compositor chuyển biến này (cùng QT_QPA_PLATFORMTHEME) cho các dịch vụ D-Bus.
 export XDG_CONFIG_DIRS="${XDG_CONFIG_HOME:-$HOME/.config}/kdedefaults:${XDG_CONFIG_DIRS:-/etc/xdg}"
 
+# App mở terminal qua GLib (khay Cachy-Update…) tìm `xdg-terminal-exec`: trong phiên TRE là tre-term.
+if command -v tre-term >/dev/null 2>&1; then
+    case $PATH in
+    /usr/lib/tre/bin:*) ;;
+    *) export PATH="/usr/lib/tre/bin:$PATH" ;;
+    esac
+fi
+
 # Trước 0.21.0 desktop tên là linux-distro: chuyển cấu hình (autostart, config) và trạng thái (lịch sử
 # clipboard, lượt mở app, Night Light, log) cũ sang thư mục tên mới, một lần.
 for base in "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_STATE_HOME:-$HOME/.local/state}"; do

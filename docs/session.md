@@ -51,6 +51,13 @@ mở konsole (Arch); trên Debian thì terminal mặc định của máy (`x-ter
 desktop đã cài (GNOME Terminal, Console, xfce4-terminal, konsole). Muốn terminal khác: `terminal =` trong
 [cấu hình](config.md).
 
+App tự mở terminal, chỉ trong phiên TRE và khi có tre-term (Plasma và desktop khác không đổi gì):
+
+- App dùng GLib, như khay và thông báo của Cachy-Update: tìm `xdg-terminal-exec` trong PATH. TRE có bản của mình ở
+  `/usr/lib/tre/bin`, đứng đầu PATH của phiên và của systemd --user; đăng xuất thì bỏ đúng thư mục đó khỏi PATH của systemd.
+- CachyOS Hello, Kernel Manager, Shelly: chạy thẳng `alacritty` nếu có. Mở từ menu hay tự khởi động thì chúng thấy
+  `/usr/lib/tre/cachyos/alacritty`, là tre-term. Alacritty mở từ menu vẫn là Alacritty.
+
 ## Chữ của app
 
 Chữ của TRE và của mọi app khử răng cưa cùng một kiểu (compositor `domain/font_settings.rs`,

@@ -1,0 +1,30 @@
+#!/bin/sh
+# xdg-terminal-exec [--dir=…] [--title=…] [--] [LỆNH [THAM_SỐ…]]: mở LỆNH trong tre-term, chỉ trong phiên TRE.
+# GLib (khay và thông báo của Cachy-Update, app GTK) tìm tên này trong PATH để chạy app `Terminal=true`, không có thì
+# mở konsole. Nằm ở /usr/lib/tre/bin, chỉ phiên TRE đưa vào PATH (packaging/tre-session, app/session_target.rs).
+
+if [ "$XDG_CURRENT_DESKTOP" != TRE ]; then
+    # Desktop khác lỡ còn PATH của phiên TRE vừa sập: chọn terminal theo đúng thứ tự của GLib.
+    PATH=$(printf ':%s:' "$PATH" | sed ':a;s|:/usr/lib/tre/bin:|:|;ta;s|^:||;s|:$||')
+    for t in xdg-terminal-exec 'ghostty -e' 'ptyxis --' 'kgx -e' 'gnome-terminal --' 'mate-terminal -x' \
+        'xfce4-terminal -x' 'tilix -e' 'konsole -e' 'rxvt -e' 'xterm -e'; do
+        # shellcheck disable=SC2086 # tách tham số có chủ ý
+        command -v "${t%% *}" >/dev/null && exec $t "$@"
+    done
+    echo "xdg-terminal-exec: không có terminal nào" >&2
+    exit 127
+fi
+
+dir=$PWD title=
+while [ $# -gt 0 ]; do
+    case $1 in
+    --dir=*) dir=${1#*=} ;;
+    --title=*) title=${1#*=} ;;
+    -e | --) shift; break ;;
+    -*) ;; # --app-id=, --hold…: tre-term không có
+    *) break ;;
+    esac
+    shift
+done
+[ $# -gt 0 ] && set -- -e "$@"
+exec tre-term -d "$dir" ${title:+-T "$title"} "$@"

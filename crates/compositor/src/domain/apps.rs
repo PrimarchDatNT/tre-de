@@ -79,15 +79,30 @@ pub fn terminal_command(cand: &str) -> Option<(String, Vec<String>)> {
 }
 
 /// Lệnh chạy một app từ menu ứng dụng: nếu là konsole thì thêm cờ ẩn thanh menu, thanh công cụ như
-/// `terminal_command` (lệnh khác giữ nguyên).
+/// `terminal_command` (lệnh khác: [`cachyos_command`]).
 pub fn launch_command(command: &str) -> String {
     let prog = command.split_whitespace().next().unwrap_or("");
     if prog.rsplit('/').next() != Some("konsole") {
-        return command.to_string();
+        return cachyos_command(command);
     }
     match terminal_command(command) {
         Some((prog, args)) => std::iter::once(prog).chain(args).collect::<Vec<_>>().join(" "),
         None => command.to_string(),
+    }
+}
+
+/// Thư mục có `alacritty` trỏ tới tre-term (`packaging/install-tree.sh`), chỉ app của CachyOS thấy trong PATH.
+const CACHYOS_BIN: &str = "/usr/lib/tre/cachyos";
+
+/// Lệnh (chạy qua `sh -c`) của app CachyOS: CachyOS Hello, Kernel Manager và Shelly không hỏi terminal mặc
+/// định mà lấy chương trình có trong PATH đầu tiên của một danh sách, `alacritty` đứng đầu; cho chúng thấy
+/// tre-term ở tên đó. App khác, kể cả Alacritty mở từ menu, giữ nguyên.
+pub fn cachyos_command(command: &str) -> String {
+    let ours = |word: &str| word.starts_with("cachyos-") || word.starts_with("shelly");
+    match command.split(|c: char| !c.is_alphanumeric() && !"-_.".contains(c)).any(ours) {
+        // `export`, không phải `PATH=… lệnh`: dòng trong ~/.config/tre/autostart có thể là `(sleep 5; app) &`.
+        true => format!("export PATH={CACHYOS_BIN}:\"$PATH\"; {command}"),
+        false => command.to_string(),
     }
 }
 
@@ -274,6 +289,19 @@ mod tests {
         assert_eq!(launch_command("konsole"), "konsole --hide-menubar --hide-toolbars");
         assert_eq!(launch_command("/usr/bin/konsole --workdir /tmp"), "/usr/bin/konsole --workdir /tmp --hide-menubar --hide-toolbars");
         assert_eq!(launch_command("dolphin --new-window"), "dolphin --new-window");
+    }
+
+    #[test]
+    fn cachyos_apps_find_tre_term_as_alacritty() {
+        for app in ["/usr/bin/cachyos-hello", "shelly-ui --page flatpak-install", "sh -c \"sleep 3 && cachyos-hello\""] {
+            assert_eq!(launch_command(app), format!("export PATH=/usr/lib/tre/cachyos:\"$PATH\"; {app}"));
+        }
+        // Dòng shell trong ~/.config/tre/autostart vẫn chạy được, PATH tới cả lệnh sau.
+        let sh = |line: &str| std::process::Command::new("sh").args(["-c", &cachyos_command(line)]).output().unwrap().stdout;
+        assert!(sh("(true; cachyos-khong-co; echo $PATH) 2>/dev/null").starts_with(b"/usr/lib/tre/cachyos:"));
+        for other in ["alacritty", "dolphin", "gwenview /home/a/cachyos.png", "tre-term -e htop"] {
+            assert_eq!(launch_command(other), other);
+        }
     }
 
     #[test]

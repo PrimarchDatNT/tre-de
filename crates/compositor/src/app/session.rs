@@ -49,7 +49,7 @@ pub fn autostart(spawner: &mut dyn Spawner, text: Option<&FontSettings>, x11_on_
         } else if run {
             want_polkit &= !is_polkit_agent(entry.program());
             eprintln!("Tự khởi động: {name}");
-            spawn(spawner, sh, &["-c", &entry.command()]);
+            spawn(spawner, sh, &["-c", &crate::domain::apps::cachyos_command(&entry.command())]);
         }
     }
     if want_fcitx {
@@ -62,7 +62,7 @@ pub fn autostart(spawner: &mut dyn Spawner, text: Option<&FontSettings>, x11_on_
     }
     let text = platform::xdg::app_config_dir().and_then(|d| std::fs::read_to_string(d.join("autostart")).ok());
     for line in text.iter().flat_map(|t| t.lines()).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        spawn(spawner, sh, &["-c", line]);
+        spawn(spawner, sh, &["-c", &crate::domain::apps::cachyos_command(line)]);
     }
 }
 

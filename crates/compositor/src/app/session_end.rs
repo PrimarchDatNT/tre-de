@@ -12,7 +12,7 @@
 //! 2. Bỏ các biến chỉ của TRE khỏi môi trường của systemd --user và D-Bus (`FREETYPE_PROPERTIES`,
 //!    `FONTCONFIG_FILE`, socket IPC). user manager còn sống thêm vài giây sau phiên cuối
 //!    (UserStopDelaySec) hay suốt khi còn phiên khác, nên phiên GNOME, XFCE mở ngay sau đó không thừa
-//!    hưởng thiết lập chữ của TRE. dbus-daemon không bỏ được biến, nên đặt giá trị trung tính.
+//!    hưởng thiết lập chữ và terminal (PATH) của TRE. dbus-daemon không bỏ được biến, nên đặt giá trị trung tính.
 //!
 //! Chỉ chạy cho phiên thật trên phần cứng (không phải màn hình đăng nhập, không chạy lồng).
 
@@ -75,6 +75,9 @@ fn clear_activation_env() {
     let names: Vec<&str> = vars.iter().map(|(k, _)| *k).collect();
     run("dbus-update-activation-environment", &neutral.iter().map(String::as_str).collect::<Vec<_>>());
     run("systemctl", &[&["--user", "unset-environment"][..], &names].concat());
+    if let Some(path) = user_env.as_deref().and_then(super::session_target::path_without_ours) {
+        run("systemctl", &["--user", "set-environment", &path]);
+    }
 }
 
 /// Chạy một lệnh ngắn, chờ tối đa 2 giây (bus đang đóng thì thôi).

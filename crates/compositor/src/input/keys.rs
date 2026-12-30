@@ -13,6 +13,8 @@ use crate::state::outputs::ScaleStep;
 pub enum Action {
     Desk(Desk),
     Terminal,
+    /// Mở trình quản lý tệp (tre-filemanager).
+    Files,
     /// Mở trình quản lý tiến trình (Ctrl+Shift+Esc): cửa sổ riêng, sống sót khi máy quá tải.
     Taskman,
     Close,
@@ -66,6 +68,7 @@ pub enum Action {
 /// | `Shift+4` | Chuyển cửa sổ đang chọn sang màn hình phụ; đang ở màn hình phụ thì về màn hình chính |
 /// | `V` | Mở / đóng lịch sử clipboard (như KDE) |
 /// | `Enter` | Mở terminal |
+/// | `E` | Mở trình quản lý tệp (tre-filemanager) |
 /// | `W` hoặc `Q` | Đóng cửa sổ đang chọn |
 /// | `M` | Chuyển cửa sổ sang desktop kế tiếp (1 → 2 → 3 → 1) |
 /// | Mũi tên | Desktop 1: tab trước/sau. Desktop 2: chuyển ô. Desktop 3: cửa sổ trước/sau |
@@ -127,6 +130,7 @@ fn binding(sym: Option<u32>, shift: bool, ctrl: bool) -> Option<Action> {
         keysyms::KEY_l if shift => Action::ScreenOff,
         keysyms::KEY_l => Action::Lock,
         keysyms::KEY_e if shift => Action::Quit,
+        keysyms::KEY_e => Action::Files,
         keysyms::KEY_s if shift => Action::Screenshot(&["-r"]),
         keysyms::KEY_Left if shift => Action::Shove(Direction::Left),
         keysyms::KEY_Right if shift => Action::Shove(Direction::Right),
@@ -236,6 +240,8 @@ mod tests {
         assert_eq!(classify(&ctrl_down, false), Some(Action::Resize(Direction::Down)));
         assert_eq!(classify(&KeyCombo { held: false, ..ctrl_down }, false), None, "Ctrl+mũi tên trong app");
         assert_eq!(classify(&key(keysyms::KEY_v), false), None, "V không kèm phím chính là của app");
+        assert_eq!(classify(&KeyCombo { held: true, ..key(keysyms::KEY_e) }, false), Some(Action::Files));
+        assert_eq!(classify(&KeyCombo { held: true, shift: true, ..key(keysyms::KEY_e) }, false), Some(Action::Quit), "Super+Shift+E vẫn là thoát phiên");
     }
 
     #[test]

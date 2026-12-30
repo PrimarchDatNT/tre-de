@@ -8,6 +8,7 @@
 | `Super+Shift+F` | Ẩn / hiện thanh bar ở cả ba desktop ([chế độ không thanh bar](bar.md#chế-độ-không-thanh-bar)) |
 | `Super+Space` | Không dùng: để cho bộ gõ (fcitx5 đổi tiếng Việt / tiếng Anh, như bên KDE) |
 | `Super+Enter` hoặc `Ctrl+Alt+T` | Mở terminal: tre-term ([Terminal](session.md#terminal)); không mở được thì konsole (`terminal =` trong cấu hình để chọn khác) |
+| `Super+E` | Mở trình quản lý tệp: tre-filemanager |
 | `Super+1` / `Super+2` / `Super+3` | Desktop 1 / 2 / 3; một viên nhỏ ghi desktop vừa sang hiện một giây |
 | `Super+Shift+1` / `2` / `3` | Chuyển cửa sổ đang chọn sang Desktop 1 / 2 / 3 |
 | `Super+Shift+4` | Chuyển cửa sổ đang chọn sang màn hình khác (khi cắm nhiều màn hình) |

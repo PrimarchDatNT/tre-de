@@ -118,6 +118,8 @@ impl Comp {
                 return;
             }
             Action::Terminal => spawn_terminal(&mut *self.launcher, self.config.terminal.as_deref()),
+            // Như bấm nó trong menu ứng dụng; app id là tên file .desktop.
+            Action::Files => self.launch_app("tre-filemanager", vec!["tre-filemanager".into()]),
             Action::Taskman => {
                 self.open_taskman();
                 return;

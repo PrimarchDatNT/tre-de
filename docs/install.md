@@ -23,6 +23,20 @@ cd tre-de/packaging/arch
 makepkg -si
 ```
 
+## Chữ ký của gói
+
+Gói do tác giả dựng có kèm tệp `.sig`, ký bằng khoá GPG `datnt-tre-de`
+(`4379A26D17BAB029FF4E9B2F73E7643CA4A742E1`, khoá công khai:
+[`packaging/arch/datnt-tre-de.asc`](../packaging/arch/datnt-tre-de.asc)). Để tệp `.sig` cạnh gói thì pacman
+kiểm chữ ký lúc cài, và báo lỗi nếu chưa tin khoá này. Thêm khoá một lần, chạy ở thư mục repo:
+
+```sh
+sudo pacman-key --add packaging/arch/datnt-tre-de.asc
+sudo pacman-key --lsign-key 4379A26D17BAB029FF4E9B2F73E7643CA4A742E1
+```
+
+Gói tải từ GitHub Actions và gói tự dựng bằng `makepkg` không có chữ ký, cài như thường.
+
 ## Từ bản cũ tên linux-distro-desktop (trước 0.21.0)
 
 Gói mới thay gói cũ (pacman hỏi gỡ gói cũ, chọn `y`). Lần đầu vào phiên TRE, `~/.config/linux-distro` và

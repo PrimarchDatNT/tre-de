@@ -113,9 +113,11 @@ pub fn command_app_id(command: &str) -> &str {
     while let Some(word) = words.next() {
         match word.rsplit('/').next().unwrap_or(word) {
             _ if word == "-u" => drop(words.next()), // env -u TÊN_BIẾN
-            _ if word.starts_with('-') || word.contains('=') => {}
+            _ if word.starts_with('-') || word.split_once('=').is_some_and(|(name, _)| !name.contains('/')) => {}
             "env" => {}
-            "flatpak" => return words.find(|w| !w.starts_with('-') && w.contains('.')).unwrap_or("flatpak"),
+            "flatpak" => {
+                return words.skip_while(|w| *w != "run").find(|w| !w.starts_with('-') && w.contains('.')).unwrap_or("flatpak");
+            }
             name => return name,
         }
     }
@@ -253,7 +255,8 @@ mod tests {
             ("QT_SCALE_FACTOR=1.5 Telegram", "Telegram"),
             ("flatpak run org.mozilla.firefox", "org.mozilla.firefox"),
             ("env A=1 /usr/bin/flatpak run --branch=stable --command=a.sh com.slack.Slack @@u @@", "com.slack.Slack"),
-            ("flatpak", "flatpak"),
+            ("flatpak update org.mozilla.firefox", "flatpak"),
+            ("/opt/k=v/app a.pdf", "app"),
             ("  ", ""),
         ] {
             assert_eq!(command_app_id(command), id, "{command}");

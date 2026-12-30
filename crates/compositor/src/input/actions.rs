@@ -228,7 +228,7 @@ impl Comp {
                 self.send_toggle(ipc::BarSurface::Clipboard);
                 return;
             }
-            // Như mở app từ menu. Lệnh không còn (file cấu hình vừa đổi) thì thôi.
+            // Như mở app từ menu.
             Action::Run(i) => {
                 if let Some(cmd) = self.keymap.command(i).map(str::to_owned) {
                     let program = program_name(cmd.split_whitespace().next().unwrap_or_default()).to_string();

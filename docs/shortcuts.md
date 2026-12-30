@@ -58,12 +58,14 @@ TRE còn báo bằng thông báo trên màn hình.
 - **Phím bổ trợ:** `Super`, `Ctrl` (hay `Control`), `Alt`, `Shift`; hoa thường, thứ tự tuỳ ý. `Super` là phím
   chính (chạy lồng thì là `Alt`). Phải khớp đúng: phím đặt cho `Super+B` không chạy khi bấm `Super+Alt+B`.
 - **Tên phím:** tên XKB (`b`, `4`, `F5`, `Print`, `Left`, `space`, `XF86Calculator`…), thêm `Enter` và `Esc`;
-  hoa thường như nhau. Ghi theo phím chưa giữ Shift (`Super+Shift+4`, không phải `dollar`). Dấu `=` viết là
-  `equal`, dấu `+` viết là `plus`.
+  hoa thường như nhau. Dấu `=` viết là `equal`. Ký hiệu phải giữ Shift mới gõ ra thì ghi cách nào cũng được:
+  `Super+plus` hay `Super+Shift+equal`. Phím số bên phải khi bật NumLock: `KP_1`…
 - **Việc:** một tên trong bảng dưới, `run <lệnh>`, hoặc `none`. Lệnh chạy qua `sh -c`; dấu `#` trong dòng là
   bắt đầu ghi chú.
 - Hai dòng cùng tổ hợp thì dòng sau thắng. Đặt một việc cho phím mới không bỏ phím cũ của nó: muốn bỏ thì
-  thêm dòng `none` cho phím cũ.
+  thêm dòng `none` cho phím cũ. Vài phím có sẵn chạy cả khi giữ thêm Shift hay Alt (`Super+Shift+M` như
+  `Super+M`): muốn bỏ hẳn thì thêm một dòng `none` cho mỗi tổ hợp.
+- `switch-window` đi xa hơn hai cửa sổ chỉ khi tổ hợp có `Super` hay `Alt` (giữ phím đó, bấm tiếp).
 
 | Tên | Việc | Phím có sẵn |
 |---|---|---|
@@ -100,4 +102,5 @@ Không đổi được:
 - `Super` bấm một mình (mở menu ứng dụng) chưa đổi được.
 - Lúc màn hình đang khoá và ở màn hình đăng nhập, phím tự đặt không chạy.
 
-File cấu hình là liên kết (dotfiles) thì sửa file đích không tự nạp: đăng nhập lại mới ăn.
+Phải đăng nhập lại mới ăn: file cấu hình là liên kết (dotfiles) mà sửa file đích; thư mục `~/.config/tre` bị
+đổi tên hay xoá rồi tạo lại; xoá hẳn file cấu hình (muốn bỏ phím tự đặt thì xoá các dòng `bind.`).

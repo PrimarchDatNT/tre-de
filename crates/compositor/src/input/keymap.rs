@@ -13,7 +13,8 @@ use crate::input::keys::{self, ACTIONS, Action, KeyCombo};
 /// Một tổ hợp phím, so khớp chính xác.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
 struct Chord {
-    /// Keysym Latin, không Shift.
+    /// Keysym Latin chưa giữ Shift; hoặc ký hiệu chỉ gõ ra được khi giữ Shift / bật NumLock (`plus`,
+    /// `KP_1`), khi đó `shift` là `false`.
     sym: u32,
     shift: bool,
     ctrl: bool,
@@ -70,15 +71,22 @@ impl Keymap {
     /// Như [`keys::classify`], phím tự đặt đi trước. Đang khoá (hay ở màn hình đăng nhập) thì phím tự
     /// đặt không bao giờ chạy.
     pub fn classify(&self, k: &KeyCombo, locked: bool) -> Option<Action> {
-        if !locked && let Some(sym) = k.latin {
-            let chord = Chord {
+        let bound = |sym, shift| {
+            self.binds.get(&Chord {
                 sym,
-                shift: k.shift,
+                shift,
                 ctrl: k.ctrl,
                 alt: k.alt,
                 held: k.held,
-            };
-            if let Some(action) = self.binds.get(&chord) {
+            })
+        };
+        if !locked {
+            // Theo phím trước, rồi theo ký hiệu: `Super+plus` là Super+Shift+= trên bàn phím US.
+            let by_key = k.latin.and_then(|latin| bound(latin, k.shift));
+            let by_symbol = (k.latin != Some(k.sym))
+                .then(|| bound(k.sym, false))
+                .flatten();
+            if let Some(action) = by_key.or(by_symbol) {
                 return *action;
             }
         }
@@ -310,7 +318,6 @@ mod tests {
                 ("CONTROL+super+ENTER", "zoom"),
                 ("shift+Super+esc", "lock"),
                 ("Super+equal", "files"),
-                ("Super+plus", "close"),
                 ("f5", "equalize"),
             ],
             Mod::Super,
@@ -340,13 +347,43 @@ mod tests {
             Some(Action::Files)
         );
         assert_eq!(
-            map.classify(&held(keysyms::KEY_plus), false),
-            Some(Action::Close)
-        );
-        assert_eq!(
             map.classify(&key(keysyms::KEY_F5), false),
             Some(Action::Equalize)
         );
+    }
+
+    #[test]
+    fn symbols_typed_with_shift_or_numlock_work_by_name() {
+        let map = keymap(
+            &[
+                ("Super+plus", "zoom"),
+                ("Super+KP_1", "lock"),
+                ("Super+F5", "close"),
+            ],
+            Mod::Super,
+        );
+        let press = |sym, latin, shift| {
+            map.classify(
+                &KeyCombo {
+                    sym,
+                    shift,
+                    ..held(latin)
+                },
+                false,
+            )
+        };
+        // Đúng thứ bàn phím US gửi: phím `=` khi giữ Shift, phím số khi bật NumLock.
+        assert_eq!(
+            press(keysyms::KEY_plus, keysyms::KEY_equal, true),
+            Some(Action::Zoom)
+        );
+        assert_eq!(press(keysyms::KEY_equal, keysyms::KEY_equal, false), None);
+        assert_eq!(
+            press(keysyms::KEY_KP_1, keysyms::KEY_KP_End, false),
+            Some(Action::Lock)
+        );
+        // Phím không đổi ký hiệu theo Shift thì vẫn phải khớp đúng Shift.
+        assert_eq!(press(keysyms::KEY_F5, keysyms::KEY_F5, true), None);
     }
 
     #[test]

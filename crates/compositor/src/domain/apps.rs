@@ -81,14 +81,14 @@ pub fn terminal_command(cand: &str) -> Option<(String, Vec<String>)> {
 /// Lệnh chạy một app từ menu ứng dụng: nếu là konsole thì thêm cờ ẩn thanh menu, thanh công cụ như
 /// `terminal_command` (lệnh khác: [`cachyos_command`]).
 pub fn launch_command(command: &str) -> String {
-    let prog = command.split_whitespace().next().unwrap_or("");
+    let command = command.trim_start();
+    let (prog, rest) = command.split_at(command.find(char::is_whitespace).unwrap_or(command.len()));
     if prog.rsplit('/').next() != Some("konsole") {
         return cachyos_command(command);
     }
-    match terminal_command(command) {
-        Some((prog, args)) => std::iter::once(prog).chain(args).collect::<Vec<_>>().join(" "),
-        None => command.to_string(),
-    }
+    // Cờ đứng ngay sau tên: sau `-e` chúng thành tham số của lệnh khác. Phần còn lại giữ nguyên (dấu nháy).
+    let added = terminal_command(command).map(|(_, args)| args[rest.split_whitespace().count()..].join(" ")).unwrap_or_default();
+    format!("{prog} {added}{rest}")
 }
 
 /// Thư mục có `alacritty` trỏ tới tre-term (`packaging/install-tree.sh`), chỉ app của CachyOS thấy trong PATH.
@@ -287,7 +287,9 @@ mod tests {
         assert!(terminal_command("   ").is_none());
         // Konsole mở từ menu ứng dụng (Exec=konsole) cũng được ẩn thanh; app khác giữ nguyên.
         assert_eq!(launch_command("konsole"), "konsole --hide-menubar --hide-toolbars");
-        assert_eq!(launch_command("/usr/bin/konsole --workdir /tmp"), "/usr/bin/konsole --workdir /tmp --hide-menubar --hide-toolbars");
+        assert_eq!(launch_command("/usr/bin/konsole --workdir /tmp"), "/usr/bin/konsole --hide-menubar --hide-toolbars --workdir /tmp");
+        let typed = launch_command("konsole -e sh -c 'echo  a'");
+        assert_eq!(typed, "konsole --hide-menubar --hide-toolbars -e sh -c 'echo  a'", "sau -e là tham số của lệnh khác; dấu nháy giữ nguyên");
         assert_eq!(launch_command("dolphin --new-window"), "dolphin --new-window");
     }
 

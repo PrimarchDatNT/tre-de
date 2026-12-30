@@ -2,13 +2,14 @@
 //! Bàn phím và chuột: phím tắt của compositor, bấm chuột để chọn cửa sổ, kéo cửa sổ tự do ở
 //! Desktop 3, còn lại gửi cho app.
 //!
-//! - `keys`: phím nào làm việc gì; `actions`: làm việc đó;
+//! - `keys`: phím nào làm việc gì; `keymap`: phím người dùng tự đặt; `actions`: làm việc đó;
 //! - `pointer`: chuột (khe giữa các ô, kéo cửa sổ); `grabs`: kéo / đổi cỡ cửa sổ tự do;
 //! - `media`: phím âm lượng, độ sáng, phát nhạc.
 
 pub mod actions;
 pub mod gestures;
 pub mod grabs;
+pub mod keymap;
 pub mod keys;
 pub mod media;
 pub mod pointer;
@@ -26,7 +27,7 @@ use platform::input::BTN_LEFT;
 
 
 use crate::domain::input::Mod;
-use crate::input::keys::{Action, KeyCombo, classify};
+use crate::input::keys::{Action, KeyCombo};
 use crate::state::Comp;
 
 impl Comp {
@@ -85,7 +86,7 @@ impl Comp {
                         }
                         let latin = handle.raw_latin_sym_or_raw_current_sym().map(|s| s.raw());
                         let combo = KeyCombo { sym, latin, shift: mods.shift, ctrl: mods.ctrl, alt: mods.alt, held };
-                        let action = classify(&combo, locked);
+                        let action = state.keymap.classify(&combo, locked);
                         // Màn hình đang tắt: phím vừa bấm chỉ bật lại màn hình (trừ phím âm lượng, phím
                         // nhạc), không gửi cho màn khoá.
                         if state.screens_off && crate::state::screen_power::key_wakes(action) {

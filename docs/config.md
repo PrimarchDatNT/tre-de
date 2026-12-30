@@ -2,7 +2,7 @@
 
 [← README](../README.md)
 
-Không bắt buộc. File `~/.config/tre/config`, đọc lúc vào phiên:
+Không bắt buộc. File `~/.config/tre/config`, đọc lúc vào phiên (riêng các dòng `bind.` ăn ngay khi lưu):
 
 ```text
 scale = 1.5              # tỉ lệ cho mọi màn hình; "auto" (mặc định) = tự đoán theo cỡ màn hình
@@ -25,7 +25,10 @@ bar = hidden                   # chế độ không thanh bar; shown (mặc đ�
 autostart-allow = org.gnome.Evolution-alarm-notify.desktop
                                # mục tự khởi động TRE bỏ qua mặc định mà vẫn muốn chạy (cách nhau bằng dấu
                                # cách): lịch nhắc của Evolution, light-locker, xiccd, pulseaudio (xem Phiên TRE)
+bind.Super+B = run brave       # phím tắt riêng, xem Đổi phím tắt
 ```
+
+Phím tắt tự đặt (`bind.…`): [Đổi phím tắt](shortcuts.md#đổi-phím-tắt).
 
 ## Màu nhấn
 

@@ -35,7 +35,7 @@ pub fn spawn_terminal(launcher: &mut dyn ProcessLauncher, configured: Option<&st
     launcher.run(Box::new(move |spawner| {
         let Some((_pid, _program)) = open_terminal(spawner, configured.as_deref(), &[]) else { return };
         #[cfg(target_os = "linux")]
-        crate::services::prefetch::notify(_pid, terminal_app_id(&_program));
+        crate::services::prefetch::notify(_pid, program_name(&_program));
     }));
 }
 
@@ -87,8 +87,8 @@ fn spawn_first_terminal(
     None
 }
 
-/// Tên gói đọc trước của terminal: tên chương trình, bỏ đường dẫn.
-fn terminal_app_id(program: &str) -> &str {
+/// Tên chương trình bỏ đường dẫn: tên gói đọc trước của terminal, app id của lệnh `run`.
+fn program_name(program: &str) -> &str {
     program.rsplit('/').next().unwrap_or(program)
 }
 
@@ -228,6 +228,13 @@ impl Comp {
                 self.send_toggle(ipc::BarSurface::Clipboard);
                 return;
             }
+            // Như mở app từ menu. Lệnh không còn (file cấu hình vừa đổi) thì thôi.
+            Action::Run(i) => {
+                if let Some(cmd) = self.keymap.command(i).map(str::to_owned) {
+                    let program = program_name(cmd.split_whitespace().next().unwrap_or_default()).to_string();
+                    self.launch_app(&cmd, vec![program]);
+                }
+            }
         }
         self.arrange();
     }
@@ -273,7 +280,7 @@ mod tests {
 
     #[test]
     fn terminal_prefetch_pack_is_named_after_the_program() {
-        assert_eq!(terminal_app_id("tre-term"), "tre-term");
-        assert_eq!(terminal_app_id("/usr/bin/foot"), "foot");
+        assert_eq!(program_name("tre-term"), "tre-term");
+        assert_eq!(program_name("/usr/bin/foot"), "foot");
     }
 }

@@ -15,6 +15,8 @@
 //! desktop-tabs = strip     # kiểu ba tab chọn desktop: classic, strip, slices, edge; đổi được ở cùng trang với màu nhấn
 //! bar = hidden             # thanh bar: shown (mặc định) hay hidden (cửa sổ dùng hết màn hình); đổi bằng Super+Shift+F
 //! autostart-allow = org.gnome.Evolution-alarm-notify.desktop   # chạy cả mục tự khởi động TRE bỏ qua mặc định
+//! bind.Super+B = run brave       # phím tắt riêng; việc là tên có sẵn, `run <lệnh>` hay `none` (xem
+//! bind.Super+M = none            # `input::keymap`); ăn ngay khi lưu, các khoá khác đọc lúc vào phiên
 //! ```
 //!
 //! Module này không phụ thuộc Smithay nên test chạy được trên mọi máy (`cargo test -p compositor`).
@@ -58,6 +60,17 @@ pub struct Config {
     /// Mục tự khởi động (tên tệp `.desktop`) vẫn chạy dù TRE bỏ qua chúng mặc định
     /// (`app::session::SKIPPED_AUTOSTART`).
     pub autostart_allow: Vec<String>,
+    /// Các dòng `bind.`, theo thứ tự trong file. Ở đây chỉ gom lại: tên phím cần xkb, xem
+    /// `input::keymap`.
+    pub binds: Vec<Bind>,
+}
+
+/// Một dòng `bind.<keys> = <action>`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bind {
+    pub line: usize,
+    pub keys: String,
+    pub action: String,
 }
 
 impl Default for Config {
@@ -76,6 +89,7 @@ impl Default for Config {
             desktop_tabs: ipc::DesktopTabs::Classic,
             bar_hidden: false,
             autostart_allow: Vec::new(),
+            binds: Vec::new(),
         }
     }
 }
@@ -242,6 +256,10 @@ impl Config {
                 "accent" => ui_kit::palette::parse_hex(value)
                     .map(|rgb| c.accent = Some(rgb))
                     .ok_or_else(|| format!("dòng {}: accent phải là mã màu dạng 3daee9 (không viết dấu #)", n + 1)),
+                _ if key.starts_with("bind.") => {
+                    c.binds.push(Bind { line: n + 1, keys: key["bind.".len()..].trim().to_string(), action: value.to_string() });
+                    Ok(())
+                }
                 "desktop-tabs" => ipc::DesktopTabs::from_name(value)
                     .map(|style| c.desktop_tabs = style)
                     .ok_or_else(|| format!("dòng {}: desktop-tabs phải là classic, strip, slices hoặc edge", n + 1)),
@@ -489,6 +507,14 @@ mod tests {
         assert_eq!(Config::parse("night-light = 19:00-06:00\n").0.night_light.as_deref(), Some("19:00-06:00"));
         assert_eq!(Config::parse("night-light = sun\n").0.night_light.as_deref(), Some("sun"));
         assert_eq!(Config::parse("night-light = tối\n").1.len(), 1, "sai dạng thì báo");
+    }
+
+    #[test]
+    fn bind_lines_are_only_collected() {
+        let (c, w) = Config::parse("bind.Super+B = run brave --new-window  # ghi chú\nbind.Super+M=none\n");
+        assert!(w.is_empty(), "{w:?}");
+        let bind = |line, keys: &str, action: &str| Bind { line, keys: keys.into(), action: action.into() };
+        assert_eq!(c.binds, [bind(1, "Super+B", "run brave --new-window"), bind(2, "Super+M", "none")]);
     }
 
     #[test]

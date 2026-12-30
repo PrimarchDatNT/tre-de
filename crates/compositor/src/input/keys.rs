@@ -57,7 +57,56 @@ pub enum Action {
     Clipboard,
     /// Chụp màn hình: chạy Spectacle với các tham số này (xem `services::screenshot`).
     Screenshot(&'static [&'static str]),
+    /// Chạy lệnh của một dòng `bind.… = run …` (chỉ số trong `input::keymap::Keymap`).
+    Run(usize),
 }
+
+/// Tên việc dùng trong `bind.` của file cấu hình. Thêm việc người dùng gọi được thì thêm ở đây và ở
+/// bảng trong docs/shortcuts.md.
+pub const ACTIONS: &[(&str, Action)] = &[
+    ("desk-1", Action::Desk(Desk::One)),
+    ("desk-2", Action::Desk(Desk::Two)),
+    ("desk-3", Action::Desk(Desk::Three)),
+    ("move-to-desk-1", Action::MoveTo(Desk::One)),
+    ("move-to-desk-2", Action::MoveTo(Desk::Two)),
+    ("move-to-desk-3", Action::MoveTo(Desk::Three)),
+    ("move-to-next-desk", Action::Move),
+    ("move-to-screen", Action::MoveToScreen),
+    ("terminal", Action::Terminal),
+    ("files", Action::Files),
+    ("taskman", Action::Taskman),
+    ("close", Action::Close),
+    ("focus-left", Action::Arrow(Direction::Left)),
+    ("focus-right", Action::Arrow(Direction::Right)),
+    ("focus-up", Action::Arrow(Direction::Up)),
+    ("focus-down", Action::Arrow(Direction::Down)),
+    ("move-left", Action::Shove(Direction::Left)),
+    ("move-right", Action::Shove(Direction::Right)),
+    ("move-up", Action::Shove(Direction::Up)),
+    ("move-down", Action::Shove(Direction::Down)),
+    ("resize-left", Action::Resize(Direction::Left)),
+    ("resize-right", Action::Resize(Direction::Right)),
+    ("resize-up", Action::Resize(Direction::Up)),
+    ("resize-down", Action::Resize(Direction::Down)),
+    ("zoom", Action::Zoom),
+    ("toggle-bar", Action::ToggleBar),
+    ("switch-window", Action::Switch(1)),
+    ("switch-window-back", Action::Switch(-1)),
+    ("equalize", Action::Equalize),
+    ("toggle-tiling", Action::TogglePolicy),
+    ("lock", Action::Lock),
+    ("screen-off", Action::ScreenOff),
+    ("scale-up", Action::Scale(ScaleStep::Up)),
+    ("scale-down", Action::Scale(ScaleStep::Down)),
+    ("scale-reset", Action::Scale(ScaleStep::Reset)),
+    ("display-mode", Action::DisplayMode),
+    ("quit", Action::Quit),
+    ("clipboard", Action::Clipboard),
+    ("screenshot", Action::Screenshot(&[])),
+    ("screenshot-screen", Action::Screenshot(&["-f"])),
+    ("screenshot-window", Action::Screenshot(&["-a"])),
+    ("screenshot-area", Action::Screenshot(&["-r"])),
+];
 
 /// Phím tắt, khi đang giữ phím chính (Alt hoặc Super):
 ///

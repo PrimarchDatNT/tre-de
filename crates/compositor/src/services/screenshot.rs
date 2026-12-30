@@ -30,6 +30,7 @@ use zvariant::{OwnedFd, OwnedValue, Str};
 
 use crate::state::LoopData;
 use crate::domain::shot::{self, Shot, Target, stitch};
+use crate::services::notify::notify;
 use crate::state::Comp;
 
 /// Tên dịch vụ, đường dẫn và tên interface: đúng như KWin (Spectacle hỏi đúng các tên này).
@@ -123,11 +124,11 @@ pub fn save(args: &[&str]) {
         match result {
             Ok(path) => {
                 eprintln!("Đã chụp màn hình: {}", path.display());
-                notify("Screenshot saved", &path.display().to_string(), Some(&path));
+                notify("camera-photo", "Screenshot saved", &path.display().to_string(), Some(&path));
             }
             Err(e) => {
                 eprintln!("Chụp màn hình không được: {e}");
-                notify("Screenshot failed", &e, None);
+                notify("camera-photo", "Screenshot failed", &e, None);
             }
         }
     });
@@ -168,26 +169,6 @@ fn encode_png(shot: &Shot, path: &Path) -> Result<(), Box<dyn std::error::Error>
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(&shot.rgb())?;
     Ok(())
-}
-
-/// Báo qua trình hiện thông báo (mako). Không có thì thôi, đã ghi log.
-fn notify(summary: &str, body: &str, image: Option<&Path>) {
-    let mut hints: HashMap<&str, zvariant::Value> = HashMap::new();
-    if let Some(path) = image {
-        hints.insert("image-path", zvariant::Value::from(path.display().to_string()));
-    }
-    let sent = zbus::blocking::Connection::session().and_then(|c| {
-        c.call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "Notify",
-            &("TRE", 0u32, "camera-photo", summary, body, Vec::<&str>::new(), hints, 5000i32),
-        )
-    });
-    if let Err(e) = sent {
-        eprintln!("Không báo được (thông báo): {e}");
-    }
 }
 
 type Results = HashMap<String, OwnedValue>;

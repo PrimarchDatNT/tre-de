@@ -41,3 +41,63 @@ Khi chạy lồng trong một desktop khác, phím chính là `Alt` thay cho `Su
 
 Phím trong bảng gộp và trung tâm điều khiển: [Thanh bar](bar.md#chế-độ-không-thanh-bar). Phím âm lượng, độ
 sáng, phát nhạc: [Trung tâm điều khiển](control-center.md#phím-âm-lượng-và-độ-sáng).
+
+## Đổi phím tắt
+
+Thêm dòng `bind.<tổ hợp> = <việc>` vào `~/.config/tre/config` ([Cấu hình](config.md)):
+
+```text
+bind.Super+B = run brave            # chạy lệnh, như mở app từ menu ứng dụng
+bind.Super+G = zoom                 # một việc có sẵn, theo tên trong bảng dưới
+bind.Super+M = none                 # bỏ phím tắt có sẵn, phím gửi cho app
+```
+
+Lưu file là ăn ngay, không cần đăng nhập lại. Dòng sai bị bỏ qua và ghi vào `session.log`; lúc lưu file thì
+TRE còn báo bằng thông báo trên màn hình.
+
+- **Phím bổ trợ:** `Super`, `Ctrl` (hay `Control`), `Alt`, `Shift`; hoa thường, thứ tự tuỳ ý. `Super` là phím
+  chính (chạy lồng thì là `Alt`). Phải khớp đúng: phím đặt cho `Super+B` không chạy khi bấm `Super+Alt+B`.
+- **Tên phím:** tên XKB (`b`, `4`, `F5`, `Print`, `Left`, `space`, `XF86Calculator`…), thêm `Enter` và `Esc`;
+  hoa thường như nhau. Ghi theo phím chưa giữ Shift (`Super+Shift+4`, không phải `dollar`). Dấu `=` viết là
+  `equal`, dấu `+` viết là `plus`.
+- **Việc:** một tên trong bảng dưới, `run <lệnh>`, hoặc `none`. Lệnh chạy qua `sh -c`; dấu `#` trong dòng là
+  bắt đầu ghi chú.
+- Hai dòng cùng tổ hợp thì dòng sau thắng. Đặt một việc cho phím mới không bỏ phím cũ của nó: muốn bỏ thì
+  thêm dòng `none` cho phím cũ.
+
+| Tên | Việc | Phím có sẵn |
+|---|---|---|
+| `desk-1`, `desk-2`, `desk-3` | Sang Desktop 1 / 2 / 3 | `Super+1` `2` `3` |
+| `move-to-desk-1`, `move-to-desk-2`, `move-to-desk-3` | Chuyển cửa sổ sang Desktop 1 / 2 / 3 | `Super+Shift+1` `2` `3` |
+| `move-to-next-desk` | Chuyển cửa sổ sang desktop kế tiếp | `Super+M` |
+| `move-to-screen` | Chuyển cửa sổ sang màn hình khác | `Super+Shift+4` |
+| `terminal` | Mở terminal | `Super+Enter`, `Ctrl+Alt+T` |
+| `files` | Mở trình quản lý tệp | `Super+E` |
+| `taskman` | Trình quản lý tiến trình | `Ctrl+Shift+Esc` |
+| `close` | Đóng cửa sổ | `Super+W`, `Super+Q` |
+| `focus-left`, `focus-right`, `focus-up`, `focus-down` | Chuyển tab / ô / cửa sổ | `Super+mũi tên` |
+| `move-left`, `move-right`, `move-up`, `move-down` | Đổi chỗ ô (Desktop 2), xếp cửa sổ (Desktop 3) | `Super+Shift+mũi tên` |
+| `resize-left`, `resize-right`, `resize-up`, `resize-down` | Đổi cỡ ô (Desktop 2) | `Super+Ctrl+mũi tên` |
+| `zoom` | Ô chiếm cả màn hình / phóng to | `Super+F` |
+| `toggle-bar` | Ẩn / hiện thanh bar | `Super+Shift+F` |
+| `switch-window`, `switch-window-back` | Về cửa sổ vừa dùng / đi ngược lại | `Alt+Tab`, `Alt+Shift+Tab` |
+| `equalize` | Chia đều các ô | `Super+R` |
+| `toggle-tiling` | Đổi kiểu chia ô | `Super+T` |
+| `lock` | Khoá màn hình | `Super+L` |
+| `screen-off` | Khoá rồi tắt màn hình | `Super+Shift+L` |
+| `scale-up`, `scale-down`, `scale-reset` | Phóng to / thu nhỏ / tỉ lệ mặc định | `Super+Ctrl+=` `-` `0` |
+| `display-mode` | Chọn chế độ nhiều màn hình | `Super+P` |
+| `clipboard` | Lịch sử clipboard | `Super+V` |
+| `screenshot`, `screenshot-screen` | Mở Spectacle / chụp cả màn hình | `Print`, `Shift+Print` |
+| `screenshot-window`, `screenshot-area` | Chụp cửa sổ đang chọn / một vùng | `Super+Print`, `Super+Shift+S` |
+| `quit` | Thoát phiên | `Super+Shift+E` |
+
+Không đổi được:
+
+- `Ctrl+Alt+F1`…`F12` và `Ctrl+Alt+Backspace` (lối thoát khẩn cấp).
+- Phím gõ ra ký tự (chữ, số, dấu, `space`, `Enter`, `Esc`, `Tab`, `Backspace`) không kèm `Super`, `Ctrl` hay
+  `Alt`. `F1`…`F12`, `Print`, phím `XF86…` thì để trần được (mũi tên, `Home`, `End` cũng được, app sẽ mất phím đó).
+- `Super` bấm một mình (mở menu ứng dụng) chưa đổi được.
+- Lúc màn hình đang khoá và ở màn hình đăng nhập, phím tự đặt không chạy.
+
+File cấu hình là liên kết (dotfiles) thì sửa file đích không tự nạp: đăng nhập lại mới ăn.

@@ -306,6 +306,8 @@ fn start_session(state: &mut Comp, hardware: bool) {
     // Dịch vụ khay ứng dụng: giữ tên trước khi mở thanh bar, sống suốt phiên (bar mở lại thì app không
     // mất biểu tượng). Sau mọi lần đặt biến môi trường ở trên: zbus chạy thêm luồng.
     crate::services::tray_watcher::start();
+    // Phím tắt trong cấu hình ăn ngay khi lưu file. Cũng chạy thêm luồng (và zbus khi phải báo lỗi).
+    crate::services::keymap_watch::start(state);
 }
 
 /// Cho các dịch vụ dbus/systemd (portal, thông báo…) biết phiên Wayland mới, rồi bật target của phiên

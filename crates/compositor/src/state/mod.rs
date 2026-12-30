@@ -51,6 +51,7 @@ use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::socket::ListeningSocketSource;
 
+use crate::input::keymap::Keymap;
 use crate::domain::input::{CursorShape, Mod};
 use crate::ports::{ProcessLauncher, Spawner};
 use crate::render::backend::{Backend, NoBackend};
@@ -136,6 +137,8 @@ pub struct Comp {
 
     pub desks: Desks,
     pub mod_key: Mod,
+    /// Phím tắt người dùng tự đặt (`bind.`), nạp lại khi file cấu hình đổi (`services::keymap_watch`).
+    pub keymap: Keymap,
     pub ipc: Ipc,
 
     /// Khe đang được kéo.
@@ -302,6 +305,12 @@ impl Comp {
 
         let socket_name = Self::init_wayland_listener(display, event_loop);
         let night = crate::state::night::Night::load(&config);
+        let (keymap, warnings) = Keymap::new(&config.binds, mod_key);
+        if let Some(path) = platform::xdg::app_config_dir().map(|d| d.join("config")) {
+            for w in warnings {
+                eprintln!("{}: {w}", path.display());
+            }
+        }
 
         Self {
             start_time: Instant::now(),
@@ -335,6 +344,7 @@ impl Comp {
             lock: Lock::new(lock_command),
             desks: Desks::new(),
             mod_key,
+            keymap,
             ipc: Ipc::default(),
             drag: None,
             hover_divider: None,

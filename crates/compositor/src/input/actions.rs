@@ -87,7 +87,7 @@ fn spawn_first_terminal(
     None
 }
 
-/// Tên chương trình bỏ đường dẫn: tên gói đọc trước của terminal, app id của lệnh `run`.
+/// Tên gói đọc trước của terminal: tên chương trình, bỏ đường dẫn.
 fn program_name(program: &str) -> &str {
     program.rsplit('/').next().unwrap_or(program)
 }
@@ -231,8 +231,8 @@ impl Comp {
             // Như mở app từ menu.
             Action::Run(i) => {
                 if let Some(cmd) = self.keymap.command(i).map(str::to_owned) {
-                    let program = program_name(cmd.split_whitespace().next().unwrap_or_default()).to_string();
-                    self.launch_app(&cmd, vec![program]);
+                    let app_id = crate::domain::apps::command_app_id(&cmd).to_string();
+                    self.launch_app(&cmd, vec![app_id]);
                 }
             }
         }

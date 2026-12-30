@@ -59,7 +59,7 @@ TRE còn báo bằng thông báo trên màn hình.
   chính (chạy lồng thì là `Alt`). Phải khớp đúng: phím đặt cho `Super+B` không chạy khi bấm `Super+Alt+B`.
 - **Tên phím:** tên XKB (`b`, `4`, `F5`, `Print`, `Left`, `space`, `XF86Calculator`…), thêm `Enter` và `Esc`;
   hoa thường như nhau. Dấu `=` viết là `equal`. Ký hiệu phải giữ Shift mới gõ ra thì ghi cách nào cũng được:
-  `Super+plus` hay `Super+Shift+equal`. Phím số bên phải khi bật NumLock: `KP_1`…
+  `Super+plus`, `Super+Shift+plus` hay `Super+Shift+equal`. Phím số bên phải khi bật NumLock: `KP_1`…
 - **Việc:** một tên trong bảng dưới, `run <lệnh>`, hoặc `none`. Lệnh chạy qua `sh -c`; dấu `#` trong dòng là
   bắt đầu ghi chú.
 - Hai dòng cùng tổ hợp thì dòng sau thắng. Đặt một việc cho phím mới không bỏ phím cũ của nó: muốn bỏ thì

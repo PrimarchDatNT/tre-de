@@ -14,7 +14,7 @@ use crate::input::keys::{self, ACTIONS, Action, KeyCombo};
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
 struct Chord {
     /// Keysym Latin chưa giữ Shift; hoặc ký hiệu chỉ gõ ra được khi giữ Shift / bật NumLock (`plus`,
-    /// `KP_1`), khi đó `shift` là `false`.
+    /// `KP_1`), khi đó không ghi `shift` cũng khớp.
     sym: u32,
     shift: bool,
     ctrl: bool,
@@ -84,7 +84,7 @@ impl Keymap {
             // Theo phím trước, rồi theo ký hiệu: `Super+plus` là Super+Shift+= trên bàn phím US.
             let by_key = k.latin.and_then(|latin| bound(latin, k.shift));
             let by_symbol = (k.latin != Some(k.sym))
-                .then(|| bound(k.sym, false))
+                .then(|| bound(k.sym, k.shift).or_else(|| bound(k.sym, false)))
                 .flatten();
             if let Some(action) = by_key.or(by_symbol) {
                 return *action;
@@ -122,7 +122,9 @@ fn chord(keys: &str, mod_key: Mod) -> Result<Chord, String> {
     }
     let escape_hatch =
         sym == keysyms::KEY_BackSpace || (keysyms::KEY_F1..=keysyms::KEY_F12).contains(&sym);
-    if c.ctrl && c.alt && escape_hatch {
+    // Ký hiệu mà Ctrl+Alt+F1…F12 gõ ra.
+    let vt_switch = (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&sym);
+    if vt_switch || c.ctrl && c.alt && escape_hatch {
         return Err(format!("'{keys}' là lối thoát khẩn cấp, không đổi được"));
     }
     if !(c.held || c.ctrl || c.alt) && xkb::keysym_to_utf32(sym.into()) != 0 {
@@ -387,6 +389,33 @@ mod tests {
     }
 
     #[test]
+    fn the_same_keys_written_three_ways() {
+        let plus = KeyCombo {
+            sym: keysyms::KEY_plus,
+            shift: true,
+            ..held(keysyms::KEY_equal)
+        };
+        // Ghi cách nào cũng chạy; nhiều cách cùng lúc thì cách sát phím nhất thắng, không theo thứ tự dòng.
+        let lines = [
+            ("Super+Shift+equal", "zoom"),
+            ("Super+Shift+plus", "lock"),
+            ("Super+plus", "close"),
+        ];
+        for (from, expect) in [Action::Zoom, Action::Lock, Action::Close]
+            .into_iter()
+            .enumerate()
+        {
+            let map = keymap(&lines[from..], Mod::Super);
+            assert_eq!(
+                map.classify(&plus, false),
+                Some(expect),
+                "{:?}",
+                &lines[from..]
+            );
+        }
+    }
+
+    #[test]
     fn follows_the_latin_layout() {
         let map = keymap(&[("Super+W", "zoom")], Mod::Super);
         let cyrillic = KeyCombo {
@@ -402,6 +431,8 @@ mod tests {
             ("Ctrl+Alt+F1", "zoom"),
             ("Ctrl+Alt+Shift+F12", "none"),
             ("Ctrl+Alt+BackSpace", "none"),
+            ("Ctrl+Alt+XF86Switch_VT_1", "none"),
+            ("XF86Switch_VT_12", "zoom"),
             ("b", "zoom"),
             ("Shift+B", "zoom"),
             ("Enter", "zoom"),

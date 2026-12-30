@@ -106,6 +106,22 @@ pub fn cachyos_command(command: &str) -> String {
     }
 }
 
+/// App id đoán được của cửa sổ do lệnh `command` mở: tên chương trình, bỏ qua `env` và các biến môi trường
+/// đứng trước; `flatpak run` thì là mã app (`org.mozilla.firefox`).
+pub fn command_app_id(command: &str) -> &str {
+    let mut words = command.split_whitespace();
+    while let Some(word) = words.next() {
+        match word.rsplit('/').next().unwrap_or(word) {
+            _ if word == "-u" => drop(words.next()), // env -u TÊN_BIẾN
+            _ if word.starts_with('-') || word.contains('=') => {}
+            "env" => {}
+            "flatpak" => return words.find(|w| !w.starts_with('-') && w.contains('.')).unwrap_or("flatpak"),
+            name => return name,
+        }
+    }
+    ""
+}
+
 /// Tiến trình mở app từ menu ứng dụng: `sh -c` lệnh (konsole thì gọn như `launch_command`), kèm mã
 /// kích hoạt `token` (xdg-activation và kiểu cũ startup-notification) để app đưa được cửa sổ của nó
 /// ra trước, chạy từ thư mục nhà `home`.
@@ -226,6 +242,23 @@ pub fn app_matches(app_id: &str, ids: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_id_of_a_command_skips_wrappers() {
+        for (command, id) in [
+            ("brave --new-window", "brave"),
+            ("/opt/x/slack -s", "slack"),
+            ("env GDK_BACKEND=x11 slack", "slack"),
+            ("/usr/bin/env -i -u WAYLAND_DISPLAY A=1 /usr/bin/slack --x=y", "slack"),
+            ("QT_SCALE_FACTOR=1.5 Telegram", "Telegram"),
+            ("flatpak run org.mozilla.firefox", "org.mozilla.firefox"),
+            ("env A=1 /usr/bin/flatpak run --branch=stable --command=a.sh com.slack.Slack @@u @@", "com.slack.Slack"),
+            ("flatpak", "flatpak"),
+            ("  ", ""),
+        ] {
+            assert_eq!(command_app_id(command), id, "{command}");
+        }
+    }
 
     #[test]
     fn matches_app_ids() {
